@@ -6,7 +6,11 @@
  *   files are pushed as, its push token's SHA-256, and why it failed;
  * - {prefix}mw_releases: one row per change (the agreed record): its kind (row, file, code), its target, what it found
  *   there (before) and what it left (after), and its state (planned, applied, reversed, changed_since);
- * - {prefix}mw_reservations: the IDs set aside for a release, one row per table.
+ * - {prefix}mw_reservations: the IDs set aside for a release, one row per table;
+ * - {prefix}mw_release_items: once its manifest is checked, the release's changes, one row each (a code change
+ *   without its files), read back a batch at a time;
+ * - {prefix}mw_release_units: what's pushed for it, one row per unit (0 the manifest; a put's file; each file of a
+ *   code folder, with its path and mode), and how much of each has arrived.
  * Kept 90 days (Releases::cleanup), with the release's folder.
  */
 
@@ -28,6 +32,132 @@ final class Store {
 
 	public function reservations_table(): string {
 		return $this->prefix . 'mw_reservations';
+	}
+
+	public function items_table(): string {
+		return $this->prefix . 'mw_release_items';
+	}
+
+	public function units_table(): string {
+		return $this->prefix . 'mw_release_units';
+	}
+
+	/** The most rows one INSERT carries, and about the most bytes. */
+	const INSERT_ROWS  = 500;
+	const INSERT_BYTES = 1048576;
+
+	/** Inserts rows (each an array of SQL literals, in $cols order), several to a statement. */
+	private function insert_many( string $table, array $cols, iterable $rows ): void {
+		$head  = "INSERT INTO `{$table}` (" . implode( ',', $cols ) . ') VALUES ';
+		$batch = array();
+		$bytes = 0;
+		foreach ( $rows as $r ) {
+			$v      = '(' . implode( ',', $r ) . ')';
+			$batch[] = $v;
+			$bytes  += strlen( $v );
+			if ( count( $batch ) >= self::INSERT_ROWS || $bytes >= self::INSERT_BYTES ) {
+				$this->db->q( $head . implode( ',', $batch ) );
+				$batch = array();
+				$bytes = 0;
+			}
+		}
+		if ( $batch ) {
+			$this->db->q( $head . implode( ',', $batch ) );
+		}
+	}
+
+	/** A checked manifest's changes, kept (a code change without its files: they're its units). @param iterable<array> $changes */
+	public function add_items( string $id, iterable $changes ): void {
+		$rows = ( function () use ( $id, $changes ) {
+			foreach ( $changes as $c ) {
+				unset( $c['files'] );
+				yield array( $this->db->str( $id ), (int) $c['n'], $this->db->str( (string) $c['kind'] ), $this->db->str( Out::json( $c ) ) );
+			}
+		} )();
+		$this->insert_many( $this->items_table(), array( 'release_id', 'n', 'kind', 'body' ), $rows );
+	}
+
+	/**
+	 * A release's changes of one kind (or every kind), by n, a batch: after n = $at going up, or before it going down.
+	 *
+	 * @return array<int, array> n => the change, with its kind
+	 */
+	public function items( string $id, ?string $kind, int $at, int $limit, bool $down = false ): array {
+		$out = array();
+		$sql = 'SELECT n, kind, body FROM `' . $this->items_table() . '` WHERE release_id = ' . $this->db->str( $id )
+			. ( null === $kind ? '' : ' AND kind = ' . $this->db->str( $kind ) )
+			. ( $down ? " AND n < {$at} ORDER BY n DESC" : " AND n > {$at} ORDER BY n" ) . ' LIMIT ' . max( 1, $limit );
+		foreach ( $this->db->all( $sql ) as $r ) {
+			$out[ (int) $r['n'] ] = array( 'kind' => (string) $r['kind'] ) + (array) json_decode( (string) $r['body'], true );
+		}
+		return $out;
+	}
+
+	/** One change of a release's manifest, or null. */
+	public function item( string $id, int $n ): ?array {
+		return $this->items( $id, null, $n - 1, 1 )[ $n ] ?? null;
+	}
+
+	/** Adds a release's units: (n, f, size, sha256, path, mode), f -1 for a unit that's a whole change's. @param iterable<array> $units */
+	public function add_units( string $id, iterable $units ): void {
+		$rows = ( function () use ( $id, $units ) {
+			foreach ( $units as $u ) {
+				yield array( $this->db->str( $id ), (int) $u['n'], (int) ( $u['f'] ?? -1 ), (int) $u['size'], $this->db->str( (string) $u['sha256'] ), $this->db->str( isset( $u['path'] ) ? (string) $u['path'] : null ), $this->db->str( isset( $u['mode'] ) ? (string) $u['mode'] : null ) );
+			}
+		} )();
+		$this->insert_many( $this->units_table(), array( 'release_id', 'n', 'f', 'size', 'sha256', 'path', 'mode' ), $rows );
+	}
+
+	/**
+	 * A release's units in order (n, then f), a page: from the $offset-th, at most $limit, or after unit (n, f).
+	 *
+	 * @return array<int, array{n: int, f: ?int, size: int, sha256: string, path: ?string, mode: ?string, have: int, complete: bool}>
+	 */
+	public function units( string $id, int $offset, int $limit, ?array $after = null ): array {
+		$where = 'release_id = ' . $this->db->str( $id );
+		if ( null !== $after ) {
+			$where .= ' AND (n > ' . (int) $after[0] . ' OR (n = ' . (int) $after[0] . ' AND f > ' . (int) $after[1] . '))';
+		}
+		$out = array();
+		foreach ( $this->db->all( "SELECT * FROM `{$this->units_table()}` WHERE {$where} ORDER BY n, f LIMIT " . max( 1, $limit ) . ( null === $after ? ' OFFSET ' . max( 0, $offset ) : '' ) ) as $r ) {
+			$out[] = array( 'n' => (int) $r['n'], 'f' => -1 === (int) $r['f'] ? null : (int) $r['f'], 'size' => (int) $r['size'], 'sha256' => (string) $r['sha256'], 'path' => $r['path'], 'mode' => $r['mode'], 'have' => (int) $r['have'], 'complete' => '1' === (string) $r['complete'] );
+		}
+		return $out;
+	}
+
+	/** A code change's files, in order: path, size, SHA-256, mode. @return array<int, array> */
+	public function code_files( string $id, int $n ): array {
+		$out = array();
+		foreach ( $this->db->all( "SELECT f, path, size, sha256, mode FROM `{$this->units_table()}` WHERE release_id = " . $this->db->str( $id ) . " AND n = {$n} AND f >= 0 ORDER BY f" ) as $r ) {
+			$out[ (int) $r['f'] ] = array( 'path' => (string) $r['path'], 'size' => (int) $r['size'], 'sha256' => (string) $r['sha256'], 'mode' => (string) $r['mode'] );
+		}
+		return $out;
+	}
+
+	/** How many of a release's units haven't all arrived. */
+	public function incomplete( string $id ): int {
+		return (int) $this->db->one( "SELECT COUNT(*) FROM `{$this->units_table()}` WHERE release_id = " . $this->db->str( $id ) . ' AND complete = 0' );
+	}
+
+	/**
+	 * A release's planned changes of one kind, by n going down from below $below, a batch (for reversing them).
+	 *
+	 * @return array<int, array> n => as changes() gives them
+	 */
+	public function plan( string $id, string $kind, int $below, int $limit ): array {
+		$out = array();
+		foreach ( $this->db->all( 'SELECT * FROM `' . $this->changes_table() . '` WHERE release_id = ' . $this->db->str( $id ) . ' AND kind = ' . $this->db->str( $kind ) . " AND n < {$below} ORDER BY n DESC LIMIT " . max( 1, $limit ) ) as $r ) {
+			$out[ (int) $r['n'] ] = array(
+				'n'      => (int) $r['n'],
+				'kind'   => (string) $r['kind'],
+				'target' => (string) $r['target'],
+				'before' => null === $r['before_value'] ? null : json_decode( (string) $r['before_value'], true ),
+				'after'  => null === $r['after_value'] ? null : json_decode( (string) $r['after_value'], true ),
+				'state'  => (string) $r['state'],
+				'why'    => $r['why'],
+			);
+		}
+		return $out;
 	}
 
 	/** @return ?array<string,?string> */
@@ -122,7 +252,7 @@ final class Store {
 
 	/** A release's records removed (its folder is the caller's to remove). */
 	public function remove( string $id ): void {
-		foreach ( array( $this->changes_table(), $this->reservations_table(), $this->list_table() ) as $t ) {
+		foreach ( array( $this->changes_table(), $this->reservations_table(), $this->items_table(), $this->units_table(), $this->list_table() ) as $t ) {
 			$this->db->q( "DELETE FROM `{$t}` WHERE release_id = " . $this->db->str( $id ) );
 		}
 	}

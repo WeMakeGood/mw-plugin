@@ -62,7 +62,7 @@ final class Releases {
 		$ops->add( 'drift.get', $staging, static fn( array $a, array $r ): array => self::drift( $a ) );
 		$ops->add( 'reservation.create', $staging, static fn( array $a, array $r ): array => self::reserve( $a, (string) $r['key'] ) );
 		$ops->add( 'release.create', $staging, static fn( array $a, array $r ): array => self::create( $a, (string) $r['key'] ) );
-		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'], (int) ( $a['from'] ?? 0 ), ! empty( $a['read_token'] ) ) );
+		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'], (int) ( $a['from'] ?? 0 ), ! empty( $a['read_token'] ), (int) ( $a['units_from'] ?? 0 ) ) );
 		$ops->add( 'release.apply', $staging, static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'] ) );
 		add_action( self::CRON, array( self::class, 'cleanup' ) );
 		add_action( 'init', static function (): void {
@@ -204,6 +204,7 @@ final class Releases {
 					'created'       => gmdate( 'Y-m-d H:i:s' ),
 				) );
 				if ( $made ) {
+					$store->add_units( $id, array( self::manifest_unit( $summary ) ) );
 					return self::created( $id, $token, $summary );
 				}
 				$had = $store->release( $id ); // the same request made it a moment ago
@@ -252,8 +253,12 @@ final class Releases {
 		};
 		$bad  = static fn( string $why ): array => array( array( 'why' => "The manifest: {$why}", 'code' => 'bad_manifest' ) );
 		$size = (int) @filesize( "{$dir}/in/0" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( $size > self::manifest_limit( null, 0 ) ) {
+			return $fail( $bad( 'it is larger than this site can read whole (' . self::manifest_limit( null, 0 ) . ' bytes).' ) );
+		}
 		if ( $size > self::manifest_limit() ) {
-			return $fail( $bad( 'it is larger than this site can read whole (' . self::manifest_limit() . ' bytes).' ) );
+			// Within what the site can read, but not with what this request holds already: another request will do.
+			throw new Refusal( 'busy', "This request hasn't the memory to check the release's manifest now: try again." );
 		}
 		// One decoded copy at a time: as objects for its contract, then as arrays for the work.
 		try {
@@ -279,28 +284,64 @@ final class Releases {
 		if ( $problems ) {
 			return $fail( $problems );
 		}
-		$sum = Files::sum( "{$dir}/in/0", "{$dir}/manifest.json.tmp" );
-		if ( null === $sum || ! hash_equals( (string) $summary['sha256'], $sum[0] ) || ! @rename( "{$dir}/manifest.json.tmp", "{$dir}/manifest.json" ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			@unlink( "{$dir}/manifest.json.tmp" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			throw new Failure( 'write_failed', "The release's manifest couldn't be kept." );
-		}
-		$units = Manifest::units_json( $manifest, array( self::manifest_unit( $summary ) ) );
-		unset( $manifest, $problems ); // the decoded manifest let go before the units are written
-		$store->set( $id, array( 'units' => $units, 'checked' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) );
+		// Kept in tables from here: its changes, and its units with their paths and modes, written in batches. Nothing
+		// after the check reads the whole manifest, or every unit, again.
+		$store->add_items( $id, ( static function () use ( &$manifest ) {
+			foreach ( array( 'rows' => 'row', 'files' => 'file', 'code' => 'code' ) as $list => $kind ) {
+				foreach ( (array) ( $manifest[ $list ] ?? array() ) as $c ) {
+					yield array( 'kind' => $kind ) + $c;
+				}
+			}
+		} )() );
+		$store->add_units( $id, ( static function () use ( &$manifest ) {
+			foreach ( (array) ( $manifest['files'] ?? array() ) as $c ) {
+				if ( 'put' === $c['op'] ) {
+					yield array( 'n' => $c['n'], 'size' => $c['size'], 'sha256' => $c['sha256'] );
+				}
+			}
+			foreach ( (array) ( $manifest['code'] ?? array() ) as $c ) {
+				foreach ( array_values( (array) ( $c['files'] ?? array() ) ) as $f => $file ) {
+					yield array( 'n' => $c['n'], 'f' => $f ) + $file;
+				}
+			}
+		} )() );
+		$after = Out::json( (array) ( $manifest['after'] ?? array() ) );
+		unset( $manifest, $problems );
+		$store->set( $id, array( 'after_actions' => $after, 'checked' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) );
 		return (array) $store->release( $id );
 	}
 
-	/** A release's manifest, as it was kept when it was checked (manifest.json in its folder). */
-	public static function manifest( Store $store, array $r ): array {
-		$file = self::dir( (string) $r['release_id'], false ) . '/manifest.json';
-		return is_file( $file ) ? (array) json_decode( (string) file_get_contents( $file ), true, 32 ) : array();
+	/** The WordPress actions to run after a release (its manifest's after), as kept when it was checked. */
+	public static function after_actions( array $r ): array {
+		return (array) json_decode( (string) ( $r['after_actions'] ?? '[]' ), true );
+	}
+
+	/**
+	 * Checks a checked release's changes against the site as it is now, a batch at a time (each batch as a manifest of
+	 * its own: what spans batches, two changes to one target, was checked with the whole manifest).
+	 */
+	private static function recheck( Store $store, Rows $rows, string $id, string $key ): array {
+		$at = -1;
+		do {
+			$batch = $store->items( $id, null, $at, Apply::BATCH );
+			$m     = array();
+			foreach ( $batch as $n => $c ) {
+				$at                                                   = $n;
+				$m[ array( 'row' => 'rows', 'file' => 'files', 'code' => 'code' )[ $c['kind'] ] ][] = array_diff_key( $c, array( 'kind' => 1 ) );
+			}
+			$problems = $m ? self::problems( $m, $store, $rows, $id, $key, true ) : array();
+			if ( $problems ) {
+				return $problems;
+			}
+		} while ( count( $batch ) === Apply::BATCH );
+		return array();
 	}
 
 	/** Every problem a manifest has against this site as it is now (Manifest::problems): at create, and again at apply. */
-	private static function problems( array $manifest, Store $store, Rows $rows, string $id, string $key ): array {
+	private static function problems( array $manifest, Store $store, Rows $rows, string $id, string $key, bool $again = false ): array {
 		$reserved = array_map( static fn( $r ) => array( 'start' => $r['start'], 'count' => $r['count'] ), array_filter( $store->reservations( $id ), static fn( $r ) => hash_equals( $r['owner'], $key ) ) );
 		$plan     = Layout::plan( Layout::current(), self::private()[0] ?? '' )['manifest'];
-		return Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::guard() );
+		return Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::guard() + ( $again ? array( 'again' => true ) : array() ) );
 	}
 
 	/**
@@ -384,16 +425,19 @@ final class Releases {
 	/** How long a token to read a release's kept files lasts; release.get renews it. */
 	const READ_TOKEN_LIFE = 3600;
 
+	/** The most units a release.get answer lists (push.next pages on). */
+	const UNITS_PAGE = 1000;
+
 	/** How many changes are read from the database at a time. */
 	const BATCH = 200;
 
 	/** States in which a release has kept what it replaced, so its kept files can be read. */
 	const KEPT_STATES = array( 'applied', 'failed', 'reversed', 'partly_reversed' );
 
-	public static function get( string $id, string $key, int $from = 0, bool $read = false ): array {
-		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $from, $read ): array {
+	public static function get( string $id, string $key, int $from = 0, bool $read = false, int $units_from = 0 ): array {
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $from, $read, $units_from ): array {
 			$r   = self::check( $store, $rows, self::mine( $store, $id, $key ), $key );
-			$out = self::report( $store, $r, $from );
+			$out = self::report( $store, $r, $from, $units_from );
 			$blocked = self::blocked_by( $store );
 			if ( null !== $blocked ) {
 				$out['blocked_by'] = $blocked;
@@ -448,7 +492,7 @@ final class Releases {
 	 * A release as release.get answers it. With $from (release.get), each change from n = $from on carries what it found
 	 * and left, a page at a time (next: the n to ask from for the rest); without (an apply's answer), states only.
 	 */
-	public static function report( Store $store, array $r, ?int $from = null ): array {
+	public static function report( Store $store, array $r, ?int $from = null, int $units_from = 0 ): array {
 		$id  = (string) $r['release_id'];
 		$out = array( 'release' => $id, 'state' => (string) $r['state'], 'created' => gmdate( 'c', (int) strtotime( $r['created'] . ' UTC' ) ) );
 		if ( null !== $r['finished'] ) {
@@ -483,17 +527,15 @@ final class Releases {
 				$out['changes'][] = $entry;
 			}
 		} while ( count( $batch ) === self::BATCH );
-		$out['manifest'] = array( 'complete' => null !== $r['checked'] || Push::progress( self::dir( $id, false ) . '/in', '0' )[1], 'checked' => null !== $r['checked'] );
+		$first           = $store->units( $id, 0, 1 )[0] ?? null;
+		$out['manifest'] = array( 'complete' => null !== $r['checked'] || ( null !== $first && 0 === $first['n'] && $first['complete'] ), 'checked' => null !== $r['checked'] );
 		if ( 'created' === $r['state'] ) {
-			$dir   = self::dir( $id, false ) . '/in';
 			$units = array();
-			$all   = true;
-			foreach ( (array) json_decode( (string) $r['units'], true ) as $u ) {
-				[ $have, $complete ] = Push::progress( $dir, Manifest::unit_name( (int) $u['n'], isset( $u['f'] ) ? (int) $u['f'] : null ) );
-				$units[]             = array( 'n' => (int) $u['n'] ) + ( isset( $u['f'] ) ? array( 'f' => (int) $u['f'] ) : array() ) + array( 'size' => (int) $u['size'], 'have' => $have, 'complete' => $complete );
-				$all                 = $all && $complete;
+			$page  = $store->units( $id, $units_from, self::UNITS_PAGE + 1 ); // read as a page: never every unit
+			foreach ( array_slice( $page, 0, self::UNITS_PAGE ) as $u ) {
+				$units[] = array( 'n' => $u['n'] ) + ( null === $u['f'] ? array() : array( 'f' => $u['f'] ) ) + array( 'size' => $u['size'], 'have' => $u['have'], 'complete' => $u['complete'] );
 			}
-			$out['push'] = array( 'complete' => $all, 'units' => $units );
+			$out['push'] = array( 'complete' => null !== $r['checked'] && 0 === $store->incomplete( $id ), 'units' => $units ) + ( count( $page ) > self::UNITS_PAGE ? array( 'next' => $units_from + self::UNITS_PAGE ) : array() );
 		}
 		return $out;
 	}
@@ -519,9 +561,8 @@ final class Releases {
 			if ( null === $r['checked'] ) {
 				throw new Refusal( 'push_incomplete', "The release's manifest (unit 0) hasn't been pushed whole yet." );
 			}
-			$manifest = self::manifest( $store, $r );
 			$dir      = self::dir( $id, false );
-			$problems = self::problems( $manifest, $store, $rows, $id, $key ); // the site may have changed since it was made
+			$problems = self::recheck( $store, $rows, $id, $key ); // the site may have changed since it was made
 			if ( $problems ) {
 				$store->set( $id, array( 'state' => 'failed', 'code' => 'refused', 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ), array( 'created' ) );
 				PrivateDir::remove_tree( "{$dir}/in" );
@@ -536,16 +577,21 @@ final class Releases {
 				$blocked = self::blocked_by( $store );
 				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).', null === $blocked ? array() : array( 'blocked_by' => $blocked ) );
 			}
-			$keep = self::keeper( $lease, $holder );
-			foreach ( Manifest::units( $manifest ) as $u ) {
-				$name = Manifest::unit_name( $u['n'], $u['f'] ?? null );
-				[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
-				$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, $keep ) ?? array( '' ) )[0] );
-				if ( ! $whole ) {
-					$lease->release( $holder );
-					throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
+			$keep  = self::keeper( $lease, $holder );
+			$after = array( 0, -1 ); // every unit but the manifest, a batch at a time from its table
+			do {
+				$batch = $store->units( $id, 0, Apply::BATCH, $after );
+				foreach ( $batch as $u ) {
+					$after = array( $u['n'], $u['f'] ?? -1 );
+					$name  = Manifest::unit_name( $u['n'], $u['f'] );
+					[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
+					$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, $keep ) ?? array( '' ) )[0] );
+					if ( ! $whole ) {
+						$lease->release( $holder );
+						throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
+					}
 				}
-			}
+			} while ( count( $batch ) === Apply::BATCH );
 			do_action( 'mw_release_leased', $id );
 			$was = get_option( self::ACTIVE );
 			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
@@ -556,7 +602,7 @@ final class Releases {
 				$lease->release( $holder );
 				throw new Refusal( 'busy', 'The release is being applied by another request.' );
 			}
-			$apply = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), $dir, self::private(), $lease, $holder );
+			$apply = new Apply( $id, $db, $store, $rows, Layout::current(), $dir, self::private(), $lease, $holder );
 			try {
 				$problems = $apply->rows();
 			} catch ( \Throwable $e ) {
@@ -580,9 +626,9 @@ final class Releases {
 				$apply->code();
 				$apply->tick( true );
 			} catch ( \Throwable $e ) {
-				return self::failed_after_commit( $e, $apply, $store, $lease, $holder, $id, $manifest );
+				return self::failed_after_commit( $e, $apply, $store, $lease, $holder, $id, self::after_actions( $r ) );
 			}
-			$why = After::run( (array) ( $manifest['after'] ?? array() ) );
+			$why = After::run( self::after_actions( $r ) );
 			Changes::raise();
 			if ( self::finish( $store, $id, 'applying', array( 'state' => 'applied' ) + ( '' === $why ? array() : array( 'why' => $why ) ), $holder ) ) {
 				PrivateDir::remove_tree( "{$dir}/in" );
@@ -593,7 +639,7 @@ final class Releases {
 	}
 
 	/** A failure after the commit: everything applied is reversed, change by change; a lost lease leaves that to Recovery. */
-	private static function failed_after_commit( \Throwable $e, Apply $apply, Store $store, Lease $lease, string $holder, string $id, array $manifest ): array {
+	private static function failed_after_commit( \Throwable $e, Apply $apply, Store $store, Lease $lease, string $holder, string $id, array $after ): array {
 		$code = Failure::code( $e );
 		if ( 'lease_lost' === $code ) {
 			// Another may hold the lease now: touching anything more could race it. The next run reverses it (Recovery),
@@ -612,7 +658,7 @@ final class Releases {
 			}
 			return self::report( $store, (array) $store->release( $id ) ); // still marked active, so Recovery finishes it
 		}
-		After::run( (array) ( $manifest['after'] ?? array() ) );
+		After::run( $after );
 		Changes::raise();
 		if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => substr( $why, 0, 900 ) ), $holder ) ) {
 			PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );

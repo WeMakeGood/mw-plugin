@@ -66,9 +66,8 @@ final class Recovery {
 				return '';
 			}
 			do_action( 'mw_release_recovering', $id );
-			$manifest = Releases::manifest( $store, $r );
 			$private  = PrivateDir::path( false );
-			$apply    = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease, $holder );
+			$apply    = new Apply( $id, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease, $holder );
 			$n        = Out::quietly( static fn() => $apply->reverse() );
 			$state    = $n['changed_since'] ? 'partly_reversed' : 'reversed';
 			$was      = 'applying' === $r['state'] ? 'The release stopped before it finished applying (its process ended, or it lost the site\'s lease)' : 'Reversing the release stopped part-way';
@@ -82,7 +81,7 @@ final class Recovery {
 			}
 			PrivateDir::remove_tree( Releases::dir( $id, false ) . '/in' );
 			Changes::raise();
-			$after = (array) ( $manifest['after'] ?? array() );
+			$after = Releases::after_actions( $r );
 			if ( did_action( 'init' ) ) {
 				After::run( $after );
 			} else {

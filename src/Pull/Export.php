@@ -45,7 +45,7 @@ final class Export {
 	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_nonce_.*)$/';
 
 	/** The plugin's own tables whose rows never travel (a pull's records, a release's): each comes as structure only. */
-	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations' );
+	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' );
 
 	/**
 	 * @param array{tables?: string[], columns?: array<string,string[]>} $leave_out Table names without the prefix.

@@ -139,7 +139,7 @@ final class Push {
 			$this->refuse( 400, 'malformed', 'A push begins with a push frame naming its release.' );
 			return;
 		}
-		$r = $wpdb->get_row( $wpdb->prepare( 'SELECT state, token_hash, units FROM ' . $wpdb->prefix . 'mw_release_list WHERE release_id = %s', $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		$r = $wpdb->get_row( $wpdb->prepare( 'SELECT state, token_hash FROM ' . $wpdb->prefix . 'mw_release_list WHERE release_id = %s', $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( ! is_array( $r ) || null === $r['token_hash'] || ! hash_equals( (string) $r['token_hash'], hash( 'sha256', $token ) ) ) {
 			$this->refuse( 403, 'bad_token', $no_token ); // the same answer whether the release isn't there or the token isn't its
 			return;
@@ -155,20 +155,48 @@ final class Push {
 			$this->refuse( 409, 'release_state', "The release's folder is gone." );
 			return;
 		}
-		$this->receive( $body, $pos, $dir, (array) json_decode( (string) $r['units'], true ) );
+		$table = $wpdb->prefix . 'mw_release_units';
+		$this->receive(
+			$body,
+			$pos,
+			$dir,
+			static function ( array $named ) use ( $wpdb, $table, $id ): array { // only the units this push names
+				$out = array();
+				foreach ( array_chunk( $named, 500 ) as $chunk ) {
+					$in = implode( ',', array_map( static fn( $u ) => '(' . (int) $u[0] . ',' . (int) $u[1] . ')', $chunk ) );
+					foreach ( (array) $wpdb->get_results( $wpdb->prepare( "SELECT n, f, size, sha256 FROM {$table} WHERE release_id = %s AND (n, f) IN ({$in})", $id ), ARRAY_N ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL
+						$out[ Manifest::unit_name( (int) $r[0], -1 === (int) $r[1] ? null : (int) $r[1] ) ] = "{$r[2]}:{$r[3]}";
+					}
+				}
+				return $out;
+			},
+			static function ( array $got ) use ( $wpdb, $table, $id ): void {
+				$whole = array();
+				foreach ( $got as [ $n, $f, $have, $complete ] ) {
+					if ( $complete ) {
+						$whole[] = '(' . (int) $n . ',' . (int) $f . ')';
+					} else {
+						$wpdb->update( $table, array( 'have' => $have, 'complete' => 0 ), array( 'release_id' => $id, 'n' => $n, 'f' => $f ) );
+					}
+				}
+				foreach ( array_chunk( $whole, 500 ) as $chunk ) {
+					$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET have = size, complete = 1 WHERE release_id = %s AND (n, f) IN (" . implode( ',', $chunk ) . ')', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+				}
+			}
+		);
 	}
 
 	/**
 	 * Takes a push's parts, from $pos (after its push frame), into a release's incoming folder, and answers how far each
-	 * unit it touched got.
+	 * unit it touched got. Only the units the push names are looked up; a part's bytes are read from the body in pieces,
+	 * never copied out whole.
 	 *
-	 * @param array<int, array{n: int, f?: int, size: int, sha256: string}> $list The release's units (Manifest::units).
+	 * @param \Closure  $lookup     fn( array $named ): array, the release's units for these [ n, f ] (f -1 for none),
+	 *                              by unit name (Manifest::unit_name), each "size:sha256"; units it hasn't are left out.
+	 * @param ?\Closure $progressed fn( array $got ): void, told how far each unit touched got: [ n, f, have, complete ].
 	 */
-	public function receive( string $body, int $pos, string $dir, array $list ): void {
-		$units = array();
-		foreach ( $list as $u ) {
-			$units[ Manifest::unit_name( (int) $u['n'], isset( $u['f'] ) ? (int) $u['f'] : null ) ] = $u;
-		}
+	public function receive( string $body, int $pos, string $dir, \Closure $lookup, ?\Closure $progressed = null ): void {
+		$units = $lookup( self::named( $body, $pos ) ); // only the units this push names, looked up together
 		( $this->start )( 200 );
 		( $this->emit )( self::MAGIC );
 		$touched = array();
@@ -185,33 +213,62 @@ final class Push {
 			}
 			$name  = Manifest::unit_name( $p['n'], $p['f'] ?? null );
 			$named = array( 'n' => $p['n'] ) + ( isset( $p['f'] ) ? array( 'f' => $p['f'] ) : array() );
-			$bytes = substr( $body, $pos, $p['length'] );
+			$start = $pos;
+			$whole = strlen( $body ) - $pos >= $p['length'];
 			$pos  += $p['length'];
-			$sum   = self::line( $body, $pos );
-			if ( strlen( $bytes ) !== $p['length'] || ! is_array( $sum ) || ! is_string( $sum['sum']['crc32'] ?? null ) ) {
+			$sum   = $whole ? self::line( $body, $pos ) : null;
+			if ( ! $whole || ! is_array( $sum ) || ! is_string( $sum['sum']['crc32'] ?? null ) ) {
 				$this->frame( 'rejected', $named + array( 'offset' => $p['offset'], 'why' => 'cut_off' ) );
 				break;
 			}
-			$u = $units[ $name ] ?? null;
-			if ( null === $u ) {
+			if ( ! isset( $units[ $name ] ) ) {
 				$this->frame( 'rejected', $named + array( 'offset' => $p['offset'], 'why' => 'unknown' ) );
 				continue;
 			}
-			$touched[ $name ] = $named;
-			if ( ! hash_equals( hash( 'crc32b', $bytes ), strtolower( $sum['sum']['crc32'] ) ) ) {
+			[ $size, $sha ]   = explode( ':', $units[ $name ], 2 );
+			$u                = array( 'size' => (int) $size, 'sha256' => $sha );
+			$touched[ $name ] = true;
+			if ( ! hash_equals( self::crc( $body, $start, $p['length'] ), strtolower( $sum['sum']['crc32'] ) ) ) {
 				$this->frame( 'rejected', $named + array( 'offset' => $p['offset'], 'why' => 'crc' ) );
 				continue;
 			}
-			$why = $this->put( $dir, $name, $u, $p['offset'], $bytes );
+			$why = $this->put( $dir, $name, $u, $p['offset'], $body, $start, $p['length'] );
 			if ( '' !== $why ) {
 				$this->frame( 'rejected', $named + array( 'offset' => $p['offset'], 'why' => $why ) );
 			}
 		}
-		foreach ( $touched as $name => $named ) {
-			[ $have, $complete ] = self::progress( $dir, $name );
-			$this->frame( 'have', $named + array( 'offset' => $have, 'size' => (int) $units[ $name ]['size'], 'complete' => $complete ) );
+		$got = array();
+		foreach ( array_keys( $touched ) as $name ) {
+			[ $n, $f ]           = array_map( 'intval', explode( '.', $name . '.-1' ) );
+			[ $have, $complete ] = self::progress( $dir, (string) $name );
+			$got[]               = array( $n, $f, $have, $complete );
+			$this->frame( 'have', array( 'n' => $n ) + ( $f >= 0 ? array( 'f' => $f ) : array() ) + array( 'offset' => $have, 'size' => (int) $units[ $name ], 'complete' => $complete ) );
+		}
+		if ( null !== $progressed && $got ) {
+			$progressed( $got );
 		}
 		$this->frame( 'end', array() );
+	}
+
+	/**
+	 * The units a push's parts name, in order, read from their frames alone (each part's bytes skipped): [ n, f ], f -1
+	 * for a unit that's a whole change's. Stops where the body can't be read on, as receive() does.
+	 *
+	 * @return array<int, array{0: int, 1: int}>
+	 */
+	public static function named( string $body, int $pos ): array {
+		$out = array();
+		while ( $pos < strlen( $body ) ) {
+			$frame = self::line( $body, $pos );
+			$p     = is_array( $frame ) ? ( $frame['part'] ?? null ) : null;
+			if ( ! is_array( $p ) || ! is_int( $p['n'] ?? null ) || ! is_int( $p['length'] ?? null ) || $p['length'] < 0 || ( isset( $p['f'] ) && ! is_int( $p['f'] ) ) ) {
+				break;
+			}
+			$out[ "{$p['n']}." . ( $p['f'] ?? -1 ) ] = array( $p['n'], $p['f'] ?? -1 );
+			$pos += $p['length'];
+			self::line( $body, $pos ); // its sum
+		}
+		return array_values( $out );
 	}
 
 	/** One line of JSON from $pos (moved past it), decoded; null when it isn't one. */
@@ -246,8 +303,17 @@ final class Push {
 		return array( 0, false );
 	}
 
-	/** Writes a part where its unit's bytes so far end; returns '' or why it wasn't kept. */
-	private function put( string $dir, string $name, array $u, int $offset, string $bytes ): string {
+	/** The CRC-32 of $length bytes of $body from $start, read a piece at a time. */
+	private static function crc( string $body, int $start, int $length ): string {
+		$h = hash_init( 'crc32b' );
+		for ( $at = 0; $at < $length; $at += 1048576 ) {
+			hash_update( $h, substr( $body, $start + $at, min( 1048576, $length - $at ) ) );
+		}
+		return hash_final( $h );
+	}
+
+	/** Writes a part ($length bytes of $body from $start) where its unit's bytes so far end; returns '' or why it wasn't kept. */
+	private function put( string $dir, string $name, array $u, int $offset, string $body, int $start, int $length ): string {
 		$size = (int) $u['size'];
 		[ $have, $complete ] = self::progress( $dir, $name );
 		if ( $complete ) {
@@ -256,7 +322,7 @@ final class Push {
 		if ( $offset > $have ) {
 			return 'gap';
 		}
-		if ( $offset + strlen( $bytes ) > $size ) {
+		if ( $offset + $length > $size ) {
 			return 'too_long';
 		}
 		$part = "{$dir}/{$name}.part";
@@ -274,12 +340,17 @@ final class Push {
 			fclose( $fh );
 			return 'write_failed';
 		}
-		$ok = ftruncate( $fh, $offset ) && 0 === fseek( $fh, $offset ) && ( '' === $bytes || strlen( $bytes ) === @fwrite( $fh, $bytes ) ) && @fflush( $fh ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$ok = ftruncate( $fh, $offset ) && 0 === fseek( $fh, $offset );
+		for ( $at = 0; $ok && $at < $length; $at += 1048576 ) {
+			$piece = substr( $body, $start + $at, min( 1048576, $length - $at ) );
+			$ok    = strlen( $piece ) === @fwrite( $fh, $piece ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		}
+		$ok = $ok && @fflush( $fh ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		$ok = @fclose( $fh ) && $ok; // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( ! $ok ) {
 			return 'write_failed';
 		}
-		if ( $offset + strlen( $bytes ) === $size ) {
+		if ( $offset + $length === $size ) {
 			if ( ! hash_equals( (string) $u['sha256'], (string) hash_file( 'sha256', $part ) ) ) {
 				@unlink( $part ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				return 'sha256';

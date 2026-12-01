@@ -199,8 +199,8 @@ final class Manifest {
 			}
 		}
 		$folders[ $spec ] = $n;
-		if ( 'remove' === $c['op'] ) {
-			return;
+		if ( 'remove' === $c['op'] || ! empty( $guard['again'] ) ) {
+			return; // checked again at apply: its files were checked with the manifest, and are its units now
 		}
 		$list = array();
 		foreach ( (array) $c['files'] as $f ) {

@@ -282,7 +282,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		global $wpdb;
 		$db    = Db::open();
 		$store = new Store( $db, $wpdb->prefix );
-		$apply = new Apply( $id, Releases::manifest( $store, (array) $store->release( $id ) ), $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), array( PrivateDir::path( false ) ) );
+		$apply = new Apply( $id, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), array( PrivateDir::path( false ) ) );
 		$apply->reverse();
 		$states = array_column( $store->changes( $id ), 'state', 'n' );
 		$db->close();
@@ -516,7 +516,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertTrue( $store->set( $id, array( 'state' => 'applying', 'holder' => $id ), array( 'created' ) ) );
 		update_option( Releases::ACTIVE, $id, true );
 		$private = array( PrivateDir::path( false ) );
-		$apply   = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), $private, $lease );
+		$apply   = new Apply( $id, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), $private, $lease );
 		$this->assertSame( array(), $apply->rows() );
 		$apply->files();
 		$db->close();
@@ -969,7 +969,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$store = new Store( $db, $wpdb->prefix );
 		$store->set( $a, array( 'state' => 'applying', 'holder' => $a ), array( 'created' ) );
 		update_option( Releases::ACTIVE, $a, true );
-		$apply = new Apply( $a, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $a, false ), array( PrivateDir::path( false ) ), $lease );
+		$apply = new Apply( $a, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $a, false ), array( PrivateDir::path( false ) ), $lease );
 		$apply->rows();
 		$db->close();
 		$lease->take( $a, 'release.apply', 1, time() - 100 ); // A's process died: its lease ran out
@@ -1000,7 +1000,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$store = new Store( $db, $wpdb->prefix );
 		$store->set( $id, array( 'state' => 'applying', 'holder' => $id ), array( 'created' ) );
 		update_option( Releases::ACTIVE, $id, true );
-		( new Apply( $id, Releases::manifest( $store, (array) $store->release( $id ) ), $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), array( PrivateDir::path( false ) ), $lease ) )->rows();
+		( new Apply( $id, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), array( PrivateDir::path( false ) ), $lease ) )->rows();
 		$db->close();
 		// It stopped between the two renames: the old folder beside its place, under this release's name.
 		rename( $this->acme, "{$plugins}/.mw-old-{$id}-1-0a0a0a" );
@@ -1088,7 +1088,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$store = new Store( $db, $wpdb->prefix );
 		$store->set( $a, array( 'state' => 'applying', 'holder' => $a ), array( 'created' ) );
 		update_option( Releases::ACTIVE, $a, true );
-		$apply = new Apply( $a, Releases::manifest( $store, (array) $store->release( $a ) ), $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $a, false ), array( PrivateDir::path( false ) ), $lease );
+		$apply = new Apply( $a, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $a, false ), array( PrivateDir::path( false ) ), $lease );
 		$apply->rows();
 		$apply->files();
 		$db->close();
@@ -1112,5 +1112,66 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		ob_start();
 		\ManagedWord\Plugin\Admin::page();
 		$this->assertStringContainsString( 'stopped part-way', (string) ob_get_clean() );
+	}
+
+	/** A release of 63,360 units, as a large code release has once its manifest is checked: [ id, push token ]. */
+	private function many_units( int $count = 63360 ): array {
+		global $wpdb;
+		$id   = $this->id();
+		$sum  = array( 'size' => 9, 'sha256' => str_repeat( 'f', 64 ), 'rows' => 0, 'files' => 0, 'code' => 132 );
+		$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $sum ) );
+		$c     = $this->db();
+		$table = $wpdb->prefix . 'mw_release_units';
+		$has   = (bool) $c->query( "SHOW TABLES LIKE '{$table}'" )->num_rows;
+		$list  = array();
+		$rows  = array();
+		for ( $i = 0; $i < $count; $i++ ) {
+			$u      = array( 'n' => 1 + intdiv( $i, 480 ), 'f' => $i % 480, 'size' => 1000, 'sha256' => hash( 'sha256', "{$i}" ) );
+			$list[] = $u;
+			$rows[] = "('{$id}', {$u['n']}, {$u['f']}, 1000, '{$u['sha256']}', 'inc/sub{$i}/file.php', '0644')";
+			if ( $has && ( count( $rows ) >= 1000 || $i === $count - 1 ) ) {
+				$this->assertTrue( $c->query( "INSERT INTO {$table} (release_id, n, f, size, sha256, path, mode) VALUES " . implode( ',', $rows ) ), $c->error );
+				$rows = array();
+			}
+		}
+		// The units column too: where a release's units were kept before they had a table of their own.
+		$this->assertTrue( $c->query( "UPDATE {$wpdb->prefix}mw_release_list SET units = '" . $c->real_escape_string( (string) wp_json_encode( array_merge( array( array( 'n' => 0, 'size' => 9, 'sha256' => str_repeat( 'f', 64 ) ) ), $list ) ) ) . "', checked = UTC_TIMESTAMP() WHERE release_id = '{$id}'" ), $c->error );
+		$c->close();
+		return array( $id, $made['token'] );
+	}
+
+	/** A push looks up only the units it names: its memory doesn't grow with the release's 63,360 units. */
+	public function test_a_push_reads_only_the_units_it_names(): void {
+		if ( ! function_exists( 'memory_reset_peak_usage' ) ) {
+			$this->markTestSkipped( 'PHP 8.2 or later measures peak memory afresh.' );
+		}
+		[ $id, $token ] = $this->many_units();
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$bytes = str_repeat( 'x', 1000 );
+		$body  = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $id ) ) ) . "\n" . wp_json_encode( array( 'part' => array( 'n' => 3, 'f' => 7, 'offset' => 0, 'length' => 1000 ) ) ) . "\n" . $bytes . wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $bytes ) ) ) ) . "\n{\"end\":{}}\n";
+		$out   = '';
+		$push  = new Push( static function ( int $s ): void {}, static function ( string $b ) use ( &$out ): void {
+			$out .= $b;
+		} );
+		gc_collect_cycles();
+		$base = memory_get_usage();
+		memory_reset_peak_usage();
+		$push->serve( $body, $token );
+		$grew = memory_get_peak_usage() - $base;
+		$this->assertStringContainsString( '"rejected":{"n":3,"f":7,"offset":0,"why":"sha256"}', $out, 'the unit it named, found' );
+		$this->assertLessThan( 4 * 1048576, $grew, 'a push of one part needs no list of every unit (' . round( $grew / 1048576, 1 ) . ' MiB)' );
+	}
+
+	/** release.get lists a created release's units a page at a time. */
+	public function test_release_get_pages_the_units(): void {
+		[ $id ] = $this->many_units( 2500 );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		$this->assertCount( 1000, $got['push']['units'] );
+		$this->assertSame( 1000, $got['push']['next'] );
+		$this->assertSame( array( 'n' => 0, 'size' => 9, 'have' => 0, 'complete' => false ), $got['push']['units'][0] );
+		$last = $this->ok( 'release.get', array( 'release' => $id, 'units_from' => 2000 ) );
+		$this->assertCount( 501, $last['push']['units'], 'the manifest and 2,500 files: 2,501 units' );
+		$this->assertArrayNotHasKey( 'next', $last['push'] );
+		$this->assertFalse( $last['push']['complete'] );
 	}
 }

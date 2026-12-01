@@ -36,10 +36,10 @@ final class Apply {
 	const LEASE = 300;
 	const TICK  = 30;
 
-	private int $last;
+	/** How many changes are read from their tables at a time. */
+	const BATCH = 200;
 
-	/** @var array<int, array> the manifest's changes, by n */
-	private array $changes;
+	private int $last;
 
 	/**
 	 * @param array<string, ?string> $roots   Layout::current()
@@ -51,7 +51,6 @@ final class Apply {
 
 	public function __construct(
 		private string $id,
-		private array $manifest,
 		private Db $db,
 		private Store $store,
 		private Rows $rows,
@@ -61,9 +60,8 @@ final class Apply {
 		private ?Lease $lease = null,
 		?string $holder = null
 	) {
-		$this->last    = time();
-		$this->changes = Manifest::changes( $manifest );
-		$this->holder  = $holder ?? $id;
+		$this->last   = time();
+		$this->holder = $holder ?? $id;
 	}
 
 	/**
@@ -88,8 +86,28 @@ final class Apply {
 		return fn() => $this->tick();
 	}
 
-	private function of( string $kind ): array {
-		return array_filter( $this->changes, static fn( $c ) => $kind === $c['kind'] );
+	/**
+	 * The release's changes of one kind (or all, null), in n order, read from its table a batch at a time: the whole
+	 * manifest is never held. @return \Generator<int, array>
+	 */
+	private function of( ?string $kind ): \Generator {
+		$at = -1;
+		do {
+			$batch = $this->store->items( $this->id, $kind, $at, self::BATCH );
+			foreach ( $batch as $n => $c ) {
+				$at = $n;
+				yield $n => $c;
+			}
+		} while ( count( $batch ) === self::BATCH );
+	}
+
+	/** One change of the release, from its table. */
+	private function change( int $n ): array {
+		$c = $this->store->item( $this->id, $n );
+		if ( null === $c ) {
+			throw new Failure( 'internal', "Change {$n} isn't in the release's record." );
+		}
+		return $c;
 	}
 
 	private function root( string $role ): string {
@@ -113,7 +131,15 @@ final class Apply {
 		$no       = static function ( int $n, string $why, string $code ) use ( &$problems ): void {
 			$problems[] = array( 'n' => $n, 'why' => "Change {$n}: {$why}", 'code' => $code );
 		};
-		$rows = $this->of( 'row' );
+		// What locking and checking need of each row change (not its values), in one lock order: table, then key.
+		$rows = array();
+		foreach ( $this->of( 'row' ) as $n => $c ) {
+			$rows[ $n ] = array( 'table' => (string) $c['table'], 'key' => (string) $c['key'], 'expect' => $c['expect'], 'option_name' => $c['values']['option_name'] ?? null, 'values' => null );
+			if ( 'absent' === $c['expect'] ) {
+				$t                    = $this->rows->table( (string) $c['table'] );
+				$rows[ $n ]['values'] = null === $t || null === $t['auto'] ? array() : array( $t['auto'] => $c['values'][ $t['auto'] ] ?? null );
+			}
+		}
 		uasort( $rows, static fn( $a, $b ) => array( $a['table'], $a['key'] ) <=> array( $b['table'], $b['key'] ) ); // one lock order
 		$reserved = $this->store->reservations( $this->id );
 		$found    = array();
@@ -147,8 +173,8 @@ final class Apply {
 				}
 				$tables[ $n ] = $t;
 				$now          = $this->rows->read( $t, (string) $c['key'], true );
-				$found[ $n ]  = $now;
-				if ( $this->rows->own_option( $t, $now[1] ?? null ) || $this->rows->own_option( $t, isset( $c['values'] ) ? (array) $c['values'] : null ) ) {
+				$found[ $n ]  = null === $now ? null : $now[0]; // its fingerprint only: values are read again, a batch at a time
+				if ( $this->rows->own_option( $t, $now[1] ?? null ) || ( null !== $c['option_name'] && $this->rows->own_option( $t, array( 'option_name' => $c['option_name'] ) ) ) ) {
 					$no( $n, "it is one of the Managed Word plugin's own options.", 'bad_manifest' );
 				} elseif ( 'absent' === $c['expect'] ) {
 					if ( null !== $now ) {
@@ -172,9 +198,10 @@ final class Apply {
 			}
 			do_action( 'mw_release_checked', $this->id ); // every row it touches held, and every check passed; nothing written yet
 			// The plan: every change, as it found its target, in the same transaction as the rows.
-			foreach ( $this->changes as $n => $c ) {
+			foreach ( $this->of( null ) as $n => $c ) {
 				if ( 'row' === $c['kind'] ) {
-					$before = null === $found[ $n ] ? array( 'absent' => true ) : array( 'fingerprint' => $found[ $n ][0], 'values' => (object) $found[ $n ][1] );
+					$was    = null === $found[ $n ] ? null : $this->rows->read( $tables[ $n ], (string) $c['key'], false ); // held: as locked
+					$before = null === $was ? array( 'absent' => true ) : array( 'fingerprint' => $was[0], 'values' => (object) $was[1] );
 					$this->store->add_change( $this->id, $n, 'row', $tables[ $n ]['name'] . ':' . $c['key'], $before, 'planned' );
 				} elseif ( 'file' === $c['kind'] ) {
 					$this->store->add_change( $this->id, $n, 'file', "{$c['root']}:{$c['path']}", $file_before[ $n ], 'planned' );
@@ -247,7 +274,7 @@ final class Apply {
 			$abs  = "{$root}/{$path}";
 			$kept = null;
 			$made = array();
-			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker(), $made, $this->id );
+			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, $this->store->code_files( $this->id, $n ), fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker(), $made, $this->id );
 			$any  = true;
 			do_action( 'mw_release_assembled', $this->id, $n );
 			try {
@@ -297,46 +324,50 @@ final class Apply {
 	 * @return array{reversed: int, changed_since: int}
 	 */
 	public function reverse(): array {
-		$plan  = $this->store->changes( $this->id );
 		$count = array( 'reversed' => 0, 'changed_since' => 0 );
-		$todo  = array_filter( $plan, static fn( $p ) => 'reversed' !== $p['state'] );
-		krsort( $todo );
-		$code = false;
-		foreach ( $todo as $n => $p ) {
-			if ( 'code' === $p['kind'] ) {
-				$this->tick( true );
-				$this->count( $count, $n, $this->undo_code( $n, $p ) );
-				$code = true;
-			}
+		$code  = false;
+		foreach ( $this->plan( 'code' ) as $n => $p ) {
+			$this->tick( true );
+			$this->count( $count, $n, $this->undo_code( $n, $p ) );
+			$code = true;
 		}
 		if ( $code ) {
 			Files::opcache();
 		}
-		foreach ( $todo as $n => $p ) {
-			if ( 'file' === $p['kind'] ) {
-				$this->tick( true );
-				$this->count( $count, $n, $this->undo_file( $n, $p ) );
-			}
+		foreach ( $this->plan( 'file' ) as $n => $p ) {
+			$this->tick( true );
+			$this->count( $count, $n, $this->undo_file( $n, $p ) );
 		}
-		$rows = array_filter( $todo, static fn( $p ) => 'row' === $p['kind'] );
-		if ( $rows ) {
-			$this->db->begin();
-			try {
-				$outcomes = array();
-				foreach ( $rows as $n => $p ) {
-					$outcomes[ $n ] = $this->undo_row( $n, $p );
-				}
-				$this->tick( true );
-				foreach ( $outcomes as $n => $o ) {
-					$this->count( $count, $n, $o );
-				}
-				$this->db->commit();
-			} catch ( \Throwable $e ) {
-				$this->db->rollback();
-				throw $e;
+		$this->db->begin();
+		try {
+			$outcomes = array();
+			foreach ( $this->plan( 'row' ) as $n => $p ) {
+				$outcomes[ $n ] = $this->undo_row( $n, $p );
 			}
+			$this->tick( true );
+			foreach ( $outcomes as $n => $o ) {
+				$this->count( $count, $n, $o );
+			}
+			$this->db->commit();
+		} catch ( \Throwable $e ) {
+			$this->db->rollback();
+			throw $e;
 		}
 		return $count;
+	}
+
+	/** A kind's planned changes not reversed yet, by n going down, read a batch at a time. @return \Generator<int, array> */
+	private function plan( string $kind ): \Generator {
+		$below = PHP_INT_MAX;
+		do {
+			$batch = $this->store->plan( $this->id, $kind, $below, self::BATCH );
+			foreach ( $batch as $n => $p ) {
+				$below = $n;
+				if ( 'reversed' !== $p['state'] ) {
+					yield $n => $p;
+				}
+			}
+		} while ( count( $batch ) === self::BATCH );
 	}
 
 	/** Records a change's outcome: '' reversed; null never applied, so nothing to undo; otherwise why it was left. */
@@ -360,7 +391,7 @@ final class Apply {
 	}
 
 	private function undo_row( int $n, array $p ): ?string {
-		$c = $this->changes[ $n ] ?? null;
+		$c = $this->store->item( $this->id, $n );
 		$t = null === $c ? null : $this->rows->table( (string) $c['table'] );
 		if ( null === $t || null === $t['key'] ) {
 			return "Change {$n}: its table is gone or changed, so the row was left as it is.";
@@ -390,7 +421,7 @@ final class Apply {
 	}
 
 	private function undo_file( int $n, array $p ): ?string {
-		$c      = $this->changes[ $n ];
+		$c      = $this->change( $n );
 		$root   = $this->root( (string) $c['root'] );
 		$path   = (string) $c['path'];
 		$now    = Files::state( $root, $path, $this->ticker() );
@@ -416,7 +447,7 @@ final class Apply {
 	}
 
 	private function undo_code( int $n, array $p ): ?string {
-		$c      = $this->changes[ $n ];
+		$c      = $this->change( $n );
 		$root   = $this->root( (string) $c['root'] );
 		$path   = (string) $c['path'];
 		$abs    = "{$root}/{$path}";

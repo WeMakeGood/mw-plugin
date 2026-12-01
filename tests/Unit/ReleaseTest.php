@@ -362,7 +362,20 @@ final class ReleaseTest extends TestCase {
 				$this->assertTrue( Contracts::get()->check( 'roles/live/stream.push.frame', $d )['ok'], $line );
 			}
 		}
-		$push->receive( $body . $parts, strlen( $body ), "{$this->tmp}/in", $this->units() );
+		$units = array();
+		foreach ( $this->units() as $u ) {
+			$units[ $u['n'] . ':' . ( $u['f'] ?? -1 ) ] = $u;
+		}
+		$push->receive( $body . $parts, strlen( $body ), "{$this->tmp}/in", static function ( array $named ) use ( $units ): array {
+			$out = array();
+			foreach ( $named as [ $n, $f ] ) {
+				$u = $units[ "{$n}:{$f}" ] ?? null;
+				if ( null !== $u ) {
+					$out[ Manifest::unit_name( $n, $f < 0 ? null : $f ) ] = "{$u['size']}:{$u['sha256']}";
+				}
+			}
+			return $out;
+		} );
 		$this->assertStringStartsWith( Push::MAGIC, $out );
 		$frames = array();
 		foreach ( array_filter( explode( "\n", substr( $out, strlen( Push::MAGIC ) ) ) ) as $line ) {

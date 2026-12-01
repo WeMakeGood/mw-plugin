@@ -14,7 +14,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 11;
+	const VERSION = 12;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -31,11 +31,19 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
 			'columns' => array( 'release_id', 'n', 'kind', 'target', 'before_value', 'after_value', 'state', 'why' ),
+			'indexes' => array( 'PRIMARY' => true ),
+		),
+		'release_items' => array(
+			'columns' => array( 'release_id', 'n', 'kind', 'body' ),
+			'indexes' => array( 'PRIMARY' => true, 'kind' => false ),
+		),
+		'release_units' => array(
+			'columns' => array( 'release_id', 'n', 'f', 'size', 'sha256', 'path', 'mode', 'have', 'complete' ),
 			'indexes' => array( 'PRIMARY' => true ),
 		),
 		'reservations' => array(
@@ -45,7 +53,7 @@ final class Schema {
 	);
 
 	/** The tables that must be InnoDB. */
-	const TRANSACTIONAL = array( 'release_list', 'releases', 'reservations' );
+	const TRANSACTIONAL = array( 'release_list', 'releases', 'reservations', 'release_items', 'release_units' );
 
 	public static function keys(): string {
 		return $GLOBALS['wpdb']->prefix . 'mw_keys';
@@ -139,6 +147,7 @@ final class Schema {
   read_token_until datetime NULL,
   summary text NULL,
   checked datetime NULL,
+  after_actions text NULL,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );
@@ -152,6 +161,26 @@ final class Schema {
   state varchar(20) NOT NULL,
   why text NULL,
   PRIMARY KEY  (release_id,n)
+) ENGINE=InnoDB {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'release_items' ) . " (
+  release_id varchar(40) NOT NULL,
+  n int unsigned NOT NULL,
+  kind varchar(8) NOT NULL,
+  body longtext NOT NULL,
+  PRIMARY KEY  (release_id,n),
+  KEY kind (release_id,kind,n)
+) ENGINE=InnoDB {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'release_units' ) . " (
+  release_id varchar(40) NOT NULL,
+  n int unsigned NOT NULL,
+  f int NOT NULL,
+  size bigint unsigned NOT NULL,
+  sha256 char(64) NOT NULL,
+  path text NULL,
+  mode char(4) NULL,
+  have bigint unsigned NOT NULL DEFAULT 0,
+  complete tinyint NOT NULL DEFAULT 0,
+  PRIMARY KEY  (release_id,n,f)
 ) ENGINE=InnoDB {$charset};" );
 		dbDelta( 'CREATE TABLE ' . self::table( 'reservations' ) . " (
   release_id varchar(40) NOT NULL,
