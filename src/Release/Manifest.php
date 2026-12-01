@@ -182,12 +182,12 @@ final class Manifest {
 			$add( $n, $why );
 			return;
 		}
-		if ( ! in_array( dirname( $spec ), (array) $guard['code_parents'], true ) || '.' === dirname( (string) $c['path'] ) ) {
+		if ( ! in_array( self::fold( dirname( $spec ) ), array_map( array( self::class, 'fold' ), (array) $guard['code_parents'] ), true ) || '.' === dirname( (string) $c['path'] ) ) {
 			$add( $n, 'a code change is a folder directly in a plugins, themes or mu-plugins folder.' );
 			return;
 		}
 		foreach ( $folders as $other => $m ) {
-			if ( $other === $spec || self::under( $spec, $other ) || self::under( $other, $spec ) ) {
+			if ( self::fold( $other ) === self::fold( $spec ) || self::under( $spec, $other ) || self::under( $other, $spec ) ) {
 				$add( $n, "its folder overlaps change {$m}'s." );
 				return;
 			}
@@ -232,11 +232,11 @@ final class Manifest {
 				return;
 			}
 		}
-		if ( isset( $paths[ $spec ] ) ) {
-			$add( $n, "the same file is changed by change {$paths[ $spec ]}." );
+		if ( isset( $paths[ self::fold( $spec ) ] ) ) {
+			$add( $n, 'the same file is changed by change ' . $paths[ self::fold( $spec ) ] . '.' );
 			return;
 		}
-		$paths[ $spec ] = $n;
+		$paths[ self::fold( $spec ) ] = $n;
 	}
 
 	/** Why a path under a root can't be a release's (its root is missing or refused, or it reaches into another root), or null. */
@@ -253,11 +253,12 @@ final class Manifest {
 			if ( null === $in || $in['root'] !== $root ) {
 				continue;
 			}
-			$inner = rtrim( (string) $in['path'], '/' );
-			if ( $path === $inner || str_starts_with( $path . '/', $inner . '/' ) ) {
+			$inner = self::fold( rtrim( (string) $in['path'], '/' ) );
+			$lower = self::fold( $path );
+			if ( $lower === $inner || str_starts_with( $lower . '/', $inner . '/' ) ) {
 				return "it is inside the {$other} root: name it by that root.";
 			}
-			if ( $folder && str_starts_with( $inner . '/', $path . '/' ) ) {
+			if ( $folder && str_starts_with( $inner . '/', $lower . '/' ) ) {
 				return "its folder holds the {$other} root.";
 			}
 		}
@@ -274,7 +275,7 @@ final class Manifest {
 	private static function forbidden( string $root, string $path, array $guard, bool $folder ): ?string {
 		$spec = "{$root}:{$path}";
 		foreach ( (array) $guard['own'] as $own ) {
-			if ( '' !== $own && ( $spec === $own || self::under( $spec, $own ) || ( $folder && self::under( $own, $spec ) ) ) ) {
+			if ( '' !== $own && ( self::fold( $spec ) === self::fold( $own ) || self::under( $spec, $own ) || ( $folder && self::under( $own, $spec ) ) ) ) {
 				return "it is the Managed Word plugin's own folder, which a release never changes.";
 			}
 		}
@@ -287,9 +288,17 @@ final class Manifest {
 		return null;
 	}
 
-	/** Whether "root:a/b/c" is inside "root:a/b". */
+	/**
+	 * Whether "root:a/b/c" is inside "root:a/b", compared case-blind: on a filesystem that ignores case (macOS, Windows,
+	 * some mounts) Plugins/ManagedWord is plugins/managedword, so every check that keeps a path out compares folded.
+	 */
 	private static function under( string $inner, string $outer ): bool {
-		return str_starts_with( $inner, $outer . '/' );
+		return str_starts_with( self::fold( $inner ), self::fold( $outer ) . '/' );
+	}
+
+	/** A path as a case-blind filesystem compares it. */
+	public static function fold( string $p ): string {
+		return function_exists( 'mb_strtolower' ) ? mb_strtolower( $p, 'UTF-8' ) : strtolower( $p );
 	}
 
 	public static function path_ok( string $p ): bool {

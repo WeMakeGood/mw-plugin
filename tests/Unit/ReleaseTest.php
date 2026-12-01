@@ -193,6 +193,28 @@ final class ReleaseTest extends TestCase {
 		$this->assertFalse( Rows::own_name( 'mw_linked_thing' ) );
 	}
 
+	/** On a filesystem that ignores case, ManagedWord and WP-CONTENT are the plugin's own folder and the content root. */
+	public function test_names_are_compared_as_a_case_blind_filesystem_would(): void {
+		$sha  = str_repeat( 'c', 64 );
+		$put  = static fn( int $n, string $root, string $path ): array => array( 'n' => $n, 'root' => $root, 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' );
+		$one  = array( 'a.php' => str_repeat( 'a', 64 ) );
+		$m    = array(
+			'code'  => array(
+				array( 'n' => 1, 'root' => 'content', 'path' => 'plugins/ManagedWord', 'op' => 'replace', 'expect' => str_repeat( 'b', 64 ), 'hash' => Manifest::hash( $one ), 'files' => array( array( 'path' => 'a.php', 'sha256' => str_repeat( 'a', 64 ), 'size' => 1, 'mode' => '0644' ) ) ),
+				array( 'n' => 5, 'root' => 'content', 'path' => 'Plugins/acme', 'op' => 'remove', 'expect' => str_repeat( 'b', 64 ) ), // Plugins is plugins
+			),
+			'files' => array(
+				$put( 2, 'wordpress', 'WP-CONTENT/plugins/managedword/managedword.php' ), // through the content root, by another case
+				$put( 3, 'content', 'mu-plugins/loader.php' ),                            // a single file: allowed, reviewed with the release
+				$put( 4, 'content', 'plugins/akismet/evil.php' ),                         // allowed: the release's review is the boundary
+				$put( 6, 'uploads', 'MW-Private-ABC/x' ),
+				$put( 7, 'wordpress', 'WP-Includes/version.php' ),
+				$put( 8, 'content', 'plugins/MANAGEDWORD/x.php' ),
+			),
+		);
+		$this->assertSame( array( array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 6, 'bad_manifest' ), array( 7, 'bad_manifest' ), array( 8, 'bad_manifest' ) ), self::brief( self::problems( $m ) ) );
+	}
+
 	public function test_the_manifest_hash_is_the_own_code_hash_of_a_folder(): void {
 		mkdir( "{$this->tmp}/acme/inc/.git", 0755, true );
 		file_put_contents( "{$this->tmp}/acme/acme.php", 'a' );
