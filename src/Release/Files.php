@@ -273,10 +273,10 @@ final class Files {
 	 * @param array<int, array{path: string, sha256: string, mode: string}> $files
 	 * @param \Closure $unit fn( int $f ): string, where file f of this change was pushed.
 	 */
-	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null, ?array &$made = null ): string {
+	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null, ?array &$made = null, string $release = '' ): string {
 		$parent = dirname( "{$root}/{$rel}" );
 		$made   = self::parents( $root, $rel, $n );
-		$new = "{$parent}/.mw-new-{$n}-" . bin2hex( random_bytes( 6 ) );
+		$new    = "{$parent}/.mw-new-" . self::tag( $release, $n ) . bin2hex( random_bytes( 6 ) );
 		if ( ! @mkdir( $new, 0755 ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new Failure( 'write_failed', "Change {$n}: a folder for its code couldn't be made." );
 		}
@@ -307,9 +307,9 @@ final class Files {
 	 * Moves a folder out of its place, to $kept (in the release's folder) when that's on the same device, otherwise to a
 	 * hidden name beside it. Returns where it went.
 	 */
-	public static function set_aside( string $abs, string $kept, int $n ): string {
+	public static function set_aside( string $abs, string $kept, int $n, string $release = '' ): string {
 		$parent = dirname( $abs );
-		$beside = "{$parent}/.mw-old-{$n}-" . bin2hex( random_bytes( 6 ) );
+		$beside = "{$parent}/.mw-old-" . self::tag( $release, $n ) . bin2hex( random_bytes( 6 ) );
 		$p      = @stat( $parent ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		$k      = @stat( dirname( $kept ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		$to     = false !== $p && false !== $k && $p['dev'] === $k['dev'] ? $kept : $beside;
@@ -317,6 +317,11 @@ final class Files {
 			throw new Failure( 'write_failed', "Change {$n}: the folder it replaces couldn't be moved aside." );
 		}
 		return $to;
+	}
+
+	/** A hidden folder's name part for a release's change n: "<release>-<n>-", so no release ever takes another's. */
+	public static function tag( string $release, int $n ): string {
+		return ( '' === $release ? '' : "{$release}-" ) . "{$n}-";
 	}
 
 	/** Renames a folder into a place that must be empty. */

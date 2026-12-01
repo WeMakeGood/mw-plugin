@@ -247,7 +247,7 @@ final class Apply {
 			$abs  = "{$root}/{$path}";
 			$kept = null;
 			$made = array();
-			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker(), $made );
+			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker(), $made, $this->id );
 			$any  = true;
 			do_action( 'mw_release_assembled', $this->id, $n );
 			try {
@@ -267,7 +267,7 @@ final class Apply {
 				throw $e;
 			}
 			if ( 'add' !== $c['op'] ) {
-				$kept = Files::set_aside( $abs, "{$this->dir}/kept/{$n}", $n );
+				$kept = Files::set_aside( $abs, "{$this->dir}/kept/{$n}", $n, $this->id );
 			}
 			if ( null !== $new ) {
 				try {
@@ -422,24 +422,28 @@ final class Apply {
 		$abs    = "{$root}/{$path}";
 		$before = isset( $p['before']['absent'] ) ? 'absent' : (string) $p['before']['hash'];
 		$after  = is_array( $p['after'] ) ? (string) $p['after']['hash'] : ( 'remove' === $c['op'] ? 'absent' : (string) $c['hash'] );
-		foreach ( glob( dirname( $abs ) . "/.mw-new-{$n}-*", GLOB_ONLYDIR ) ?: array() as $half ) {
+		foreach ( glob( dirname( $abs ) . '/.mw-new-' . Files::tag( $this->id, $n ) . '*', GLOB_ONLYDIR ) ?: array() as $half ) {
 			PrivateDir::remove_tree( $half ); // a folder it was assembling when it stopped
 		}
 		$now   = Files::code_state( $root, $path, $this->private, $this->ticker() );
-		$kept  = $this->kept_folder( $n, $abs, is_array( $p['after'] ) ? ( $p['after']['kept'] ?? null ) : null );
+		$kept  = 'absent' === $before ? null : $this->kept_folder( $n, $abs, is_array( $p['after'] ) ? ( $p['after']['kept'] ?? null ) : null, $before );
 		$never = 'planned' === $p['state'];
 		if ( $now === $before ) {
 			return $never ? null : '';
 		}
-		if ( $never && 'absent' === $now && 'absent' !== $before && null !== $kept ) {
-			Files::move_in( $kept, $abs, $n ); // it stopped between moving the old folder aside and the new one in (never marked)
+		if ( $never && 'absent' === $now && 'absent' !== $before ) {
+			// It stopped between moving the old folder aside and the new one in (never marked).
+			if ( null === $kept ) {
+				return "Change {$n}: it stopped while swapping the folder, and the folder it set aside can't be found as it was, so nothing was moved back.";
+			}
+			Files::move_in( $kept, $abs, $n );
 			return Files::code_state( $root, $path, $this->private, $this->ticker() ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
 		}
 		if ( $now !== $after ) {
 			return $never ? null : "Change {$n}: the code folder changed on live since the release, so it was left as it is.";
 		}
 		if ( 'absent' !== $now ) {
-			$gone = Files::set_aside( $abs, "{$this->dir}/gone-{$n}-" . bin2hex( random_bytes( 4 ) ), $n );
+			$gone = Files::set_aside( $abs, "{$this->dir}/gone-{$n}-" . bin2hex( random_bytes( 4 ) ), $n, $this->id );
 			PrivateDir::remove_tree( $gone );
 		}
 		if ( 'absent' !== $before ) {
@@ -453,17 +457,22 @@ final class Apply {
 		return Files::code_state( $root, $path, $this->private, $this->ticker() ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
 	}
 
-	/** Where a code change's old folder was set aside, when it's still there. */
-	private function kept_folder( int $n, string $abs, ?string $name ): ?string {
+	/**
+	 * Where a code change's old folder was set aside, when it's still there and still the folder it replaced (its
+	 * own-code hash is $hash): in the release's kept folder, or beside its place under this release's and change's name
+	 * only (.mw-old-<release>-<n>-…), never another release's.
+	 */
+	private function kept_folder( int $n, string $abs, ?string $name, string $hash ): ?string {
+		$tag        = '.mw-old-' . Files::tag( $this->id, $n );
 		$candidates = array( "{$this->dir}/kept/{$n}" );
-		if ( null !== $name ) {
+		if ( null !== $name && str_starts_with( basename( $name ), $tag ) ) {
 			$candidates[] = dirname( $abs ) . '/' . basename( $name );
 		}
-		foreach ( glob( dirname( $abs ) . "/.mw-old-{$n}-*", GLOB_ONLYDIR ) ?: array() as $g ) {
+		foreach ( glob( dirname( $abs ) . '/' . $tag . '*', GLOB_ONLYDIR ) ?: array() as $g ) {
 			$candidates[] = $g;
 		}
-		foreach ( $candidates as $k ) {
-			if ( is_dir( $k ) && ! is_link( $k ) ) {
+		foreach ( array_unique( $candidates ) as $k ) {
+			if ( is_dir( $k ) && ! is_link( $k ) && Files::code_state( dirname( $k ), basename( $k ), $this->private, $this->ticker() ) === $hash ) {
 				return $k;
 			}
 		}

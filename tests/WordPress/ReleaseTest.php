@@ -96,7 +96,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		foreach ( array( wp_upload_dir( null, false )['basedir'] . '/mw-release-test', WP_CONTENT_DIR . '/plugins/' . self::ACME, WP_CONTENT_DIR . '/plugins/mw-test-new', WP_CONTENT_DIR . '/mu-plugins/mw-test-mu' ) as $d ) {
 			exec( 'rm -rf ' . escapeshellarg( $d ) );
 		}
-		foreach ( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ) ?: array() as $d ) {
+		foreach ( array_merge( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ) ?: array(), glob( WP_CONTENT_DIR . '/plugins/.mw-*/' ) ?: array() ) as $d ) {
 			exec( 'rm -rf ' . escapeshellarg( $d ) );
 		}
 		$base = PrivateDir::path( false );
@@ -981,5 +981,37 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $b ) )['state'] );
 		$this->assertSame( 0, (int) $this->db()->query( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_t_rel WHERE id = 3" )->fetch_row()[0] );
 		$this->assertSame( $before[1], $this->state()[1], 'A\'s files and code as before' );
+	}
+
+	/**
+	 * A swap that stopped with the old folder set aside beside its place: Recovery moves back only this release's
+	 * folder for this change, and only once its hash is the one replaced; another release's, or one not as it was, stays.
+	 */
+	public function test_a_folder_set_aside_beside_is_found_by_its_release_and_checked_before_it_is_moved_back(): void {
+		global $wpdb;
+		$id       = $this->id();
+		$manifest = array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) );
+		$this->release( $manifest, self::code_bytes( 1, $this->acme_v2() ), $id );
+		$was    = OwnCode::hash( $this->acme )['hash'];
+		$plugins = WP_CONTENT_DIR . '/plugins';
+		$lease  = Lease::wordpress();
+		$lease->take( $id, 'release.apply', Apply::LEASE, time() );
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$store->set( $id, array( 'state' => 'applying', 'holder' => $id ), array( 'created' ) );
+		update_option( Releases::ACTIVE, $id, true );
+		( new Apply( $id, Releases::manifest( $store, (array) $store->release( $id ) ), $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), array( PrivateDir::path( false ) ), $lease ) )->rows();
+		$db->close();
+		// It stopped between the two renames: the old folder beside its place, under this release's name.
+		rename( $this->acme, "{$plugins}/.mw-old-{$id}-1-0a0a0a" );
+		mkdir( "{$plugins}/.mw-old-1-deadbeef" );                            // another release's, by the old naming
+		file_put_contents( "{$plugins}/.mw-old-1-deadbeef/acme.php", 'another release\'s' );
+		mkdir( "{$plugins}/.mw-old-{$id}-1-0b0b0b" );                        // this release's name, not the folder it replaced
+		file_put_contents( "{$plugins}/.mw-old-{$id}-1-0b0b0b/acme.php", 'not it' );
+		$lease->take( $id, 'release.apply', 1, time() - 100 );
+		$this->assertSame( 'reversed', Recovery::run() );
+		$this->assertSame( $was, OwnCode::hash( $this->acme )['hash'], 'the folder it replaced, back' );
+		$this->assertDirectoryExists( "{$plugins}/.mw-old-1-deadbeef", 'another release\'s folder untouched' );
+		$this->assertDirectoryExists( "{$plugins}/.mw-old-{$id}-1-0b0b0b", 'a folder not as it was, untouched' );
 	}
 }

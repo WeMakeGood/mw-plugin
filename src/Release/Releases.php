@@ -609,7 +609,7 @@ final class Releases {
 		$roots = Layout::current();
 		foreach ( $store->changes( $id ) as $c ) {
 			$name = is_array( $c['after'] ) ? (string) ( $c['after']['kept'] ?? '' ) : '';
-			if ( 'code' !== $c['kind'] || 'applied' !== $c['state'] || ! preg_match( '/^\.mw-old-\d+-[0-9a-f]+$/', $name ) ) {
+			if ( 'code' !== $c['kind'] || 'applied' !== $c['state'] || ! preg_match( '/^\.mw-old-' . preg_quote( $id, '/' ) . '-\d+-[0-9a-f]+$/', $name ) ) {
 				continue;
 			}
 			[ $role, $path ] = explode( ':', $c['target'], 2 ) + array( '', '' );
