@@ -270,6 +270,7 @@ final class Stream {
 					$this->frame( 'gone', $base );
 					continue;
 				}
+				stream_set_blocking( $fh, true ); // a regular file now: read it as one
 				$listed = 'files' === $list ? array( (int) $entry[2], (int) $entry[3] ) : null;
 				do {
 					clearstatcache();

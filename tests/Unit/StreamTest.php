@@ -495,6 +495,38 @@ final class StreamTest extends TestCase {
 		$this->assertArrayHasKey( $inside, $seen );
 	}
 
+	/** A cache purged while the walk reads it: the folder is listed again once, not once per file. */
+	public function test_a_folder_emptied_mid_walk_is_listed_again_once(): void {
+		$cache = "{$this->tmp}/purge/cache";
+		mkdir( $cache, 0755, true );
+		for ( $i = 0; $i < 3000; $i++ ) {
+			touch( "{$cache}/p{$i}" );
+		}
+		$purged = false;
+		$purge  = static function () use ( $cache, &$purged ): void { // the walk's tick, every 1000 entries: purge once, part-way
+			if ( ! $purged ) {
+				$purged = true;
+				foreach ( glob( "{$cache}/p*" ) as $f ) {
+					unlink( $f );
+				}
+			}
+		};
+		$before = FileList::$relistings;
+		$t      = microtime( true );
+		[ $list, $skipped ] = FileList::walk( array( 'content' => array( 'path' => "{$this->tmp}/purge", 'skip' => array() ) ), array(), array(), \Closure::fromCallable( $purge ) );
+		$this->assertTrue( $purged );
+		$this->assertSame( 1, FileList::$relistings - $before, 'one listing for the ~2,000 names gone part-way' );
+		$this->assertArrayNotHasKey( 'unreadable', $skipped, 'gone, not unreadable' );
+		$this->assertLessThan( 5, microtime( true ) - $t );
+	}
+
+	public function test_a_single_own_file_that_cant_be_hashed_is_never_the_hash_of_nothing(): void {
+		file_put_contents( "{$this->tmp}/real.php", 'x' );
+		symlink( "{$this->tmp}/real.php", "{$this->tmp}/linked.php" ); // opens, but isn't the file at its path
+		$this->assertSame( array( 'unreadable' => true ), OwnCode::hash( "{$this->tmp}/linked.php" ) );
+		$this->assertSame( array( 'hash' => hash( 'sha256', "real.php\0" . hash( 'sha256', 'x' ) . "\n" ), 'files' => 1, 'bytes' => 1 ), OwnCode::hash( "{$this->tmp}/real.php" ) );
+	}
+
 	public function test_every_folder_named_as_a_private_folder_is_left_out_wherever_it_is(): void {
 		foreach ( array( 'mw-private/pull-x/db', 'wp-content/mw-private-0a1b/pull-y/db', 'wp-content/plugins/own/mw-private-ff/z' ) as $f ) {
 			@mkdir( dirname( "{$this->root}/{$f}" ), 0755, true );

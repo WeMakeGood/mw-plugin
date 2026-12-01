@@ -25,12 +25,20 @@ final class OwnCode {
 			if ( ! is_readable( $path ) ) {
 				return array( 'unreadable' => true );
 			}
-			$files[ basename( $path ) ] = $path;
+			$sum = self::sum( $path, $tick );
+			if ( null === $sum ) { // gone, or no longer the file it was: never the hash of nothing
+				return false === @lstat( $path ) ? array( 'missing' => true ) : array( 'unreadable' => true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
+			return array( 'hash' => hash( 'sha256', basename( $path ) . "\0" . $sum[0] . "\n" ), 'files' => 1, 'bytes' => $sum[1] );
 		} else {
 			// Walked by hand, as FileList does: links never followed (not even a folder swapped for one after it was
 			// seen), each folder once, nothing gone part-way fatal.
 			$stack   = array( '' );
 			$visited = array();
+			$start   = @stat( $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( false !== $start ) {
+				$visited[ $start['dev'] . ':' . $start['ino'] ] = true; // a loop back to where it began is walked once too
+			}
 			while ( $stack ) {
 				$dir = array_pop( $stack );
 				$abs = '' === $dir ? $path : "{$path}/{$dir}";
@@ -46,6 +54,7 @@ final class OwnCode {
 					++$unreadable;
 					continue;
 				}
+				$lost = array(); // names lstat couldn't see: the folder is listed again once, after
 				while ( false !== ( $n = readdir( $h ) ) ) {
 					if ( '.' === $n || '..' === $n ) {
 						continue;
@@ -53,7 +62,7 @@ final class OwnCode {
 					$rel = '' === $dir ? $n : "{$dir}/{$n}";
 					$st  = @lstat( "{$path}/{$rel}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 					if ( false === $st ) {
-						$unreadable += FileList::still_listed( $abs, $n ) ? 1 : 0; // there but unseeable, or gone
+						$lost[] = $n;
 						continue;
 					}
 					if ( 0120000 === ( $st['mode'] & 0170000 ) ) {
@@ -77,21 +86,28 @@ final class OwnCode {
 					}
 				}
 				closedir( $h );
+				$unreadable += count( FileList::still_listed( $abs, $lost ) ); // there but unseeable; the rest are gone
 			}
 		}
 		ksort( $files, SORT_STRING );
 		$ctx   = hash_init( 'sha256' );
 		$bytes = 0;
 		$count = 0;
+		$failed = array(); // folder => names that couldn't be hashed, each folder listed again once after
 		foreach ( $files as $rel => $abs ) {
 			$sum = self::sum( $abs, $tick );
 			if ( null === $sum ) {
-				$unreadable += FileList::still_listed( dirname( $abs ), basename( $abs ) ) && ! is_link( $abs ) ? 1 : 0; // gone, or a link now: not counted
+				if ( ! is_link( $abs ) ) { // a link now: not counted
+					$failed[ dirname( $abs ) ][] = basename( $abs );
+				}
 				continue;
 			}
 			hash_update( $ctx, $rel . "\0" . $sum[0] . "\n" );
 			$bytes += $sum[1];
 			++$count;
+		}
+		foreach ( $failed as $dir => $names ) {
+			$unreadable += count( FileList::still_listed( $dir, $names ) ); // still there, so unreadable; the rest are gone
 		}
 		return array( 'hash' => hash_final( $ctx ), 'files' => $count, 'bytes' => $bytes ) + ( $unreadable ? array( 'unreadable' => $unreadable ) : array() );
 	}

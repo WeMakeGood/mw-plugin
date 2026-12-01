@@ -118,8 +118,9 @@ final class FileList {
 				}
 			}
 			closedir( $h );
-			$holds   = false; // anything listed, or a folder to walk
-			$tainted = false; // anything unreadable
+			$holds   = false;   // anything listed, or a folder to walk
+			$tainted = false;   // anything unreadable
+			$lost    = array(); // names lstat couldn't see: gone, or there but unseeable (the folder is listed again once)
 			foreach ( $names as $n ) {
 				if ( null !== $tick && 0 === ++$seen % 1000 ) {
 					$tick();
@@ -128,11 +129,8 @@ final class FileList {
 				$p   = "{$root}/{$rel}";
 				$st  = @lstat( $p ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				if ( false === $st ) {
-					if ( self::still_listed( $abs, $n ) ) {
-						$count( 'unreadable' ); // there, but it can't be looked at
-						$tainted = true;
-					}
-					continue; // otherwise gone since the folder was read
+					$lost[] = $n;
+					continue;
 				}
 				$type = $st['mode'] & 0170000;
 				if ( 0120000 === $type ) {
@@ -188,6 +186,10 @@ final class FileList {
 				$bytes          += (int) $st['size'];
 				$holds           = true;
 			}
+			foreach ( self::still_listed( $abs, $lost ) as $n ) {
+				$count( 'unreadable' ); // there, but it can't be looked at; the rest went away while the folder was read
+				$tainted = true;
+			}
 			if ( '' === $dir || $holds ) {
 				continue;
 			}
@@ -201,10 +203,23 @@ final class FileList {
 		return array( array_values( $entries ), $bytes, null );
 	}
 
-	/** Whether a folder still lists a name (so an entry lstat couldn't see is there, not gone). */
-	public static function still_listed( string $dir, string $name ): bool {
-		$names = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		return is_array( $names ) && in_array( $name, $names, true );
+	/** How many times a folder has been listed again (tests: a purge part-way costs one listing per folder). */
+	public static int $relistings = 0;
+
+	/**
+	 * Which of these names a folder still lists (so an entry lstat couldn't see is there, not gone): the folder is
+	 * listed once, however many names, so a cache purged mid-walk costs one listing per folder, not one per file.
+	 *
+	 * @param string[] $names
+	 * @return string[]
+	 */
+	public static function still_listed( string $dir, array $names ): array {
+		if ( ! $names ) {
+			return array();
+		}
+		++self::$relistings;
+		$now = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return is_array( $now ) ? array_values( array_intersect( $names, $now ) ) : array();
 	}
 
 	/**
