@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.get.response/v1",
 	"title": "pull.get.response",
-	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) and the tables outside the snapshot (not InnoDB). A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again.",
+	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) the tables outside the snapshot (not InnoDB), and where the stream answers: stream.php itself (direct), and the fallback REST route with ?rest_route= (fallback), which works without pretty permalinks. A caller takes these addresses from here, never guessing where the plugin lives. A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -126,6 +126,26 @@
 		"why": {
 			"type": "string",
 			"maxLength": 1000
+		},
+		"stream": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"direct",
+				"fallback"
+			],
+			"properties": {
+				"direct": {
+					"type": "string",
+					"format": "uri",
+					"pattern": "^https?://.+/stream\\.php$"
+				},
+				"fallback": {
+					"type": "string",
+					"format": "uri",
+					"pattern": "^https?://.+[?&]rest_route=(/|%2F)managedword(/|%2F)v1(/|%2F)stream"
+				}
+			}
 		}
 	},
 	"allOf": [
@@ -140,7 +160,8 @@
 			"then": {
 				"required": [
 					"files",
-					"not_consistent"
+					"not_consistent",
+					"stream"
 				]
 			},
 			"else": {
@@ -154,6 +175,11 @@
 						{
 							"required": [
 								"files"
+							]
+						},
+						{
+							"required": [
+								"stream"
 							]
 						}
 					]

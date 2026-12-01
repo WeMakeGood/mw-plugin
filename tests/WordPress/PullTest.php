@@ -120,6 +120,9 @@ final class PullTest extends \WP_UnitTestCase {
 		$got = $got['result'];
 		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.get.response', $got )['ok'], wp_json_encode( $got ) );
 		$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $got['token'] );
+		$this->assertSame( plugins_url( 'stream.php', WP_PLUGIN_DIR . '/managedword/managedword.php' ), $got['stream']['direct'], 'stream.php wherever the plugin is' );
+		$this->assertStringEndsWith( '/wp-content/plugins/managedword/stream.php', $got['stream']['direct'] );
+		$this->assertSame( home_url( '/' ) . '?rest_route=/managedword/v1/stream', $got['stream']['fallback'], 'the route without pretty permalinks' );
 		$this->assertSame( hash( 'sha256', $got['token'] ), Pull::record( $pull['pull'] )['token_hash'], 'only the token\'s SHA-256 is kept' );
 		$this->assertSame( array( $wpdb->prefix . 'mw_t_myisam' ), $got['not_consistent'] );
 		[ , $again ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'] ) );

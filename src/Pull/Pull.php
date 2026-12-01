@@ -154,7 +154,20 @@ final class Pull {
 				$out['token'] = $token;
 			}
 		}
-		return $out + array( 'files' => json_decode( (string) $p['files'], true ), 'not_consistent' => json_decode( (string) $p['not_consistent'], true ) ?: array() );
+		return $out + array( 'files' => json_decode( (string) $p['files'], true ), 'not_consistent' => json_decode( (string) $p['not_consistent'], true ) ?: array(), 'stream' => self::stream_urls() );
+	}
+
+	/**
+	 * Where the stream answers, so a caller never has to guess where the plugin lives (Bedrock and others move it):
+	 * stream.php itself, and the fallback REST route as ?rest_route=, which works without pretty permalinks.
+	 *
+	 * @return array{direct: string, fallback: string}
+	 */
+	public static function stream_urls(): array {
+		return array(
+			'direct'   => plugins_url( 'stream.php', \ManagedWord\Plugin\Plugin::dir() . '/managedword.php' ),
+			'fallback' => add_query_arg( 'rest_route', '/managedword/v1/stream', home_url( '/' ) ),
+		);
 	}
 
 	/**

@@ -23,5 +23,9 @@
 	},
 	"not_consistent": [
 		"wp_yoast_cache"
-	]
+	],
+	"stream": {
+		"direct": "https://alderstreetciviclab.org/wp-content/plugins/managedword/stream.php",
+		"fallback": "https://alderstreetciviclab.org/?rest_route=/managedword/v1/stream"
+	}
 }
