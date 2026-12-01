@@ -343,6 +343,15 @@ final class StreamTest extends TestCase {
 		FileList::unique( array( $e, $e ) );
 	}
 
+	/** A pull made by an older plugin (five fields an entry): refused as one to make again, never every file gone. */
+	public function test_a_file_list_from_an_older_version_is_refused_not_read_as_gone(): void {
+		FilesIndex::write( "{$this->dir}/files.json", "{$this->dir}/files.idx", array( array( 'wordpress', 'index.php', 6, filemtime( "{$this->root}/index.php" ), '0644' ) ) );
+		$this->assertFalse( FilesIndex::open( $this->dir )->current() );
+		$out = $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'seconds' => 100 ) );
+		$this->assertStringStartsWith( "MWSTREAM 1\n{\"refused\":{\"refused\":\"not_ready\",\"why\":\"This pull was made by an older version", $out );
+		$this->assertStringNotContainsString( '"gone"', $out );
+	}
+
 	public function test_wanted_ranges_are_clipped_merged_and_capped(): void {
 		$this->assertSame( array( array( 0, 5 ), array( 8, 9 ) ), Stream::ranges( array( array( 3, 5 ), array( 0, 2 ), array( 8, 100 ), array( 20, 30 ) ), 10 ) );
 		$this->assertSame( array(), Stream::ranges( array( array( 0, 5 ) ), 0 ) );

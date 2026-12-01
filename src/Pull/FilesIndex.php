@@ -54,7 +54,26 @@ final class FilesIndex {
 		return $this->count;
 	}
 
-	/** Entry $i, decoded, or null when it's out of range or unreadable. */
+	/** The number of fields an entry has in this version's files.json (FileList::entry). */
+	const FIELDS = 8;
+
+	/**
+	 * Whether this list is in this version's format: its first entry has FIELDS fields. A pull made by an older
+	 * version of the plugin (five fields, before ctime, inode and device) isn't, and must be made again; its entries
+	 * are never read as files gone.
+	 */
+	public function current(): bool {
+		try {
+			return 0 === $this->count || null !== $this->entry( 0 );
+		} catch ( \UnexpectedValueException $e ) {
+			return false;
+		}
+	}
+
+	/**
+	 * Entry $i, decoded; null when it's out of range or can't be read. An entry with the wrong number of fields
+	 * (another version's, or a damaged list) throws: it's no evidence that a file is gone.
+	 */
 	public function entry( int $i ): ?array {
 		if ( $i < 0 || $i >= $this->count || 0 !== fseek( $this->idx, $i * self::ENTRY ) ) {
 			return null;
@@ -68,7 +87,10 @@ final class FilesIndex {
 			return null;
 		}
 		$e = json_decode( (string) fread( $this->json, $len ), true );
-		return is_array( $e ) && 8 === count( $e ) ? $e : null;
+		if ( ! is_array( $e ) || self::FIELDS !== count( $e ) ) {
+			throw new \UnexpectedValueException( "Entry {$i} of the file list isn't in this version's format." );
+		}
+		return $e;
 	}
 
 	public function __destruct() {

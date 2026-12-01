@@ -538,6 +538,32 @@ final class PullTest extends \WP_UnitTestCase {
 		}
 	}
 
+	/** An upgrade retires every pull an older version made: its outputs go, and the caller is told to pull again. */
+	public function test_an_upgrade_retires_the_pulls_an_older_version_made(): void {
+		global $wpdb;
+		$this->link();
+		$ready = $this->create( 'backups', array( 'level' => 'backup' ) )['pull'];
+		$this->call( 'backups', 'pull.get', array( 'pull' => $ready ) ); // its token issued
+		$running = 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ';
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $running, 'owner_key' => $this->callers['backups']['key'], 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) ) );
+		$this->assertDirectoryExists( Pull::dir( $ready, false ) );
+		update_option( \ManagedWord\Plugin\Schema::OPTION, 4 ); // as an older version left it
+		\ManagedWord\Plugin\Schema::upgrade();
+		$this->assertSame( \ManagedWord\Plugin\Schema::VERSION, (int) get_option( \ManagedWord\Plugin\Schema::OPTION ) );
+		foreach ( array( $ready, $running ) as $id ) {
+			$p = Pull::record( $id );
+			$this->assertSame( array( 'failed', 'stopped', null ), array( $p['state'], $p['code'], $p['token_hash'] ), $id );
+		}
+		$this->assertDirectoryDoesNotExist( Pull::dir( $ready, false ) );
+		[ , $got ] = $this->call( 'backups', 'pull.get', array( 'pull' => $ready ) );
+		$this->assertSame( array( 'failed', 'stopped', true ), array( $got['result']['state'], $got['result']['code'], $got['result']['passes'] ) );
+		// Activating the same version again retires nothing.
+		$fresh = $this->create( 'backups', array( 'level' => 'backup' ) )['pull'];
+		\ManagedWord\Plugin\Schema::install();
+		$this->assertSame( 'ready', Pull::record( $fresh )['state'] );
+		Pull::delete( $fresh, $this->callers['backups']['key'] );
+	}
+
 	public function test_the_keys_are_a_table_made_at_activation(): void {
 		global $wpdb;
 		$this->assertSame( $wpdb->prefix . 'mw_keys', $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'mw_keys' ) ) );

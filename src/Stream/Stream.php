@@ -222,6 +222,10 @@ final class Stream {
 				$this->refuse( 403, 'not_ready', 'This pull has no file list.' );
 				return;
 			}
+			if ( ! $index->current() ) {
+				$this->refuse( 403, 'not_ready', 'This pull was made by an older version of the plugin: make a new pull.' );
+				return;
+			}
 			$count = $index->count();
 		}
 		$ranges = self::ranges( (array) ( $req['want'] ?? array( array( 0, PHP_INT_MAX ) ) ), $count );
@@ -244,7 +248,11 @@ final class Stream {
 					$abs   = "{$dir}/" . Pull::OUTPUTS[ $i ];
 					$abs   = is_file( $abs ) && ! is_link( $abs ) ? $abs : null;
 				} else {
-					$entry = $index->entry( $i );
+					try {
+						$entry = $index->entry( $i );
+					} catch ( \UnexpectedValueException $e ) {
+						return; // a damaged list, part-way: the answer ends without end or more, so the caller can't take it as whole
+					}
 					$rel   = null === $entry ? null : FileList::bytes( $entry[1] );
 					$root  = null === $entry ? null : ( $roots[ (string) $entry[0] ] ?? null );
 					$abs   = null === $rel || ! is_string( $root ) || preg_match( '#(^|/)\.\.?(/|$)#', rtrim( $rel, '/' ) ) ? null : $root . '/' . rtrim( $rel, '/' );

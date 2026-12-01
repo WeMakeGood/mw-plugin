@@ -11,7 +11,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 4;
+	const VERSION = 5;
 	const OPTION  = 'mw_schema';
 
 	public static function keys(): string {
@@ -28,6 +28,26 @@ final class Schema {
 			return;
 		}
 		self::install();
+	}
+
+	/**
+	 * Pulls made by an older version of the plugin are no longer served: their outputs may be in another format (a
+	 * files.json before ctime, inode and device made every file look gone). On an upgrade, every pull that's running
+	 * or ready is recorded as failed, stopped (which passes: the caller makes a new pull), and its outputs removed.
+	 */
+	public static function retire_pulls(): int {
+		global $wpdb;
+		$ids = (array) $wpdb->get_col( 'SELECT pull_id FROM ' . self::pulls() . " WHERE state IN ('running', 'ready')" ); // phpcs:ignore WordPress.DB.PreparedSQL
+		foreach ( $ids as $id ) {
+			$wpdb->update( self::pulls(), array( 'state' => 'failed', 'code' => 'stopped', 'why' => 'The plugin was upgraded since this pull was made: make a new pull.', 'token_hash' => null, 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id ) );
+			if ( preg_match( Pull\Pull::ID_RE, (string) $id ) ) {
+				$base = Pull\PrivateDir::path( false );
+				if ( '' !== $base ) {
+					Pull\Out::quietly( static fn() => Pull\PrivateDir::remove_tree( "{$base}/pull-{$id}" ) );
+				}
+			}
+		}
+		return count( $ids );
 	}
 
 	public static function install(): void {
@@ -62,6 +82,10 @@ final class Schema {
   KEY created (created),
   UNIQUE KEY request (owner_key,request_key)
 ) {$charset};" );
+		$was = (int) get_option( self::OPTION, 0 );
+		if ( $was > 0 && $was < self::VERSION ) {
+			self::retire_pulls(); // an upgrade: not a first install, nor activating the same version again
+		}
 		update_option( self::OPTION, self::VERSION, true ); // autoloaded: read on every request by upgrade()
 	}
 }
