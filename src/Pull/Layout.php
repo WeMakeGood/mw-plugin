@@ -9,10 +9,12 @@
  * WordPress's folder, uploads in wp-content) is left out of the outer walk and walked as itself; two roles that
  * resolve to the same folder are walked once, as the first. A root that doesn't exist (no uploads yet) is missing.
  *
- * The roots come from the site's own settings (an upload_path of "..", a WP_CONTENT_DIR set wide), so a root is
- * refused, and its files not walked, when it can only be wrong: the filesystem's root; a content or uploads folder
- * that holds WordPress's folder, or an uploads folder that holds the content folder (the normal nesting runs the other
- * way); or the plugin's private folder or a folder inside it. The rest of the site is still pulled, and the manifest
+ * The roots follow the site's own settings. Those rules stop an ordinary misconfiguration (an upload_path of "..")
+ * from capturing a home folder; they don't defend against the site's admin, who can already run code through a
+ * plugin. A root is refused, and its files not walked, when it can only be wrong: the filesystem's root; an uploads
+ * folder that holds WordPress's folder or the content folder; or the plugin's private folder or a folder inside it.
+ * A content folder holding WordPress's folder is a real layout (a repository's root, WordPress in a subfolder), so
+ * WordPress's folder is then walked as a root nested in it. The rest of the site is still pulled, and the manifest
  * says which root was refused and why, so the caller sees exactly what the pull lacks.
  *
  * files.json's entries, the stream's parts and the paths a caller names (own, leave_out_files) are all given as a
@@ -99,7 +101,7 @@ final class Layout {
 		if ( '' !== $private && ( $path === $private || $holds( $private, $path ) ) ) {
 			return "It is the plugin's private folder, or inside it.";
 		}
-		if ( 'wordpress' !== $role && $holds( $path, $roots['wordpress'] ?? null ) ) {
+		if ( 'uploads' === $role && $holds( $path, $roots['wordpress'] ?? null ) ) {
 			return "It holds WordPress's folder.";
 		}
 		if ( 'uploads' === $role && $holds( $path, $roots['content'] ?? null ) ) {

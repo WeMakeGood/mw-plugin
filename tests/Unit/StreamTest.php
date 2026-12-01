@@ -45,6 +45,7 @@ final class StreamTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
+		exec( 'chmod -R u+rwx ' . escapeshellarg( $this->tmp ) . ' 2>/dev/null; rm -rf ' . escapeshellarg( $this->tmp . '/deep' ) ); // a tree deeper than PHP can walk
 		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $this->tmp, \FilesystemIterator::SKIP_DOTS ), \RecursiveIteratorIterator::SELF_FIRST ) as $f ) {
 			if ( ! $f->isLink() ) {
 				@chmod( $f->getPathname(), $f->isDir() ? 0755 : 0644 );
@@ -380,8 +381,6 @@ final class StreamTest extends TestCase {
 		$want = array(
 			// upload_path = '..': uploads is the home folder, holding WordPress's
 			'uploads holds wordpress' => array( array( $wp, "{$wp}/wp-content", "{$wp}/.." ), '', array( 'uploads' => "It holds WordPress's folder." ) ),
-			// WP_CONTENT_DIR set to the home folder
-			'content holds wordpress' => array( array( $wp, $b, "{$wp}/wp-content/uploads" ), '', array( 'content' => "It holds WordPress's folder." ) ),
 			// uploads set to the parent of a content folder beside WordPress
 			'uploads holds content'   => array( array( "{$b}/public_html", "{$b}/private/..//public_html/wp-content", "{$b}/public_html/wp-content/.." ), '', array( 'uploads' => 'It holds the content folder.' ) ),
 			// uploads pointed into the plugin's private folder
@@ -398,6 +397,102 @@ final class StreamTest extends TestCase {
 			$this->assertEmpty( preg_grep( '#id_rsa|database\.sql#', $names ), "{$name}: " . json_encode( $names ) );
 		}
 		$this->assertSame( array( 'refused' => "It is the filesystem's root." ), Layout::plan( Layout::roots( '/', "{$wp}/wp-content", "{$wp}/wp-content/uploads" ) )['manifest']['wordpress'] );
+	}
+
+	/** A repository's root as the content folder, with WordPress in a subfolder: a real layout, not refused. */
+	public function test_a_content_folder_holding_wordpress_is_walked_with_wordpress_nested_in_it(): void {
+		$repo = "{$this->tmp}/repo";
+		foreach ( array( 'wp/index.php', 'plugins/p.php', 'uploads/u.jpg' ) as $f ) {
+			@mkdir( dirname( "{$repo}/{$f}" ), 0755, true );
+			file_put_contents( "{$repo}/{$f}", $f );
+		}
+		$plan = Layout::plan( Layout::roots( "{$repo}/wp", $repo, "{$repo}/uploads" ) );
+		$this->assertSame( array( 'wordpress' => array( 'within' => array( 'root' => 'content', 'path' => 'wp/' ) ), 'content' => array(), 'uploads' => array( 'within' => array( 'root' => 'content', 'path' => 'uploads/' ) ) ), $plan['manifest'] );
+		$this->assertSame( array( 'wordpress:index.php', 'content:plugins/p.php', 'uploads:u.jpg' ), $this->names( FileList::walk( $plan['walk'] )[0] ) );
+	}
+
+	public function test_a_root_or_own_folder_that_cant_be_opened_is_unreadable_never_empty(): void {
+		mkdir( "{$this->tmp}/shut" );
+		file_put_contents( "{$this->tmp}/shut/f", 'x' );
+		chmod( "{$this->tmp}/shut", 0 );
+		$walked = FileList::walk( array( 'uploads' => array( 'path' => "{$this->tmp}/shut", 'skip' => array() ) ) );
+		$this->assertSame( array(), $walked[0] );
+		$this->assertSame( array( 'uploads' => "It can't be read: the plugin's user may not open it." ), $walked[4] );
+		$this->assertSame( array( 'unreadable' => true ), OwnCode::hash( "{$this->tmp}/shut" ), 'not the hash of nothing' );
+		file_put_contents( "{$this->tmp}/one.php", 'x' );
+		chmod( "{$this->tmp}/one.php", 0 );
+		$this->assertSame( array( 'unreadable' => true ), OwnCode::hash( "{$this->tmp}/one.php" ) );
+	}
+
+	/** A name its folder lists but lstat can't see (here, a path longer than PHP allows) is unreadable, not gone. */
+	public function test_an_entry_that_cant_be_looked_at_is_unreadable_and_its_folder_never_empty(): void {
+		$here = getcwd();
+		$deep = "{$this->tmp}/deep";
+		mkdir( $deep );
+		chdir( $deep );
+		$path = $deep;
+		while ( strlen( $path ) < PHP_MAXPATHLEN - 120 ) { // built relative to itself, as no absolute path could reach it
+			$seg = str_repeat( 'd', 60 );
+			mkdir( $seg );
+			chdir( $seg );
+			$path .= "/{$seg}";
+		}
+		touch( str_repeat( 'f', 200 ) ); // its absolute path is longer than PHP_MAXPATHLEN
+		chdir( $here );
+		[ $list, $skipped ] = FileList::walk( array( 'content' => array( 'path' => $deep, 'skip' => array() ) ) );
+		$this->assertGreaterThanOrEqual( 1, $skipped['unreadable'] ?? 0, json_encode( $skipped ) );
+		$this->assertEmpty( array_filter( $list, static fn( $e ) => str_ends_with( $e[1], '/' ) ), 'the folder holding it is not empty, and isn\'t listed as empty' );
+	}
+
+	public function test_a_fifo_swapped_in_for_a_listed_file_is_gone_at_once(): void {
+		if ( ! function_exists( 'posix_mkfifo' ) || ! function_exists( 'pcntl_alarm' ) ) {
+			$this->markTestSkipped( 'Needs posix and pcntl.' );
+		}
+		$list = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
+		$i    = array_search( 'zero.txt', array_column( $list, 1 ), true );
+		unlink( "{$this->root}/wp-content/uploads/zero.txt" );
+		posix_mkfifo( "{$this->root}/wp-content/uploads/zero.txt", 0644 );
+		pcntl_alarm( 10 ); // the old code waited for a writer forever: end the run rather than hang
+		$t   = microtime( true );
+		$out = $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $i, $i ) ), 'seconds' => 100 ) );
+		pcntl_alarm( 0 );
+		$this->assertLessThan( 2, microtime( true ) - $t );
+		$this->assertStringContainsString( '{"gone":{"list":"files","i":' . $i . '}}', $out );
+	}
+
+	/** The own-code walk too: a folder swapped for a link out of it is never hashed through the link. */
+	public function test_own_code_never_hashes_through_a_folder_swapped_for_a_link(): void {
+		if ( ! function_exists( 'pcntl_fork' ) ) {
+			$this->markTestSkipped( 'Needs pcntl to swap the folder while hashing.' );
+		}
+		$t = "{$this->tmp}/ownrace";
+		mkdir( "{$t}/own/sub", 0755, true );
+		mkdir( "{$t}/secret" );
+		file_put_contents( "{$t}/own/sub/f.php", 'inside' );
+		file_put_contents( "{$t}/secret/f.php", 'OUTSIDE' );
+		$inside  = OwnCode::hash( "{$t}/own" )['hash'];
+		$outside = hash( 'sha256', "sub/f.php\0" . hash( 'sha256', 'OUTSIDE' ) . "\n" );
+		symlink( "{$t}/secret", "{$t}/lnk" );
+		$pid = pcntl_fork();
+		if ( 0 === $pid ) {
+			$end = microtime( true ) + 3;
+			while ( microtime( true ) < $end ) {
+				rename( "{$t}/own/sub", "{$t}/sub_real" );
+				rename( "{$t}/lnk", "{$t}/own/sub" );
+				rename( "{$t}/own/sub", "{$t}/lnk" );
+				rename( "{$t}/sub_real", "{$t}/own/sub" );
+			}
+			exit( 0 );
+		}
+		$seen = array();
+		$end  = microtime( true ) + 2.5;
+		for ( $n = 0; $n < 2000 && microtime( true ) < $end; $n++ ) {
+			$h          = OwnCode::hash( "{$t}/own" )['hash'] ?? 'unreadable';
+			$seen[ $h ] = ( $seen[ $h ] ?? 0 ) + 1;
+		}
+		pcntl_waitpid( $pid, $status );
+		$this->assertArrayNotHasKey( $outside, $seen, 'hashed through the link' );
+		$this->assertArrayHasKey( $inside, $seen );
 	}
 
 	public function test_every_folder_named_as_a_private_folder_is_left_out_wherever_it_is(): void {

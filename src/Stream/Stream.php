@@ -10,10 +10,12 @@
  * their place in Pull::OUTPUTS and the site's files by their place in the pull's own files.json, read through its
  * index (FilesIndex) so an answer reads only the entries it serves. Each file is found under the named root (Layout)
  * the pull recorded, and only when it really is there: within that root and through no link at any level
- * (Layout::resolve); otherwise it's answered as gone. PHP can't open a file without following links (no O_NOFOLLOW),
- * so a file is opened first and checked after: the path must still resolve inside its root, through no link, to the
- * very file that was opened (the same device and inode). A folder swapped for a link between a check and the open
- * would otherwise serve whatever the link points at.
+ * (Layout::resolve); otherwise it's answered as gone. It must be a regular file when looked at (lstat), and it's opened
+ * without blocking (the "n" mode, O_NONBLOCK), so a named pipe swapped in for a listed file can't hold the answer open
+ * waiting for a writer. PHP can't open a file without following links (no O_NOFOLLOW), so it's checked again after
+ * the open: the path must still resolve inside its root, through no link, to the very file that was opened (the same
+ * device and inode), and that must be a regular file. A folder swapped for a link between a check and the open would
+ * otherwise serve whatever the link points at.
  *
  * A file that is no longer as files.json lists it (another size or modification time) is answered as changed, before
  * its first part and before each later one, in an answer and on resume: its bytes would no longer be the ones the
@@ -257,12 +259,13 @@ final class Stream {
 					++$parts;
 					continue;
 				}
-				$fh = @fopen( $abs, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$lst = 'files' === $list && null === Layout::resolve( (string) $root, (string) $rel ) ? false : @lstat( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$fh  = false !== $lst && 0100000 === ( $lst['mode'] & 0170000 ) ? @fopen( $abs, 'rbn' ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				if ( false === $fh ) {
 					$this->frame( 'gone', $base );
 					continue;
 				}
-				if ( 'files' === $list && ! self::same( $fh, (string) $root, (string) $rel ) ) {
+				if ( ( 'files' === $list && ! self::same( $fh, (string) $root, (string) $rel ) ) || 0100000 !== ( fstat( $fh )['mode'] & 0170000 ) ) {
 					fclose( $fh );
 					$this->frame( 'gone', $base );
 					continue;

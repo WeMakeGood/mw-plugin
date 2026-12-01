@@ -227,7 +227,10 @@ final class Pull {
 			}
 			$private = array( PrivateDir::path( false ) );
 			$plan    = Layout::plan( $roots, $private[0] );
-			[ $list, $skipped, $bytes, $unmatched ] = FileList::walk( $plan['walk'], (array) ( $args['leave_out_files'] ?? array() ), $private, $tick );
+			[ $list, $skipped, $bytes, $unmatched, $unread ] = FileList::walk( $plan['walk'], (array) ( $args['leave_out_files'] ?? array() ), $private, $tick );
+			foreach ( $unread as $role => $why ) {
+				$plan['manifest'][ $role ] = array( 'unreadable' => $why ); // never read as an empty root
+			}
 			FilesIndex::write( "{$dir}/files.json", "{$dir}/files.idx", $list );
 			$own = array();
 			foreach ( (array) ( $args['own'] ?? array() ) as $spec ) {

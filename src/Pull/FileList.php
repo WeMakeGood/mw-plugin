@@ -33,8 +33,9 @@ final class FileList {
 	 * @param array<string, array{path: string, skip: string[]}> $walk Layout::plan()['walk']
 	 * @param string[] $leave_out "root:glob" patterns from the caller.
 	 * @param string[] $private   Folders never listed (absolute): the private folder, wherever it is.
-	 * @return array{0: array<int, array>, 1: array<string,int>, 2: int, 3: string[]}
-	 *         The entries, how many were left out by reason, the files' total size, and the patterns that matched nothing.
+	 * @return array{0: array<int, array>, 1: array<string,int>, 2: int, 3: string[], 4: array<string,string>}
+	 *         The entries, how many were left out by reason, the files' total size, the patterns that matched nothing,
+	 *         and each root that couldn't be read, with why.
 	 */
 	public static function walk( array $walk, array $leave_out = array(), array $private = array(), ?\Closure $tick = null ): array {
 		$patterns = array();
@@ -47,12 +48,16 @@ final class FileList {
 		}
 		$matched = array();
 		$private = array_values( array_filter( array_map( static fn( $p ) => realpath( $p ) ?: null, $private ) ) );
-		$skipped = array();
-		$bytes   = 0;
-		$out     = array();
+		$skipped    = array();
+		$bytes      = 0;
+		$out        = array();
+		$unreadable = array();
 		foreach ( $walk as $role => $w ) {
 			$mine = array_filter( $patterns, static fn( $p ) => '*' === $p['root'] || $role === $p['root'] );
-			[ $entries, $size ] = self::root( $role, $w['path'], $w['skip'], $mine, $private, $skipped, $matched, $tick );
+			[ $entries, $size, $why ] = self::root( $role, $w['path'], $w['skip'], $mine, $private, $skipped, $matched, $tick );
+			if ( null !== $why ) {
+				$unreadable[ $role ] = $why;
+			}
 			$bytes += $size;
 			foreach ( $entries as $e ) {
 				$out[] = $e;
@@ -64,7 +69,7 @@ final class FileList {
 				$unmatched[] = (string) $spec;
 			}
 		}
-		return array( $out, $skipped, $bytes, $unmatched );
+		return array( $out, $skipped, $bytes, $unmatched, $unreadable );
 	}
 
 	/**
@@ -72,7 +77,11 @@ final class FileList {
 	 * seen as a link and never followed, and a folder or file that goes away part-way (a cache emptied while the pull
 	 * runs) is passed over, not fatal. A folder that can't be opened is counted unreadable and never listed as empty,
 	 * nor is the folder holding it. A folder that turns into a link between being seen and being opened is read no
-	 * further.
+	 * further, and a folder already walked (the same device and inode: a bind mount looping back) is walked once.
+	 * An entry that can't be looked at (lstat fails while its folder still lists it: a path too long, an I/O error)
+	 * is unreadable, not gone. A root that can't be opened at all is reported (the third value), not read as empty.
+	 *
+	 * @return array{0: array<int, array>, 1: int, 2: ?string} The entries, the files' size, and why the root couldn't be read.
 	 */
 	private static function root( string $role, string $root, array $skip, array $patterns, array $private, array &$skipped, array &$matched, ?\Closure $tick ): array {
 		$count   = static function ( string $why ) use ( &$skipped ): void {
@@ -82,18 +91,24 @@ final class FileList {
 		$bytes   = 0;
 		$seen    = 0;
 		$stack   = array( array( '', null ) ); // [ folder's path from the root, its own lstat ]
+		$visited = array();
+		$rst     = @stat( $root ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( false !== $rst ) {
+			$visited[ $rst['dev'] . ':' . $rst['ino'] ] = true;
+		}
 		while ( $stack ) {
 			[ $dir, $dst ] = array_pop( $stack );
 			$abs           = '' === $dir ? $root : "{$root}/{$dir}";
 			$h             = @opendir( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			clearstatcache( true );
+			if ( false === $h && '' === $dir ) {
+				return array( array(), 0, "It can't be read: the plugin's user may not open it." );
+			}
 			if ( false === $h || ( '' !== $dir && realpath( $abs ) !== $abs ) ) {
 				if ( false !== $h ) {
 					closedir( $h );
 				}
-				if ( '' !== $dir ) {
-					$count( false === $h ? 'unreadable' : 'link' );
-				}
+				$count( false === $h ? 'unreadable' : 'link' );
 				continue;
 			}
 			$names = array();
@@ -113,7 +128,11 @@ final class FileList {
 				$p   = "{$root}/{$rel}";
 				$st  = @lstat( $p ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				if ( false === $st ) {
-					continue; // gone since the folder was read
+					if ( self::still_listed( $abs, $n ) ) {
+						$count( 'unreadable' ); // there, but it can't be looked at
+						$tainted = true;
+					}
+					continue; // otherwise gone since the folder was read
 				}
 				$type = $st['mode'] & 0170000;
 				if ( 0120000 === $type ) {
@@ -140,8 +159,14 @@ final class FileList {
 						$tainted = true;
 						continue;
 					}
-					$stack[] = array( $rel, $st );
-					$holds   = true;
+					$key = $st['dev'] . ':' . $st['ino'];
+					if ( isset( $visited[ $key ] ) ) {
+						$count( 'loop' ); // already walked: a bind mount looping back
+						continue;
+					}
+					$visited[ $key ] = true;
+					$stack[]         = array( $rel, $st );
+					$holds           = true;
 					continue;
 				}
 				if ( 0100000 !== $type ) {
@@ -173,7 +198,13 @@ final class FileList {
 			$entries[ "{$dir}/" ] = array( $role, self::path( "{$dir}/" ), 0, (int) $dst['mtime'], self::mode( (int) $dst['mode'] ) );
 		}
 		ksort( $entries, SORT_STRING );
-		return array( array_values( $entries ), $bytes );
+		return array( array_values( $entries ), $bytes, null );
+	}
+
+	/** Whether a folder still lists a name (so an entry lstat couldn't see is there, not gone). */
+	public static function still_listed( string $dir, string $name ): bool {
+		$names = @scandir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return is_array( $names ) && in_array( $name, $names, true );
 	}
 
 	/**
