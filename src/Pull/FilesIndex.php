@@ -68,7 +68,7 @@ final class FilesIndex {
 			return null;
 		}
 		$e = json_decode( (string) fread( $this->json, $len ), true );
-		return is_array( $e ) && 5 === count( $e ) ? $e : null;
+		return is_array( $e ) && 8 === count( $e ) ? $e : null;
 	}
 
 	public function __destruct() {

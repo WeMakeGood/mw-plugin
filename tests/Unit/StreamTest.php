@@ -78,7 +78,8 @@ final class StreamTest extends TestCase {
 	public function test_each_root_is_listed_as_itself_and_nothing_is_left_out_unasked_but_links(): void {
 		$list = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
 		$this->assertSame( array( 'wordpress:index.php', 'content:plugins/own/own.php', 'uploads:big.bin', 'uploads:empty/', 'uploads:zero.txt' ), $this->names( $list ) );
-		$this->assertSame( array( 'uploads', 'big.bin', 5000, filemtime( "{$this->root}/wp-content/uploads/big.bin" ), FileList::mode( fileperms( "{$this->root}/wp-content/uploads/big.bin" ) ) ), $list[2] );
+		$st = lstat( "{$this->root}/wp-content/uploads/big.bin" );
+		$this->assertSame( array( 'uploads', 'big.bin', 5000, $st['mtime'], FileList::mode( $st['mode'] ), $st['ctime'], $st['ino'], $st['dev'] ), $list[2] );
 		$this->assertTrue( ( new Contracts( dirname( __DIR__, 2 ) . '/contracts' ) )->check( 'files/files', json_decode( (string) file_get_contents( "{$this->dir}/files.json" ) ) )['ok'] );
 		[ $all, $skipped ] = FileList::walk( Layout::plan( $this->roots )['walk'] );
 		$this->assertContains( 'wordpress:wp-config.php', $this->names( $all ), 'the plugin leaves nothing out of its own but links, its private folder and what it can\'t read' );
@@ -256,7 +257,7 @@ final class StreamTest extends TestCase {
 
 	public function test_an_entry_is_served_only_from_its_own_root_and_never_through_a_link(): void {
 		// files.json changed on disk to point outside the site, through a link, and into another root's folder.
-		$entries = array( array( 'wordpress', '../outside.txt', 7, 0, '0644' ), array( 'wordpress', 'link.txt', 7, 0, '0644' ), array( 'shared', 'x', 1, 0, '0644' ), array( 'wordpress', 'index.php', 6, filemtime( "{$this->root}/index.php" ), '0644' ) );
+		$entries = array( array( 'wordpress', '../outside.txt', 7, 0, '0644', 0, 0, 0 ), array( 'wordpress', 'link.txt', 7, 0, '0644', 0, 0, 0 ), array( 'shared', 'x', 1, 0, '0644', 0, 0, 0 ), FileList::entry( 'wordpress', 'index.php', lstat( "{$this->root}/index.php" ) ) );
 		FilesIndex::write( "{$this->dir}/files.json", "{$this->dir}/files.idx", $entries );
 		$r = new StreamReader();
 		$r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'seconds' => 100 ) ) );
@@ -280,6 +281,45 @@ final class StreamTest extends TestCase {
 		$fresh = new StreamReader();
 		$fresh->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $big, $big ) ), 'seconds' => 100 ) ) );
 		$this->assertSame( array( array( 'changed' => array( 'list' => 'files', 'i' => $big ) ), array( 'end' => array() ) ), $fresh->frames, 'and from the start' );
+	}
+
+	/** Rewritten and given its old modification time back (touch -r, rsync -t): the change time still shows it. */
+	public function test_a_file_rewritten_with_its_old_mtime_is_changed_by_its_ctime(): void {
+		$list = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
+		$i    = array_search( 'index.php', array_column( $list, 1 ), true );
+		$was  = $list[ $i ];
+		sleep( 1 ); // change times are whole seconds
+		file_put_contents( "{$this->root}/index.php", "<?php\n" ); // the same bytes, the same size
+		exec( 'TZ=UTC touch -m -t ' . gmdate( 'YmdHi.s', $was[3] ) . ' ' . escapeshellarg( "{$this->root}/index.php" ) ); // and its old mtime, as touch -r or rsync -t would
+		// Checked with the system's stat: under the unit suite's Patchwork stream wrapper, PHP's filemtime can be stale.
+		$this->assertSame( "{$was[2]} {$was[3]}", trim( (string) shell_exec( 'stat -f "%z %m" ' . escapeshellarg( "{$this->root}/index.php" ) . ' 2>/dev/null || stat -c "%s %Y" ' . escapeshellarg( "{$this->root}/index.php" ) ) ), 'the same size and modification time as listed' );
+		$r = new StreamReader();
+		$r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $i, $i ) ), 'seconds' => 100 ) ) );
+		$this->assertSame( array( array( 'changed' => array( 'list' => 'files', 'i' => $i ) ), array( 'end' => array() ) ), $r->frames );
+	}
+
+	/** Written to while its last part was read: changed comes in place of the sum, so the read isn't delivered as whole. */
+	public function test_a_file_written_while_its_part_is_read_is_changed_not_complete(): void {
+		$list  = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
+		$i     = array_search( 'big.bin', array_column( $list, 1 ), true );
+		$big   = "{$this->root}/wp-content/uploads/big.bin";
+		$out   = '';
+		$wrote = false;
+		$s     = new Stream( static fn() => null, static function ( string $b ) use ( &$out, &$wrote, $big ): void {
+			$out .= $b;
+			if ( ! $wrote && 5000 === strlen( $b ) ) { // the file's bytes, just read: now another writer changes it
+				$wrote = true;
+				sleep( 1 );
+				$fh = fopen( $big, 'r+' );
+				fwrite( $fh, 'X' );
+				fclose( $fh );
+			}
+		} );
+		$s->part_max = 1 << 20;
+		$s->send( array( 'list' => 'files', 'want' => array( array( $i, $i ) ) ), $this->dir, $this->roots );
+		$this->assertTrue( $wrote );
+		$this->assertStringNotContainsString( '{"sum":', $out );
+		$this->assertStringContainsString( '{"changed":{"list":"files","i":' . $i . '}}', $out );
 	}
 
 	public function test_wanted_ranges_are_clipped_merged_and_capped(): void {

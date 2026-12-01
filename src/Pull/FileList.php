@@ -1,9 +1,9 @@
 <?php
 /**
  * files.json: the site's files in its three roots (Layout), so a caller can choose what to stream by comparing each
- * entry's size and modification time with its own copy. One entry per file, and per empty folder (a path ending in /:
- * some plugins expect theirs to exist), by root (wordpress, content, uploads) then path:
- *   [ root, path from it, size, modification time, "0644" ]
+ * entry's size, modification time and change time with its own copy. One entry per file, and per empty folder (a
+ * path ending in /: some plugins expect theirs to exist), by root (wordpress, content, uploads) then path:
+ *   [ root, path from it, size, modification time, "0644", change time, inode, device ]
  * A path that isn't valid UTF-8 (a file name in another encoding) is carried as {"base64": the path's bytes}.
  *
  * What's left out is the caller's to say, as glob patterns on a root (leave_out_files). The plugin itself leaves out
@@ -182,7 +182,7 @@ final class FileList {
 					$tainted = true;
 					continue;
 				}
-				$entries[ $rel ] = array( $role, self::path( $rel ), (int) $st['size'], (int) $st['mtime'], self::mode( (int) $st['mode'] ) );
+				$entries[ $rel ] = self::entry( $role, $rel, $st );
 				$bytes          += (int) $st['size'];
 				$holds           = true;
 			}
@@ -197,7 +197,7 @@ final class FileList {
 				$count( 'unreadable' ); // not empty: what's in it couldn't be read
 				continue;
 			}
-			$entries[ "{$dir}/" ] = array( $role, self::path( "{$dir}/" ), 0, (int) $dst['mtime'], self::mode( (int) $dst['mode'] ) );
+			$entries[ "{$dir}/" ] = self::entry( $role, "{$dir}/", array( 'size' => 0 ) + $dst );
 		}
 		ksort( $entries, SORT_STRING );
 		return array( array_values( $entries ), $bytes, null );
@@ -284,6 +284,15 @@ final class FileList {
 			return false === $b || '' === $b ? null : $b;
 		}
 		return null;
+	}
+
+	/**
+	 * An entry as files.json carries it: root, path, size, mtime, mode, then ctime, inode and device. The ctime changes
+	 * with every write to the file and can't be set back (touch -r and rsync -t set only the mtime), so a file rewritten
+	 * and given its old mtime still shows as changed, as git's index relies on.
+	 */
+	public static function entry( string $role, string $rel, array $st ): array {
+		return array( $role, self::path( $rel ), (int) $st['size'], (int) $st['mtime'], self::mode( (int) $st['mode'] ), (int) $st['ctime'], (int) $st['ino'], (int) $st['dev'] );
 	}
 
 	public static function mode( int $perms ): string {

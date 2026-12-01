@@ -17,9 +17,11 @@
  * device and inode), and that must be a regular file. A folder swapped for a link between a check and the open would
  * otherwise serve whatever the link points at.
  *
- * A file that is no longer as files.json lists it (another size or modification time) is answered as changed, before
- * its first part and before each later one, in an answer and on resume: its bytes would no longer be the ones the
- * pull listed. A pull made before the site's change mark moved (Changes) is refused as site_changed.
+ * A file that is no longer as files.json lists it (another size, modification time or change time) is answered as
+ * changed, before its first part and before each later one, in an answer and on resume: its bytes would no longer be
+ * the ones the pull listed. Each part is checked again after its bytes are read, and a file written to meanwhile is
+ * answered changed in place of the part's sum, so a torn read is never delivered as complete. Times are whole
+ * seconds, as PHP gives them: a write in the same second as the check, that leaves the size unchanged, can't be seen. A pull made before the site's change mark moved (Changes) is refused as site_changed.
  *
  * An answer: the line "MWSTREAM 1", then frames, each one line of JSON:
  *   {"part":{list,i,path,size,mtime,mode,offset,length}}, then exactly length raw bytes, then {"sum":{"crc32":…}};
@@ -271,12 +273,13 @@ final class Stream {
 					continue;
 				}
 				stream_set_blocking( $fh, true ); // a regular file now: read it as one
-				$listed = 'files' === $list ? array( (int) $entry[2], (int) $entry[3] ) : null;
+				$listed = 'files' === $list ? array( (int) $entry[2], (int) $entry[3], (int) $entry[5] ) : null; // size, mtime, ctime
 				do {
 					clearstatcache();
 					$st   = fstat( $fh );
 					$size = (int) $st['size'];
-					if ( ( null !== $listed && array( $size, (int) $st['mtime'] ) !== $listed ) || $off > $size ) {
+					$now  = array( $size, (int) $st['mtime'], (int) $st['ctime'] );
+					if ( ( null !== $listed && $now !== $listed ) || $off > $size ) {
 						$this->frame( 'changed', $base ); // no longer the file the pull listed
 						break;
 					}
@@ -302,6 +305,12 @@ final class Stream {
 					if ( $left > 0 ) { // it shrank while being read: keep the part's length, and say so
 						( $this->emit )( str_repeat( "\0", $left ) );
 						$this->frame( 'changed', $base );
+						break;
+					}
+					clearstatcache();
+					$after = fstat( $fh );
+					if ( array( (int) $after['size'], (int) $after['mtime'], (int) $after['ctime'] ) !== $now ) {
+						$this->frame( 'changed', $base ); // written to while the part was read: a torn read is never delivered as complete
 						break;
 					}
 					$this->frame( 'sum', array( 'crc32' => hash_final( $h ) ) );
