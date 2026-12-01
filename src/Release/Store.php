@@ -66,6 +66,25 @@ final class Store {
 		}
 	}
 
+	/** Runs $fn in one transaction on the release's connection: all of what it writes, or (when it throws) none. */
+	public function transaction( callable $fn ) {
+		$this->db->begin();
+		try {
+			$out = $fn();
+			$this->db->commit();
+			return $out;
+		} catch ( \Throwable $e ) {
+			$this->db->rollback();
+			throw $e;
+		}
+	}
+
+	/** A release's record read with its row held (SELECT … FOR UPDATE) until the transaction ends. */
+	public function hold( string $id ): ?array {
+		$r = $this->db->all( 'SELECT * FROM `' . $this->list_table() . '` WHERE release_id = ' . $this->db->str( $id ) . ' FOR UPDATE' );
+		return $r[0] ?? null;
+	}
+
 	/** A checked manifest's changes, kept (a code change without its files: they're its units). @param iterable<array> $changes */
 	public function add_items( string $id, iterable $changes ): void {
 		$rows = ( function () use ( $id, $changes ) {

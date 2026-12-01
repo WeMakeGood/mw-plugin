@@ -251,6 +251,10 @@ final class Releases {
 			PrivateDir::remove_tree( "{$dir}/in" );
 			return (array) $store->release( $id );
 		};
+		// A check runs where it's first asked for (release.get, release.apply), outside the lease: it changes nothing on
+		// the site, and what it writes is one transaction, so a stop leaves nothing. It isn't cut short meanwhile.
+		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		ignore_user_abort( true );
 		$bad  = static fn( string $why ): array => array( array( 'why' => "The manifest: {$why}", 'code' => 'bad_manifest' ) );
 		$size = (int) @filesize( "{$dir}/in/0" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( $size > self::manifest_limit( null, 0 ) ) {
@@ -284,8 +288,15 @@ final class Releases {
 		if ( $problems ) {
 			return $fail( $problems );
 		}
-		// Kept in tables from here: its changes, and its units with their paths and modes, written in batches. Nothing
-		// after the check reads the whole manifest, or every unit, again.
+		// Kept in tables from here: its changes, and its units with their paths and modes, written in batches, all in one
+		// transaction with its record held: a check stopped part-way leaves nothing, and a second check at once waits for
+		// the first and finds it done. Nothing after the check reads the whole manifest, or every unit, again.
+		$after = Out::json( (array) ( $manifest['after'] ?? array() ) );
+		$store->transaction( static function () use ( $store, $id, &$manifest, $after ): void {
+		$held = $store->hold( $id );
+		if ( null === $held || 'created' !== $held['state'] || null !== $held['checked'] ) {
+			return; // another check finished it meanwhile, or it's no longer one to check
+		}
 		$store->add_items( $id, ( static function () use ( &$manifest ) {
 			foreach ( array( 'rows' => 'row', 'files' => 'file', 'code' => 'code' ) as $list => $kind ) {
 				foreach ( (array) ( $manifest[ $list ] ?? array() ) as $c ) {
@@ -305,9 +316,9 @@ final class Releases {
 				}
 			}
 		} )() );
-		$after = Out::json( (array) ( $manifest['after'] ?? array() ) );
-		unset( $manifest, $problems );
 		$store->set( $id, array( 'after_actions' => $after, 'checked' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) );
+		} );
+		unset( $manifest, $problems );
 		return (array) $store->release( $id );
 	}
 

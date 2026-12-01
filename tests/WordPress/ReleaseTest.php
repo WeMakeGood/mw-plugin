@@ -1174,4 +1174,26 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'next', $last['push'] );
 		$this->assertFalse( $last['push']['complete'] );
 	}
+
+	/* ------------------------------------------------------------------------------------------ last review */
+
+	/** A check stopped part-way leaves nothing behind, so the next check succeeds. */
+	public function test_a_check_stopped_part_way_leaves_nothing_and_the_next_one_succeeds(): void {
+		global $wpdb;
+		$manifest = array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) );
+		[ $bytes, $summary ] = self::summary( $manifest );
+		$id   = $this->id();
+		$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
+		$this->push( $id, $made['token'], array( array( 0, null, $bytes ) ) );
+		// Something stops the check after its changes are written and before its units are: a row in the units' way.
+		$wpdb->query( 'COMMIT' ); // the test's own transaction holds nothing the insert below waits on
+		$this->live( "INSERT INTO {$wpdb->prefix}mw_release_units (release_id, n, f, size, sha256) VALUES ('{$id}', 1, 0, 1, '" . str_repeat( 'a', 64 ) . "')" );
+		[ $status ] = $this->op( 'release.get', array( 'release' => $id ) );
+		$this->assertSame( 409, $status, 'the first check stopped' );
+		$this->live( "DELETE FROM {$wpdb->prefix}mw_release_units WHERE release_id = '{$id}' AND n = 1" );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		$this->assertSame( array( 'created', true ), array( $got['state'], $got['manifest']['checked'] ), wp_json_encode( $got ) );
+		$this->assertSame( 4, count( $got['push']['units'] ), 'the manifest and its three code files' );
+	}
+
 }
