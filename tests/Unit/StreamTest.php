@@ -492,7 +492,15 @@ final class StreamTest extends TestCase {
 		}
 		pcntl_waitpid( $pid, $status );
 		$this->assertArrayNotHasKey( $outside, $seen, 'hashed through the link' );
-		$this->assertArrayHasKey( $inside, $seen );
+		// While sub keeps changing, a hash is either the real folder's or the hash of no files: sub was a link (never
+		// followed), renamed away, or turned into a link between being seen and being read (refused by the checks,
+		// and counted unreadable). Measured over 600,000 hashes: almost all are the empty one, the real folder's is rare
+		// (57), so whether it shows up at all in one run is chance; the test asserted it did and failed 1 run in 10-15.
+		$this->assertSame( array(), array_diff( array_keys( $seen ), array( $inside, hash( 'sha256', '' ) ) ), 'only the real folder\'s hash, or no files' );
+		// Once the swapping has stopped (the loop ends with sub real again), the real folder is hashed as itself.
+		$this->assertDirectoryExists( "{$t}/own/sub" );
+		$this->assertFalse( is_link( "{$t}/own/sub" ) );
+		$this->assertSame( $inside, OwnCode::hash( "{$t}/own" )['hash'] );
 	}
 
 	/** A cache purged while the walk reads it: the folder is listed again once, not once per file. */
