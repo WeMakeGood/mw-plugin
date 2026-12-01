@@ -76,4 +76,30 @@ final class LeaseTest extends TestCase {
 		$lease->release( $second );
 		$this->assertSame( $first, $lease->held( 2001 )['holder'], 'the loser\'s release drops nothing' );
 	}
+
+	/** While pushed files are hashed before an apply: the lease is extended every 5 s at most, and a lost one stops it. */
+	public function test_a_long_check_keeps_its_lease_every_few_seconds_and_stops_when_it_is_lost(): void {
+		$store  = new MemoryLeaseStore();
+		$lease  = new Lease( $store );
+		$holder = Lease::holder( 'rel_X' );
+		$now    = 1000;
+		$lease->take( $holder, 'release.apply', 300, $now );
+		$keep = \ManagedWord\Plugin\Release\Releases::keeper( $lease, $holder, static function () use ( &$now ): int {
+			return $now;
+		} );
+		$now = 1003;
+		$keep();
+		$this->assertSame( 1300, $lease->held( $now )['until'], 'not extended within 5 s' );
+		$now = 1006;
+		$keep();
+		$this->assertSame( 1306, $lease->held( $now )['until'], 'extended once 5 s have passed' );
+		$now = 1400;
+		$lease->take( Lease::holder( 'rel_Y' ), 'release.apply', 300, $now ); // it ran out, and another took it
+		try {
+			$keep();
+			$this->fail( 'A check went on without its lease.' );
+		} catch ( Refusal $r ) {
+			$this->assertSame( 'busy', $r->refused );
+		}
+	}
 }

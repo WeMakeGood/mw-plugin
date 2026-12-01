@@ -524,12 +524,11 @@ final class Releases {
 				$lease->release( $holder );
 				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).' );
 			}
+			$keep = self::keeper( $lease, $holder );
 			foreach ( Manifest::units( $manifest ) as $u ) {
 				$name = Manifest::unit_name( $u['n'], $u['f'] ?? null );
 				[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
-				$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, static function () use ( $lease, $holder ): void {
-					$lease->extend( $holder, Apply::LEASE, time() );
-				} ) ?? array( '' ) )[0] );
+				$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, $keep ) ?? array( '' ) )[0] );
 				if ( ! $whole ) {
 					$lease->release( $holder );
 					throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
@@ -617,6 +616,26 @@ final class Releases {
 	 */
 	public static function finish( Store $store, string $id, string $from, array $fields, string $holder ): bool {
 		return $store->set( $id, $fields + array( 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null, 'holder' => null ), array( $from ), $holder );
+	}
+
+	/**
+	 * Keeps a lease through a long check before anything changes (hashing what was pushed): extends it at most every 5
+	 * seconds, and refuses as busy (it passes) once it can't, so the check never goes on, nor marks the release active,
+	 * without the lease.
+	 */
+	public static function keeper( Lease $lease, string $holder, ?\Closure $clock = null ): \Closure {
+		$clock ??= static fn(): int => time();
+		$last    = $clock();
+		return static function () use ( $lease, $holder, $clock, &$last ): void {
+			$now = $clock();
+			if ( $now - $last < 5 ) {
+				return;
+			}
+			$last = $now;
+			if ( ! $lease->extend( $holder, Apply::LEASE, $now ) ) {
+				throw new Refusal( 'busy', "The release lost the site's lease while what was pushed for it was checked: try again." );
+			}
+		};
 	}
 
 	/** The release is no longer active; this process's lease is given up. */
