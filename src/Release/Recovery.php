@@ -9,6 +9,9 @@
  *
  * A recovery that fails keeps the option and keeps the lease until it runs out, so the next try comes a lease's length
  * later, not on every request meanwhile; the release's record says why.
+ *
+ * An update that stopped is rolled back as a failed update is (Update\Updates::recover: maintenance kept on, its code
+ * put back, its database restored from its restore point, checked, maintenance off), and recorded reversed, stopped.
  */
 
 namespace ManagedWord\Plugin\Release;
@@ -19,13 +22,24 @@ use ManagedWord\Plugin\Pull\Layout;
 use ManagedWord\Plugin\Pull\Out;
 use ManagedWord\Plugin\Pull\PrivateDir;
 use ManagedWord\Plugin\Refusal;
+use ManagedWord\Plugin\Update\Updates;
 
 final class Recovery {
 
-	/** On boot: cheap unless a release is marked active. */
+	/**
+	 * On boot: cheap unless a release is marked active. An update's rollback runs its checks as an administrator, which
+	 * needs WordPress's pluggable functions, so it runs at plugins_loaded (first): every plugin's file has loaded by then
+	 * but none of their hooks has run, and in a request maintenance lets through (Staging's polling), only this plugin.
+	 */
 	public static function boot(): void {
 		$id = get_option( Releases::ACTIVE );
 		if ( is_string( $id ) && '' !== $id ) {
+			if ( str_starts_with( $id, 'upd_' ) && ! did_action( 'plugins_loaded' ) ) {
+				add_action( 'plugins_loaded', static function (): void {
+					self::run();
+				}, PHP_INT_MIN );
+				return;
+			}
 			self::run();
 		}
 	}
@@ -66,6 +80,9 @@ final class Recovery {
 				return '';
 			}
 			do_action( 'mw_release_recovering', $id );
+			if ( 'update' === ( $r['kind'] ?? 'release' ) ) {
+				return Out::quietly( static fn(): string => Updates::recover( $id, $db, $store, $r, $lease, $holder ) );
+			}
 			$private  = PrivateDir::path( false );
 			$apply    = new Apply( $id, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease, $holder );
 			$n        = Out::quietly( static fn() => $apply->reverse() );

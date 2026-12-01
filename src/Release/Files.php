@@ -244,9 +244,11 @@ final class Files {
 	/**
 	 * Why a code folder holds something its own-code hash doesn't cover, and a swap would therefore lose without anyone
 	 * having seen it: a repository's history (.git), a folder named as a private folder, a link, an empty folder, a pipe
-	 * or device, or something that can't be read. Null when the hash covers all of it.
+	 * or device, or something that can't be read. Null when the hash covers all of it. For an update ($empty_ok), an
+	 * empty folder isn't a reason: the vendor's new folder replaces the old one whole, as WordPress's own updater does,
+	 * and the old one is kept whole until the update has ended.
 	 */
-	public static function uncovered( string $abs ): ?string {
+	public static function uncovered( string $abs, bool $empty_ok = false ): ?string {
 		$stack = array( $abs );
 		while ( $stack ) {
 			$dir = array_pop( $stack );
@@ -279,7 +281,7 @@ final class Files {
 				}
 			}
 			closedir( $h );
-			if ( ! $any && $dir !== $abs ) {
+			if ( ! $any && $dir !== $abs && ! $empty_ok ) {
 				return 'it holds an empty folder (' . substr( $dir, strlen( $abs ) + 1 ) . ')';
 			}
 		}

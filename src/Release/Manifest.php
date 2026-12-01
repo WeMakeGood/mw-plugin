@@ -31,6 +31,13 @@
  * files and hash; add expects "absent" and gives them too; remove expects the hash now. The hash given must be the
  * own-code hash of the files given (OwnCode's: SHA-256 over "path\0sha256\n" in path order), so a folder assembled from
  * them is checked against it; a .git folder or a private folder's name in a path can't be part of one.
+ *
+ * An update (guard['update']: its items) has no rows, and changes only what its items name (update()): each plugin or
+ * theme item's folder, directly in a plugins or themes folder (guard['plugin_parents'], ['theme_parents']), replaced
+ * (a third-party plugin's or theme's too: an update is the vendor's code, tested on the staging site); and for a core
+ * item WordPress itself as a set: wordpress:wp-admin and wordpress:wp-includes replaced as code changes, and those of
+ * its own files at its top that differ as file changes (put or delete), never wp-config.php. Every item has its changes
+ * and every change its item. The Managed Word plugin's own folder is never an update's either.
  */
 
 namespace ManagedWord\Plugin\Release;
@@ -76,6 +83,9 @@ final class Manifest {
 			$add( null, 'The release changes nothing.' );
 		}
 		self::rows( (array) ( $m['rows'] ?? array() ), $table, $reserved, $add );
+		if ( isset( $guard['update'] ) ) {
+			self::update( $m, $guard, $add );
+		}
 		$folders = array();
 		foreach ( (array) ( $m['code'] ?? array() ) as $c ) {
 			self::code( $c, $roots, $guard, $folders, $add );
@@ -188,7 +198,7 @@ final class Manifest {
 		}
 		$blind = ! empty( $guard['case_blind'][ $c['root'] ] );
 		$key   = static fn( string $s ): string => $blind ? self::fold( $s ) : $s;
-		if ( ! in_array( $key( dirname( $spec ) ), array_map( $key, (array) $guard['code_parents'] ), true ) || '.' === dirname( (string) $c['path'] ) ) {
+		if ( ! self::core_target( (string) $c['root'], (string) $c['path'], $guard, true ) && ( ! in_array( $key( dirname( $spec ) ), array_map( $key, (array) $guard['code_parents'] ), true ) || '.' === dirname( (string) $c['path'] ) ) ) {
 			$add( $n, 'a code change is a folder directly in a plugins, themes or mu-plugins folder.' );
 			return;
 		}
@@ -294,10 +304,76 @@ final class Manifest {
 		if ( preg_match( '#(^|/)(\.mw-[^/]*|mw-private[^/]*)(/|$)#i', $path ) ) {
 			return "it is named as one of the Managed Word plugin's working or private folders.";
 		}
-		if ( 'wordpress' === $root && ( preg_match( '#^(wp-admin|wp-includes)(/|$)#i', $path ) || preg_match( self::CORE_FILES, $path ) ) ) {
-			return 'it is part of WordPress itself, or wp-config.php: WordPress changes come through updates, not releases.';
+		if ( 'wordpress' === $root && ( preg_match( '#^(wp-admin|wp-includes)(/|$)#i', $path ) || preg_match( self::CORE_FILES, $path ) ) && ! self::core_target( $root, $path, $guard, $folder ) ) {
+			return 'wp-config.php' === strtolower( $path ) ? 'it is wp-config.php, which neither a release nor an update changes.'
+				: ( isset( $guard['update'] ) ? 'it is part of WordPress itself, which only an update with a core item changes, as a set (wp-admin and wp-includes whole, the files at its top one by one).' : 'it is part of WordPress itself, or wp-config.php: WordPress changes come through updates, not releases.' );
 		}
 		return null;
+	}
+
+	/**
+	 * Whether a target is one of WordPress's own an update with a core item replaces: wordpress:wp-admin or
+	 * wordpress:wp-includes whole (a code change), or one of its files at its top but wp-config.php (a file change).
+	 */
+	private static function core_target( string $root, string $path, array $guard, bool $folder ): bool {
+		if ( 'wordpress' !== $root || ! in_array( 'core', array_column( (array) ( $guard['update'] ?? array() ), 'kind' ), true ) ) {
+			return false;
+		}
+		return $folder ? in_array( $path, array( 'wp-admin', 'wp-includes' ), true ) : ( (bool) preg_match( self::CORE_FILES, $path ) && 'wp-config.php' !== strtolower( $path ) );
+	}
+
+	/** An update's own rules: no rows; each change one of its items', replacing; each item with its changes. */
+	private static function update( array $m, array $guard, \Closure $add ): void {
+		$items = array();
+		foreach ( (array) $guard['update'] as $i ) {
+			$k = "{$i['kind']}:{$i['slug']}";
+			if ( isset( $items[ $k ] ) ) {
+				$add( null, "The update names {$i['kind']} {$i['slug']} twice." );
+			}
+			$items[ $k ] = array();
+		}
+		if ( ! empty( $m['rows'] ) ) {
+			$add( null, 'An update carries no rows: what it changes in the database, its own migration changes.' );
+		}
+		$kinds = array( 'plugin' => (array) ( $guard['plugin_parents'] ?? array() ), 'theme' => (array) ( $guard['theme_parents'] ?? array() ) );
+		foreach ( (array) ( $m['code'] ?? array() ) as $c ) {
+			$n    = (int) $c['n'];
+			$spec = "{$c['root']}:{$c['path']}";
+			if ( 'replace' !== $c['op'] ) {
+				$add( $n, 'an update replaces a folder that is there (op replace).' );
+				continue;
+			}
+			$item = self::core_target( (string) $c['root'], (string) $c['path'], $guard, true ) ? 'core:wordpress' : null;
+			foreach ( $kinds as $kind => $parents ) {
+				if ( null === $item && in_array( dirname( $spec ), $parents, true ) ) {
+					$item = $kind . ':' . basename( (string) $c['path'] );
+				}
+			}
+			if ( null === $item || ! isset( $items[ $item ] ) ) {
+				$add( $n, "its folder ({$spec}) isn't the folder of one of the update's items." );
+				continue;
+			}
+			$items[ $item ][] = (string) $c['path'];
+		}
+		foreach ( (array) ( $m['files'] ?? array() ) as $c ) {
+			if ( ! self::core_target( (string) $c['root'], (string) $c['path'], $guard, false ) || 'rmdir' === $c['op'] ) {
+				$add( (int) $c['n'], "an update's file changes are WordPress's own files at its top (put or delete), with a core item." );
+			}
+		}
+		if ( ! empty( $guard['again'] ) ) {
+			return; // a batch of the changes, checked again at apply: each item had its changes when the manifest was checked
+		}
+		foreach ( $items as $k => $paths ) {
+			if ( 'core:wordpress' === $k ) {
+				foreach ( array( 'wp-admin', 'wp-includes' ) as $f ) {
+					if ( ! in_array( $f, $paths, true ) ) {
+						$add( null, "The core item has no change replacing wordpress:{$f}: WordPress is updated as a set." );
+					}
+				}
+			} elseif ( 1 !== count( $paths ) ) {
+				$add( null, "The item {$k} has " . count( $paths ) . ' changes: it has one, replacing its folder.' );
+			}
+		}
 	}
 
 	/**

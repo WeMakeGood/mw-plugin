@@ -1,0 +1,253 @@
+<?php
+/**
+ * One process's work on an update, under the site's lease (its own holder), in order:
+ *
+ *   1. its plan: every code folder and file it replaces checked against its expect, and planned (Release\Apply::rows,
+ *      no rows): any that no longer matches refuses the update, and nothing changes;
+ *   2. maintenance on (Maintenance), with a new pass; its SHA-256 kept on the record for the migration's requests;
+ *   3. the checks, before anything changes (Checks): a site that doesn't pass them now can't show whether the update
+ *      broke it, so nothing is changed (check_failed); they also prove the update's requests reach the site;
+ *   4. the restore point (RestorePoint), the whole database, taken in maintenance;
+ *   5. the swap: files, then code folders (Release\Apply), each old one kept; PHP's compiled code reset;
+ *   6. the migration (Migrate), in fresh requests;
+ *   7. the checks again; then the after actions, maintenance off, the change mark raised, applied.
+ *
+ * Its record says how far it got (step: maintenance, restore_point, swapping, migrating, checking), so a process that
+ * stops is rolled back by Recovery from where it was. Any failure once maintenance is on rolls it back (rollback()):
+ * maintenance kept on, every change reversed (code folders and files put back as they were, Release\Apply::reverse),
+ * the database restored from the restore point when the code had been swapped, PHP's compiled code reset, the checks
+ * run again (rollback_checks), the after actions run, maintenance off, outcome rolled_back. A rollback that fails keeps
+ * the update active (Releases::ACTIVE) and the lease until it runs out, so Recovery tries again; maintenance then ends
+ * by itself at most ten minutes after it was last renewed.
+ *
+ * The lease is kept through long work (the export, the restore, hashing, copying) as a release keeps it, and before each
+ * request of the update's own it's extended for that request's whole time, with maintenance renewed with it; a lease
+ * lost stops the work (lease_lost), and whatever holds the lease then finishes it.
+ */
+
+namespace ManagedWord\Plugin\Update;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Pull\Failure;
+use ManagedWord\Plugin\Pull\Layout;
+use ManagedWord\Plugin\Pull\Out;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Release\After;
+use ManagedWord\Plugin\Release\Apply;
+use ManagedWord\Plugin\Release\Db;
+use ManagedWord\Plugin\Release\Files;
+use ManagedWord\Plugin\Release\Manifest;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Release\Rows;
+use ManagedWord\Plugin\Release\Store;
+
+final class Run {
+
+	/** Steps after which the site's code has (perhaps) been swapped, so a rollback restores the database too. */
+	const SWAPPED = array( 'swapping', 'migrating', 'checking' );
+
+	private Apply $apply;
+	private Maintenance $maintenance;
+	private RestorePoint $point;
+	private string $dir;
+	private string $pass = '';
+	private ?array $admin = null;
+
+	public function __construct(
+		private string $id,
+		private Db $db,
+		private Store $store,
+		Rows $rows,
+		private array $r,
+		private Lease $lease,
+		private string $holder
+	) {
+		global $wpdb;
+		$this->dir         = Releases::dir( $id, false );
+		$this->apply       = new Apply( $id, $db, $store, $rows, Layout::current(), $this->dir, Releases::private(), $lease, $holder, true );
+		$this->maintenance = new Maintenance( $id );
+		$this->point       = new RestorePoint( $this->dir, $wpdb->prefix );
+	}
+
+	/** Keeps the lease and maintenance through long work. */
+	public function tick(): void {
+		$this->apply->tick();
+		$this->maintenance->refresh();
+	}
+
+	/** Before a request of the update's own that may take $timeout seconds: still the update's, and kept that long. */
+	private function before( int $timeout ): void {
+		$this->apply->tick( true );
+		if ( ! $this->lease->extend( $this->holder, $timeout + 120, time() ) ) {
+			throw new Failure( 'lease_lost', "The update lost the site's lease, so it stopped." );
+		}
+		$this->maintenance->refresh( true );
+	}
+
+	/** Sets fields of the record while it's still this process's. */
+	private function set( array $fields, string $state = 'applying' ): void {
+		if ( ! $this->store->set( $this->id, $fields, array( $state ), $this->holder ) ) {
+			throw new Failure( 'lease_lost', 'Another process took the update over (Recovery), so this one stopped.' );
+		}
+	}
+
+	private function checks( array $paths ): array {
+		return Checks::run( $this->pass, $this->admin, $paths, fn( int $t ) => $this->before( $t ) );
+	}
+
+	/** Applies it (update.apply's process). The record says how it ended. */
+	public function apply(): void {
+		try {
+			$problems = $this->apply->rows(); // the plan, every target checked: nothing changed yet
+		} catch ( \Throwable $e ) {
+			$problems = array( array( 'why' => Releases::why( $e ), 'code' => Failure::code( $e ) ) );
+		}
+		if ( $problems ) {
+			$code = 1 === count( $problems ) && ! isset( $problems[0]['n'] ) ? $problems[0]['code'] : 'refused';
+			if ( 'lease_lost' !== $code && Releases::finish( $this->store, $this->id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => 'Nothing was changed: ' . substr( Releases::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ) ), $this->holder ) ) {
+				PrivateDir::remove_tree( "{$this->dir}/in" );
+				Releases::done( $this->lease, $this->holder, $this->id );
+			}
+			return;
+		}
+		$paths = Releases::check_paths( $this->r );
+		try {
+			$this->pass = $this->maintenance->on();
+			$this->set( array( 'pass_hash' => $this->maintenance->hash(), 'step' => 'maintenance' ) );
+			do_action( 'mw_update_maintenance', $this->id );
+			$this->admin = Loopback::admin();
+			$before      = $this->checks( $paths );
+			$this->end_admin(); // never in the restore point, so a rollback never brings a session back
+			if ( null !== $before['failed'] ) {
+				$this->maintenance->off();
+				$f = $before['failed'];
+				if ( Releases::finish( $this->store, $this->id, 'applying', array( 'state' => 'failed', 'code' => 'check_failed', 'why' => substr( "Nothing was changed: before the update, its check of {$f['check']} failed. {$f['why']}", 0, 900 ), 'pass_hash' => null, 'checks' => Out::json( array( 'checks' => $before['checks'], 'failed_check' => $f ) ) ), $this->holder ) ) {
+					PrivateDir::remove_tree( "{$this->dir}/in" );
+					Releases::done( $this->lease, $this->holder, $this->id );
+				}
+				return;
+			}
+			$this->point->take( $this->id, fn() => $this->tick() );
+			$this->set( array( 'step' => 'restore_point' ) );
+			$this->admin = Loopback::admin();
+			do_action( 'mw_update_restore_point', $this->id );
+			$this->set( array( 'step' => 'swapping' ) );
+			$this->apply->files();
+			$this->apply->code();
+			Files::opcache();
+			do_action( 'mw_update_swapped', $this->id );
+			$this->set( array( 'step' => 'migrating' ) );
+			$failed = Migrate::run( (array) Releases::items( $this->r ), $this->pass, $this->admin, fn( int $t ) => $this->before( $t ) );
+			if ( null !== $failed ) {
+				$this->rollback( 'migration_failed', "The update's migration failed. {$failed[1]}", array( 'check' => 'migration', 'status' => $failed[0], 'why' => $failed[1] ), null );
+				return;
+			}
+			$this->set( array( 'step' => 'checking' ) );
+			do_action( 'mw_update_migrated', $this->id );
+			$after = $this->checks( $paths );
+			if ( null !== $after['failed'] ) {
+				$f = $after['failed'];
+				$this->rollback( 'check_failed', "After the update, its check of {$f['check']} failed. {$f['why']}", $f, $after['checks'] );
+				return;
+			}
+			$this->apply->tick( true );
+			$why = After::run( Releases::after_actions( $this->r ) );
+			$this->maintenance->off();
+			Changes::raise();
+			if ( Releases::finish( $this->store, $this->id, 'applying', array( 'state' => 'applied', 'outcome' => 'applied', 'pass_hash' => null, 'checks' => Out::json( array( 'checks' => $after['checks'] ) ) ) + ( '' === $why ? array() : array( 'why' => $why ) ), $this->holder ) ) {
+				$this->point->remove();
+				PrivateDir::remove_tree( "{$this->dir}/in" );
+				Releases::done( $this->lease, $this->holder, $this->id );
+			}
+		} catch ( \Throwable $e ) {
+			if ( 'lease_lost' !== Failure::code( $e ) ) {
+				$this->rollback( Failure::code( $e ), Releases::why( $e ), null, null );
+			} // else: another holds the lease now; touching anything more could race it, and it finishes the update
+		} finally {
+			$this->end_admin();
+		}
+	}
+
+	/** Recovery's: rolls back an update that stopped. Returns its state, or '' when the rollback failed. */
+	public function recover(): string {
+		try {
+			return $this->rollback( 'stopped', 'The update stopped before it finished (its process ended, or it lost the site\'s lease).', null, null, true );
+		} finally {
+			$this->end_admin();
+		}
+	}
+
+	/** The update's administrator session ended (Loopback::admin). */
+	private function end_admin(): void {
+		$admin       = $this->admin;
+		$this->admin = null;
+		Loopback::end( $admin );
+	}
+
+	/**
+	 * Rolls the update back from wherever it got, and records how it ended. Returns the state written, or '' when the
+	 * rollback failed (the update stays active for Recovery) or another process has the update now.
+	 *
+	 * @param ?array $failed The check, or migration, that failed.
+	 * @param ?array $checks The checks' answers after the update, when they ran.
+	 */
+	private function rollback( string $code, string $why, ?array $failed, ?array $checks, bool $recovery = false ): string {
+		$from    = $recovery ? 'reversing' : 'applying';
+		$step    = (string) ( $this->store->release( $this->id )['step'] ?? '' );
+		$swapped = in_array( $step, self::SWAPPED, true );
+		$again   = null;
+		try {
+			if ( '' === $this->pass ) {
+				try {
+					$this->pass = $this->maintenance->on(); // this process's own pass (Recovery's), and maintenance renewed
+					$this->set( array( 'pass_hash' => $this->maintenance->hash() ), $from );
+				} catch ( \ManagedWord\Plugin\Refusal $busy ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+					// Another tool's maintenance is on: it keeps visitors out, and the rollback goes on under it.
+				}
+			} else {
+				$this->maintenance->refresh( true );
+			}
+			$n = $this->apply->reverse(); // code folders and files back as they were (PHP's compiled code reset)
+			if ( $swapped ) {
+				$this->point->restore( fn() => $this->tick() );
+				wp_cache_flush(); // what this process (and any object cache) held is from before the restore
+			}
+			Files::opcache();
+			do_action( 'mw_update_reversed', $this->id );
+			if ( $swapped ) {
+				$this->end_admin(); // gone with the restore anyway
+				$this->admin = Loopback::admin();
+				$again       = $this->checks( Releases::check_paths( $this->r ) );
+			}
+			$this->apply->tick( true );
+			After::run( Releases::after_actions( $this->r ) );
+			$this->maintenance->off();
+		} catch ( \Throwable $e ) {
+			if ( 'lease_lost' !== Failure::code( $e ) ) {
+				Changes::raise();
+				$this->store->set( $this->id, array( 'code' => $code, 'why' => substr( "{$why} Rolling it back failed: " . Releases::why( $e ) . ' The next run tries again.', 0, 900 ) ), array( $from ), $this->holder );
+			}
+			return ''; // still active, and maintenance on until it runs out: Recovery finishes it
+		}
+		Changes::raise();
+		$still = null === $again || null === $again['failed'] ? '' : " After the rollback, the check of {$again['failed']['check']} fails too: {$again['failed']['why']}";
+		$what  = $swapped ? "{$why} The update was rolled back: its code swapped back and the database restored from the restore point.{$still}" : "Nothing was changed: {$why}";
+		$state = $recovery ? ( $n['changed_since'] ? 'partly_reversed' : 'reversed' ) : 'failed';
+		$done  = array_filter( array( 'checks' => $checks, 'rollback_checks' => $again['checks'] ?? null, 'failed_check' => $failed ), static fn( $v ) => null !== $v );
+		$ok    = Releases::finish( $this->store, $this->id, $from, array(
+			'state'     => $state,
+			'code'      => $code,
+			'why'       => substr( $what, 0, 900 ),
+			'pass_hash' => null,
+			'checks'    => $done ? Out::json( $done ) : null,
+		) + ( $swapped ? array( 'outcome' => 'rolled_back' ) : array() ), $this->holder );
+		if ( ! $ok ) {
+			return '';
+		}
+		$this->point->remove();
+		PrivateDir::remove_tree( "{$this->dir}/in" );
+		Releases::done( $this->lease, $this->holder, $this->id );
+		return $state;
+	}
+}

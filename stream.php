@@ -27,6 +27,7 @@ if ( ! preg_match( Stream::TOKEN_RE, $mw_token ) ) {
 }
 
 define( 'SHORTINIT', true );
+define( 'MW_PLUGIN_STREAM', true ); // let through an update's maintenance (Update\Maintenance): no plugin or theme loads here
 $mw_load = Stream::find_wp_load( __DIR__ );
 if ( null === $mw_load ) {
 	$mw_stream->unavailable( "WordPress's loader was not found." );

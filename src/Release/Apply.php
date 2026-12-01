@@ -45,6 +45,7 @@ final class Apply {
 	 * @param array<string, ?string> $roots   Layout::current()
 	 * @param string                 $dir     The release's folder (in/ what was pushed, kept/ what it replaced).
 	 * @param string[]               $private Folders never hashed as code (the private folder).
+	 * @param bool                   $update  An update's (Update\Updates): a folder it replaces may hold empty folders.
 	 */
 	/** This process's own name for the lease (Lease::holder()): no other process can extend or take it as its own. */
 	private string $holder;
@@ -58,7 +59,8 @@ final class Apply {
 		private string $dir,
 		private array $private,
 		private ?Lease $lease = null,
-		?string $holder = null
+		?string $holder = null,
+		private bool $update = false
 	) {
 		$this->last   = time();
 		$this->holder = $holder ?? $id;
@@ -175,7 +177,7 @@ final class Apply {
 			$now = Files::code_state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->private, $this->ticker() );
 			if ( $now !== $c['expect'] ) {
 				$no( $n, 'the code folder (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $now ? "can't be read whole" : 'changed on live since the rebase' ) . '.', 'changed' );
-			} elseif ( 'absent' !== $now && null !== ( $why = Files::uncovered( $this->root( (string) $c['root'] ) . '/' . $c['path'] ) ) ) {
+			} elseif ( 'absent' !== $now && null !== ( $why = Files::uncovered( $this->root( (string) $c['root'] ) . '/' . $c['path'], $this->update ) ) ) {
 				$no( $n, "the code folder ({$c['root']}:{$c['path']}): {$why}, which its hash doesn't cover and a swap would lose. A person handles it.", 'not_covered' );
 			}
 		}
@@ -309,7 +311,7 @@ final class Apply {
 				if ( Files::code_state( $root, $path, $this->private, $this->ticker() ) !== $c['expect'] ) {
 					throw new Failure( 'changed', "Change {$n}: its code folder changed on live after the release was checked." );
 				}
-				if ( 'add' !== $c['op'] && null !== ( $why = Files::uncovered( $abs ) ) ) {
+				if ( 'add' !== $c['op'] && null !== ( $why = Files::uncovered( $abs, $this->update ) ) ) {
 					throw new Failure( 'not_covered', "Change {$n}: its code folder: {$why}, which its hash doesn't cover and a swap would lose." );
 				}
 				$this->tick( true ); // still the release's, just before it swaps the folder

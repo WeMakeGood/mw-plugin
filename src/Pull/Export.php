@@ -23,6 +23,9 @@
  * What a staging pull leaves out (leave_out, from the caller): a table's rows (it comes as structure only), and a
  * column's values (every row carries the value the column takes when nothing is given: its default, NULL when it's
  * nullable with none, or for a NOT NULL column with none, the type's implicit default; read once from a probe row).
+ *
+ * An update's restore point (Update\RestorePoint) is this dump of every table but the plugin's own ($skip: not
+ * written at all), without fingerprints.
  */
 
 namespace ManagedWord\Plugin\Pull;
@@ -44,19 +47,24 @@ final class Export {
 	 */
 	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_nonce_.*)$/';
 
-	/** The plugin's own tables whose rows never travel (a pull's records, a release's): each comes as structure only. */
-	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' );
+	/**
+	 * The plugin's own tables whose rows never travel (a pull's records, a release's, and the working tables of an
+	 * update's restore): each comes as structure only.
+	 */
+	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_restoring', 'mw_restored' );
 
 	/**
 	 * @param array{tables?: string[], columns?: array<string,string[]>} $leave_out Table names without the prefix.
 	 * @param ?\Closure $tick Called after every page (every PAGE rows of a keyless table), so a long export can keep
 	 *                        its lease; the caller decides how often that actually does anything.
+	 * @param string[] $skip  Tables (without the prefix) not written at all: neither structure nor rows.
 	 */
 	public function __construct(
 		private \mysqli $db,
 		private string $prefix,
 		private array $leave_out = array(),
-		private ?\Closure $tick = null
+		private ?\Closure $tick = null,
+		private array $skip = array()
 	) {}
 
 	/** A connection of its own to WordPress's database. */
@@ -220,14 +228,14 @@ final class Export {
 	/* ------------------------------------------------------------------------------------- the export */
 
 	/**
-	 * Writes the dump (when $sql_gz isn't null) and fingerprints.json, inside one snapshot.
+	 * Writes the dump (when $sql_gz isn't null) and fingerprints.json (when $fingerprints isn't), inside one snapshot.
 	 *
 	 * @return array{tables: array<string, array<string,mixed>>, not_consistent: string[], not_fingerprinted: string[], left_out: string[]}
 	 */
-	public function run( ?string $sql_gz, string $fingerprints, string $heading = '' ): array {
+	public function run( ?string $sql_gz, ?string $fingerprints, string $heading = '' ): array {
 		$stand_ins = $this->stand_ins();
 		$gz        = null;
-		$fp        = Out::open( $fingerprints );
+		$fp        = null === $fingerprints ? null : Out::open( $fingerprints );
 		$report    = array( 'tables' => array(), 'not_consistent' => array(), 'not_fingerprinted' => array(), 'left_out' => $this->other_installs() );
 		$this->q( 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ' );
 		$this->q( 'START TRANSACTION WITH CONSISTENT SNAPSHOT' );
@@ -236,9 +244,12 @@ final class Export {
 				$gz = new Gzip( $sql_gz, 'database.sql.gz' );
 				$gz->write( ( '' !== $heading ? "-- {$heading}\n" : '' ) . "SET NAMES utf8mb4;\nSET TIME_ZONE='+00:00';\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" );
 			}
-			Out::write( $fp, '{"format":"mw-fingerprints-1","hash":"' . self::HASH . '","tables":{', 'fingerprints.json' );
+			self::put( $fp, '{"format":"mw-fingerprints-1","hash":"' . self::HASH . '","tables":{' );
 			$first = true;
 			foreach ( $this->tables() as $table => $engine ) {
+				if ( in_array( substr( $table, strlen( $this->prefix ) ), $this->skip, true ) ) {
+					continue;
+				}
 				if ( 'InnoDB' !== $engine ) {
 					$report['not_consistent'][] = $table;
 				}
@@ -248,17 +259,21 @@ final class Export {
 					throw new Failure( Failure::code( $e ), "Exporting {$table}: " . $e->getMessage(), $e );
 				}
 			}
-			Out::write( $fp, '},"not_fingerprinted":' . Out::json( $report['not_fingerprinted'] ) . "}\n", 'fingerprints.json' );
+			self::put( $fp, '},"not_fingerprinted":' . Out::json( $report['not_fingerprinted'] ) . "}\n" );
 		} catch ( \Throwable $e ) {
 			$this->db->query( 'ROLLBACK' );
-			@fclose( $fp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( null !== $fp ) {
+				@fclose( $fp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
 			if ( null !== $gz ) {
 				$gz->abandon();
 			}
 			throw $e;
 		}
 		$this->db->query( 'COMMIT' );
-		Out::close( $fp, 'fingerprints.json' );
+		if ( null !== $fp ) {
+			Out::close( $fp, 'fingerprints.json' );
+		}
 		if ( null !== $gz ) {
 			$gz->close();
 		}
@@ -279,7 +294,7 @@ final class Export {
 		if ( null === $key ) {
 			$not_fingerprinted[] = $table;
 		} else {
-			Out::write( $fp, ( $first ? '' : ',' ) . Out::json( $table ) . ':{"key":' . Out::json( $key ) . ',"rows":{', 'fingerprints.json' );
+			self::put( $fp, ( $first ? '' : ',' ) . Out::json( $table ) . ':{"key":' . Out::json( $key ) . ',"rows":{' );
 			$first = false;
 		}
 		if ( ! $only ) {
@@ -314,7 +329,7 @@ final class Export {
 				}
 				$out->add( $r );
 				++$report['rows'];
-				if ( null !== $k ) {
+				if ( null !== $k && null !== $fp ) {
 					Out::write( $fp, ( $fp_rows++ ? ',' : '' ) . Out::json( $k ) . ':"' . hash( self::HASH, Sql::serial( $r ) ) . '"', 'fingerprints.json' );
 				}
 			};
@@ -326,9 +341,16 @@ final class Export {
 			$out->flush();
 		}
 		if ( null !== $key ) {
-			Out::write( $fp, '}}', 'fingerprints.json' );
+			self::put( $fp, '}}' );
 		}
 		return $report;
+	}
+
+	/** Writes to fingerprints.json, when it's being written. @param ?resource $fp */
+	private static function put( $fp, string $data ): void {
+		if ( null !== $fp ) {
+			Out::write( $fp, $data, 'fingerprints.json' );
+		}
 	}
 
 	/** Pages by key: each page starts after the last row of the one before. */

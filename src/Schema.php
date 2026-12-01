@@ -7,14 +7,15 @@
  *   read by stream.php under SHORTINIT to check a pull's token;
  * - {prefix}mw_release_list, {prefix}mw_releases, {prefix}mw_reservations: releases, one row each; their changes, one
  *   row per change; and the IDs set aside for them (Release\Store). InnoDB, always: a release's plan and its rows are
- *   written in one transaction.
+ *   written in one transaction. An update is a release of kind update: its items and checks, how far it got (step),
+ *   its pass's SHA-256 while it's in maintenance, its outcome and its checks' answers are kept on its row.
  */
 
 namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 12;
+	const VERSION = 13;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -31,7 +32,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
@@ -148,6 +149,12 @@ final class Schema {
   summary text NULL,
   checked datetime NULL,
   after_actions text NULL,
+  kind varchar(8) NOT NULL DEFAULT 'release',
+  items text NULL,
+  step varchar(20) NULL,
+  pass_hash char(64) NULL,
+  outcome varchar(20) NULL,
+  checks text NULL,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );

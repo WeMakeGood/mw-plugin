@@ -29,7 +29,7 @@ final class Push {
 
 	const MAGIC = "MWSTREAM 1\n";
 
-	const RELEASE_RE = '/^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
+	const RELEASE_RE = '/^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$/'; // a release's, or an update's
 
 	/** The most a push body is ever taken as, whatever the host allows; and what's left for the frames around the bytes. */
 	const CAP      = 67108864;

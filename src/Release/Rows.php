@@ -22,7 +22,7 @@ use ManagedWord\Plugin\Pull\Sql;
 final class Rows {
 
 	/** The plugin's own tables, never changed by a release. */
-	const OWN_TABLES = array( 'mw_keys', 'mw_pulls', 'mw_releases', 'mw_release_list', 'mw_reservations', 'mw_release_items', 'mw_release_units' );
+	const OWN_TABLES = array( 'mw_keys', 'mw_pulls', 'mw_releases', 'mw_release_list', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_restoring', 'mw_restored' );
 
 	/** The plugin's own options, never changed by a release. */
 	const OWN_OPTIONS = '/^(mw_lease|mw_link|mw_link_code|mw_private_dir|mw_change|mw_schema|mw_schema_problem|mw_release_active|mw_nonce_.*)$/';

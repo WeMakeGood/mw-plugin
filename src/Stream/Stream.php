@@ -132,7 +132,7 @@ final class Stream {
 			return 'Only pull or release, list, want, from, seconds and part_max are understood.';
 		}
 		if ( isset( $req['release'] ) ) {
-			if ( isset( $req['pull'] ) || ! is_string( $req['release'] ) || ! preg_match( '/^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$/', $req['release'] ) || 'kept' !== ( $req['list'] ?? null ) ) {
+			if ( isset( $req['pull'] ) || ! is_string( $req['release'] ) || ! preg_match( Push::RELEASE_RE, $req['release'] ) || 'kept' !== ( $req['list'] ?? null ) ) {
 				return 'A release is read as list "kept", and names no pull.';
 			}
 			$req['pull'] = 'pull_00000000000000000000000000'; // the checks below are the same

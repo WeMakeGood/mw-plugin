@@ -1,0 +1,208 @@
+<?php
+/**
+ * The site in maintenance while an update is applied, with WordPress's own .maintenance file in its folder (ABSPATH),
+ * so nothing is written meanwhile: every request but those let through is answered 503 by WordPress itself, before any
+ * plugin or theme loads (wp_maintenance()).
+ *
+ * Bounded by WordPress itself: it ignores a .maintenance whose $upgrading is ten minutes old. Ours takes $upgrading
+ * from its own modification time, which the plugin moves on as the update works (refresh() touches it), so maintenance
+ * ends by itself ten minutes after the update last did, whatever becomes of its process. The plugin also removes it
+ * when the update ends, rolled back or not; Recovery ends it for an update that stopped; and sweep() (on every run of
+ * the plugin, and daily) removes one of ours that no running update names. $upgrading is a float: WordPress lets a
+ * request through a .maintenance whose $upgrading is an integer to anyone who sends it and its MD5 (the fatal-error
+ * scrape), which a float turns off.
+ *
+ * Its code is the same for every update (only its first comment names the update), and what changes is read when a
+ * request runs it: the pass's SHA-256 from .mw-maintenance beside it, the time from the file's own. So a copy PHP
+ * compiled earlier (OPcache, in another process or another pool that this one's reset doesn't reach) still works.
+ *
+ * Let through, and nothing else:
+ * - requests carrying the update's pass (X-MW-Pass): the update's own migration and checks. The pass is new for each
+ *   update (and for each process that works on it); only its SHA-256 is written, compared with hash_equals; it never
+ *   travels in a URL. They load the site whole.
+ * - the plugin's stream.php (it defines MW_PLUGIN_STREAM before WordPress loads; it runs under SHORTINIT, so no plugin
+ *   or theme loads) and the plugin's REST routes, POST /managedword/v1/request and /stream (by ?rest_route= or the site's
+ *   REST path), so Staging's polling and the stream still work. These load WordPress with no plugin but this one and no
+ *   theme, so code swapped in but not yet migrated never runs, and never runs its own upgrade, outside the update's own
+ *   requests. They're signed or carry a token, like always; anything else that reaches the route is refused as always.
+ * For both, WordPress's maintenance check lets the request through once (wp_maintenance(), the first check), and says
+ * maintenance is on to everything that asks after, so WordPress's fatal-error handler stands down (it does in
+ * maintenance) and no recovery-mode email goes to the site's owner while an update is checked. Nor do they run WordPress's
+ * cron (DISABLE_WP_CRON) or look for wordpress.org's updates on admin_init: an update's own requests make no side
+ * trips. MW_MAINTENANCE says which: pass, ours or closed.
+ *
+ * Another .maintenance (WordPress's own updater, another tool) is left alone: the update is refused as busy.
+ */
+
+namespace ManagedWord\Plugin\Update;
+
+use ManagedWord\Plugin\Plugin;
+use ManagedWord\Plugin\Pull\Failure;
+use ManagedWord\Plugin\Refusal;
+use ManagedWord\Plugin\Release\Releases;
+
+final class Maintenance {
+
+	const FILE   = '.maintenance';
+	const PASS   = '.mw-maintenance';
+	const MARK   = '// Managed Word maintenance: ';
+	const HEADER = 'X-MW-Pass';
+
+	/** How often the file's time is moved on, at most. */
+	const REFRESH = 60;
+
+	private string $hash = '';
+	private int $at      = 0;
+
+	public function __construct( private string $id ) {}
+
+	public static function path(): string {
+		return ABSPATH . self::FILE;
+	}
+
+	private static function pass_path(): string {
+		return ABSPATH . self::PASS;
+	}
+
+	/** The update a .maintenance of ours names, '' for one that isn't ours, or null when there's none. */
+	public static function current(): ?string {
+		clearstatcache( true, self::path() );
+		if ( ! is_file( self::path() ) ) {
+			return null;
+		}
+		$head = (string) @file_get_contents( self::path(), false, null, 0, 200 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return preg_match( '#^<\?php\n' . preg_quote( self::MARK, '#' ) . '(upd_[0-7][0-9A-HJKMNP-TV-Z]{25})\n#', $head, $m ) ? $m[1] : '';
+	}
+
+	/** Puts the site in maintenance with a new pass, and returns the pass. */
+	public function on(): string {
+		if ( '' === self::current() ) {
+			throw new Refusal( 'busy', 'The site is in maintenance by another tool (WordPress updating itself, perhaps): try again later.' );
+		}
+		$pass       = bin2hex( random_bytes( 32 ) );
+		$this->hash = hash( 'sha256', $pass );
+		self::put( self::pass_path(), $this->hash . "\n" ); // the pass first: the gate never opens to an old one
+		self::put( self::path(), self::code( $this->id ) );
+		$this->at = time();
+		return $pass;
+	}
+
+	/** The pass's SHA-256, as the update's record keeps it. */
+	public function hash(): string {
+		return $this->hash;
+	}
+
+	/** Moves WordPress's ten minutes on (at most every REFRESH seconds, unless $now). */
+	public function refresh( bool $now = false ): void {
+		if ( '' === $this->hash || ( ! $now && time() - $this->at < self::REFRESH ) ) {
+			return;
+		}
+		$cur = self::current();
+		if ( '' === $cur ) {
+			throw new Failure( 'internal', "The update's maintenance was replaced by another tool's." );
+		}
+		if ( $cur !== $this->id || trim( (string) @file_get_contents( self::pass_path() ) ) !== $this->hash ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			self::put( self::pass_path(), $this->hash . "\n" ); // something removed it meanwhile: the update still needs it
+			self::put( self::path(), self::code( $this->id ) );
+		} elseif ( ! @touch( self::path() ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new Failure( 'write_failed', "The site's maintenance couldn't be renewed." );
+		}
+		$this->at = time();
+	}
+
+	/** Ends maintenance: the files removed, if they're this update's. */
+	public function off(): void {
+		$this->hash = '';
+		self::remove( $this->id );
+	}
+
+	/** Removes a .maintenance of ours naming this update (or any of ours, for ''), and its pass. */
+	public static function remove( string $id ): void {
+		$now = self::current();
+		if ( null !== $now && '' !== $now && ( '' === $id || $now === $id ) ) {
+			if ( ! @unlink( self::path() ) && is_file( self::path() ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				throw new Failure( 'write_failed', "The site's maintenance couldn't be ended." );
+			}
+			if ( function_exists( 'opcache_invalidate' ) ) {
+				@opcache_invalidate( self::path(), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
+		}
+		if ( null === $now || '' !== $now ) {
+			@unlink( self::pass_path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- ours, whenever no other's maintenance is on
+		}
+	}
+
+	/**
+	 * A .maintenance of ours that no update running now names is removed: maintenance is never left on. An update that
+	 * stopped (still named by Releases::ACTIVE) is left to Recovery, which ends it.
+	 */
+	public static function sweep(): void {
+		$now = self::current();
+		if ( null === $now || '' === $now ) {
+			if ( null === $now && file_exists( self::pass_path() ) ) {
+				@unlink( self::pass_path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
+			return;
+		}
+		if ( get_option( Releases::ACTIVE ) !== $now ) {
+			self::remove( $now );
+		}
+	}
+
+	/** The .maintenance: the same code for every update, its first comment naming this one. */
+	private static function code( string $id ): string {
+		$rest   = untrailingslashit( (string) wp_parse_url( home_url( '/' . rest_get_url_prefix() ), PHP_URL_PATH ) );
+		$plugin = plugin_basename( Plugin::dir() . '/managedword.php' );
+		return "<?php\n" . self::MARK . "{$id}\n"
+			. "// WordPress ends this maintenance itself ten minutes after the file was last changed; the plugin removes it when the update ends.\n"
+			. "\$upgrading = (float) @filemtime( __FILE__ );\n"
+			. "if ( ! defined( 'MW_MAINTENANCE' ) ) {\n"
+			. "\t\$mw_post  = 'POST' === ( \$_SERVER['REQUEST_METHOD'] ?? '' );\n"
+			. "\t\$mw_route = \$_POST['rest_route'] ?? \$_GET['rest_route'] ?? null;\n"
+			. "\tif ( null === \$mw_route ) {\n"
+			. "\t\t\$mw_path  = rtrim( (string) parse_url( (string) ( \$_SERVER['REQUEST_URI'] ?? '' ), PHP_URL_PATH ), '/' );\n"
+			. "\t\t\$mw_route = str_starts_with( \$mw_path, " . var_export( $rest . '/', true ) . " ) ? substr( \$mw_path, " . strlen( $rest ) . " ) : '';\n"
+			. "\t}\n"
+			. "\t\$mw_pass = \$_SERVER['HTTP_X_MW_PASS'] ?? '';\n"
+			. "\t\$mw_hash = trim( (string) @file_get_contents( __DIR__ . '/" . self::PASS . "' ) );\n"
+			. "\tdefine( 'MW_MAINTENANCE', is_string( \$mw_pass ) && '' !== \$mw_pass && 64 === strlen( \$mw_hash ) && hash_equals( \$mw_hash, hash( 'sha256', \$mw_pass ) ) ? 'pass'\n"
+			. "\t\t: ( defined( 'MW_PLUGIN_STREAM' ) || ( \$mw_post && is_string( \$mw_route ) && in_array( rtrim( \$mw_route, '/' ), array( '/managedword/v1/request', '/managedword/v1/stream' ), true ) ) ? 'ours' : 'closed' ) );\n"
+			. "\tif ( 'closed' !== MW_MAINTENANCE ) {\n"
+			. "\t\tdefined( 'DISABLE_WP_CRON' ) || define( 'DISABLE_WP_CRON', true ); // no cron runs from a request let through\n"
+			. "\t\tadd_action( 'admin_init', static function () { // nor are wordpress.org's updates looked for\n"
+			. "\t\t\tforeach ( array( '_maybe_update_core', '_maybe_update_plugins', '_maybe_update_themes' ) as \$f ) {\n"
+			. "\t\t\t\tremove_action( 'admin_init', \$f );\n"
+			. "\t\t\t}\n"
+			. "\t\t}, PHP_INT_MIN );\n"
+			. "\t\tadd_filter( 'enable_maintenance_mode', static function ( \$on ) { // let through once (wp_maintenance()); on for everything after\n"
+			. "\t\t\tstatic \$first = true;\n"
+			. "\t\t\t\$was   = \$first;\n"
+			. "\t\t\t\$first = false;\n"
+			. "\t\t\treturn \$was ? false : \$on;\n"
+			. "\t\t} );\n"
+			. "\t}\n"
+			. "\tif ( 'ours' === MW_MAINTENANCE ) { // this plugin alone, and no theme\n"
+			. "\t\tadd_filter( 'option_active_plugins', static fn( \$p ) => array_values( array_intersect( (array) \$p, array( " . var_export( $plugin, true ) . " ) ) ) );\n"
+			. "\t\tadd_filter( 'site_option_active_sitewide_plugins', static fn( \$p ) => array_intersect_key( (array) \$p, array( " . var_export( $plugin, true ) . " => 1 ) ) );\n"
+			. "\t\tadd_filter( 'template', static fn() => 'mw-maintenance-no-theme' );\n"
+			. "\t\tadd_filter( 'stylesheet', static fn() => 'mw-maintenance-no-theme' );\n"
+			. "\t}\n"
+			. "\tunset( \$mw_post, \$mw_route, \$mw_path, \$mw_pass, \$mw_hash );\n"
+			. "}\n";
+	}
+
+	/** Writes a file in WordPress's folder whole: beside it under a hidden name, then renamed in. */
+	private static function put( string $path, string $bytes ): void {
+		$tmp = ABSPATH . '.mw-maintenance-' . bin2hex( random_bytes( 6 ) ) . '.tmp';
+		$fh  = @fopen( $tmp, 'xb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- x: made new, never through a link
+		$ok  = false !== $fh && strlen( $bytes ) === @fwrite( $fh, $bytes ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$ok  = false !== $fh && @fclose( $fh ) && $ok; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( ! $ok || ! @chmod( $tmp, 0644 ) || ! @rename( $tmp, $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new Failure( 'write_failed', "The site couldn't be put in maintenance (WordPress's folder isn't writable)." );
+		}
+		if ( function_exists( 'opcache_invalidate' ) ) {
+			@opcache_invalidate( $path, true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		}
+	}
+}

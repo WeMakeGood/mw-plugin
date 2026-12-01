@@ -26,6 +26,10 @@
  * Records are kept 90 days, with the release's folder (what was pushed, and what each change replaced), then removed by
  * a daily cron, except while a release applies or reverses. A release never applied has what was pushed for it removed
  * after 7 days, and can no longer be applied (failed, expired).
+ *
+ * An update is a release of kind update (ID upd_): made, pushed, checked, kept and read the same way, with its items
+ * (what it updates) and checks (more of the site's paths to check after it) on its record; applied by update.apply
+ * (Update\Updates), never release.apply, as a release never is by update.apply.
  */
 
 namespace ManagedWord\Plugin\Release;
@@ -41,10 +45,13 @@ use ManagedWord\Plugin\Pull\PrivateDir;
 use ManagedWord\Plugin\Pull\Pull;
 use ManagedWord\Plugin\Refusal;
 use ManagedWord\Plugin\Stream\Push;
+use ManagedWord\Plugin\Update\Maintenance;
+use ManagedWord\Plugin\Update\RestorePoint;
 
 final class Releases {
 
-	const ID_RE = '/^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
+	/** A release's ID, or an update's (upd_): Staging's. */
+	const ID_RE = '/^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
 
 	/** The option naming the release applying or reversing now. */
 	const ACTIVE = 'mw_release_active';
@@ -100,13 +107,13 @@ final class Releases {
 	}
 
 	/** @return string[] */
-	private static function private(): array {
+	public static function private(): array {
 		$p = PrivateDir::path( false );
 		return '' === $p ? array() : array( $p );
 	}
 
 	/** The release's record when it's this key's; otherwise, as when there's none, unknown_release. */
-	private static function mine( Store $store, string $id, string $key ): array {
+	public static function mine( Store $store, string $id, string $key ): array {
 		$r = preg_match( self::ID_RE, $id ) ? $store->release( $id ) : null;
 		if ( null === $r || ! hash_equals( (string) $r['owner_key'], $key ) ) {
 			throw new Refusal( 'unknown_release', 'No such release: it was never made here, was removed, or is another key\'s.' );
@@ -119,7 +126,7 @@ final class Releases {
 	 * database refusing, a folder that can't be made) is refused as failed, with why and no path; a lock held too long
 	 * as busy, which passes.
 	 */
-	private static function with( callable $fn ) {
+	public static function with( callable $fn ) {
 		try {
 			[ $db, $store, $rows ] = self::open();
 		} catch ( Failure $e ) {
@@ -187,13 +194,19 @@ final class Releases {
 	public static function create( array $args, string $key ): array {
 		$id      = (string) $args['release'];
 		$summary = (array) $args['summary'];
-		$hash    = Pull::args_hash( $summary );
-		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $summary, $hash, $key ): array {
+		$update  = 'update' === ( $args['kind'] ?? 'release' );
+		if ( $update !== str_starts_with( $id, 'upd_' ) ) {
+			throw new Refusal( 'release_state', "An update's ID is upd_, and a release's rel_." ); // the contract says so too
+		}
+		// An update's items and checks are part of what it is: the same ID with other items is another update.
+		$items = $update ? array( 'items' => array_values( (array) $args['items'] ), 'checks' => array_values( (array) ( $args['checks'] ?? array() ) ) ) : null;
+		$hash  = Pull::args_hash( $update ? array( 'summary' => $summary, 'kind' => 'update' ) + $items : $summary );
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $summary, $hash, $key, $items ): array {
 			$had = $store->release( $id );
 			if ( null === $had ) {
 				self::dir( $id, true );
 				$token = bin2hex( random_bytes( 32 ) );
-				$made  = $store->transaction( static function () use ( $store, $id, $key, $hash, $summary, $token ): bool { // the record and unit 0 together
+				$made  = $store->transaction( static function () use ( $store, $id, $key, $hash, $summary, $token, $items ): bool { // the record and unit 0 together
 					$added = $store->add( array(
 						'release_id'    => $id,
 						'owner_key'     => $key,
@@ -203,7 +216,7 @@ final class Releases {
 						'units'         => Out::json( array( self::manifest_unit( $summary ) ) ),
 						'token_hash'    => hash( 'sha256', $token ),
 						'created'       => gmdate( 'Y-m-d H:i:s' ),
-					) );
+					) + ( null === $items ? array() : array( 'kind' => 'update', 'items' => Out::json( $items ) ) ) );
 					if ( $added ) {
 						$store->add_units( $id, array( self::manifest_unit( $summary ) ) );
 					}
@@ -293,7 +306,7 @@ final class Releases {
 				return $fail( $bad( "it holds {$has} {$kind} changes, and its summary said {$summary[ $kind ]}." ) );
 			}
 		}
-		$problems = self::problems( $manifest, $store, $rows, $id, $key );
+		$problems = self::problems( $manifest, $store, $rows, $id, $key, false, self::items( $r ) );
 		if ( $problems ) {
 			return $fail( $problems );
 		}
@@ -336,11 +349,21 @@ final class Releases {
 		return (array) json_decode( (string) ( $r['after_actions'] ?? '[]' ), true );
 	}
 
+	/** An update's items as its record keeps them; null for a release. @return ?array<int, array{kind: string, slug: string, from: string, to: string}> */
+	public static function items( array $r ): ?array {
+		return 'update' === ( $r['kind'] ?? 'release' ) ? (array) ( json_decode( (string) $r['items'], true )['items'] ?? array() ) : null;
+	}
+
+	/** An update's extra check paths, as its record keeps them. @return string[] */
+	public static function check_paths( array $r ): array {
+		return array_values( array_map( 'strval', (array) ( json_decode( (string) ( $r['items'] ?? '' ), true )['checks'] ?? array() ) ) );
+	}
+
 	/**
 	 * Checks a checked release's changes against the site as it is now, a batch at a time (each batch as a manifest of
 	 * its own: what spans batches, two changes to one target, was checked with the whole manifest).
 	 */
-	private static function recheck( Store $store, Rows $rows, string $id, string $key ): array {
+	public static function recheck( Store $store, Rows $rows, string $id, string $key, ?array $items = null ): array {
 		$at = -1;
 		do {
 			$batch = $store->items( $id, null, $at, Apply::BATCH );
@@ -349,7 +372,7 @@ final class Releases {
 				$at                                                   = $n;
 				$m[ array( 'row' => 'rows', 'file' => 'files', 'code' => 'code' )[ $c['kind'] ] ][] = array_diff_key( $c, array( 'kind' => 1 ) );
 			}
-			$problems = $m ? self::problems( $m, $store, $rows, $id, $key, true ) : array();
+			$problems = $m ? self::problems( $m, $store, $rows, $id, $key, true, $items ) : array();
 			if ( $problems ) {
 				return $problems;
 			}
@@ -358,10 +381,10 @@ final class Releases {
 	}
 
 	/** Every problem a manifest has against this site as it is now (Manifest::problems): at create, and again at apply. */
-	private static function problems( array $manifest, Store $store, Rows $rows, string $id, string $key, bool $again = false ): array {
+	private static function problems( array $manifest, Store $store, Rows $rows, string $id, string $key, bool $again = false, ?array $items = null ): array {
 		$reserved = array_map( static fn( $r ) => array( 'start' => $r['start'], 'count' => $r['count'] ), array_filter( $store->reservations( $id ), static fn( $r ) => hash_equals( $r['owner'], $key ) ) );
 		$plan     = Layout::plan( Layout::current(), self::private()[0] ?? '' )['manifest'];
-		return Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::guard() + ( $again ? array( 'again' => true ) : array() ) );
+		return Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::guard() + ( $again ? array( 'again' => true ) : array() ) + ( null === $items ? array() : array( 'update' => $items ) ) );
 	}
 
 	/**
@@ -384,7 +407,13 @@ final class Releases {
 				$parents[] = $spec;
 			}
 		}
-		$own = array( self::spec( Plugin::dir(), $roots ) );
+		$plugins = array_values( array_filter( array( self::spec( WP_PLUGIN_DIR, $roots ) ) ) ) ?: array( 'content:plugins' );
+		$themes  = array();
+		foreach ( (array) ( $GLOBALS['wp_theme_directories'] ?? array() ) as $d ) {
+			$themes[] = self::spec( (string) $d, $roots );
+		}
+		$themes = array_values( array_unique( array_filter( $themes ) ) ) ?: array( 'content:themes' );
+		$own    = array( self::spec( Plugin::dir(), $roots ) );
 		foreach ( self::private() as $p ) {
 			$own[] = self::spec( $p, $roots );
 		}
@@ -395,7 +424,7 @@ final class Releases {
 				$blind[ $role ] = is_string( $root ) && Files::case_blind( $root );
 			}
 		}
-		return array( 'own' => array_values( array_filter( array_unique( $own ) ) ), 'code_parents' => array_values( array_unique( $parents ) ), 'case_blind' => $blind );
+		return array( 'own' => array_values( array_filter( array_unique( $own ) ) ), 'code_parents' => array_values( array_unique( $parents ) ), 'case_blind' => $blind, 'plugin_parents' => $plugins, 'theme_parents' => $themes );
 	}
 
 	/** A folder as "root:path" under the innermost root that holds it, or '' when none does. */
@@ -427,7 +456,7 @@ final class Releases {
 	}
 
 	/** At most a few problems, in one reason (a refusal's why holds 1000 characters). */
-	private static function summary( array $problems ): string {
+	public static function summary( array $problems ): string {
 		$out = '';
 		foreach ( $problems as $i => $p ) {
 			$next = ( '' === $out ? '' : ' ' ) . $p['why'];
@@ -519,7 +548,20 @@ final class Releases {
 	 */
 	public static function report( Store $store, array $r, ?int $from = null, int $units_from = 0 ): array {
 		$id  = (string) $r['release_id'];
-		$out = array( 'release' => $id, 'state' => (string) $r['state'], 'created' => gmdate( 'c', (int) strtotime( $r['created'] . ' UTC' ) ) );
+		$out = array( 'release' => $id, 'state' => (string) $r['state'], 'kind' => (string) ( $r['kind'] ?? 'release' ), 'created' => gmdate( 'c', (int) strtotime( $r['created'] . ' UTC' ) ) );
+		if ( null !== ( $items = self::items( $r ) ) ) {
+			$out['items'] = $items;
+			if ( null !== ( $r['outcome'] ?? null ) ) {
+				$out['outcome'] = (string) $r['outcome'];
+			}
+			foreach ( (array) json_decode( (string) ( $r['checks'] ?? '' ), true ) as $k => $v ) {
+				if ( in_array( $k, array( 'checks', 'rollback_checks' ), true ) ) {
+					$out[ $k ] = (object) $v;
+				} elseif ( 'failed_check' === $k && is_array( $v ) ) {
+					$out[ $k ] = $v;
+				}
+			}
+		}
 		if ( null !== $r['finished'] ) {
 			$out['finished'] = gmdate( 'c', (int) strtotime( $r['finished'] . ' UTC' ) );
 		}
@@ -570,6 +612,9 @@ final class Releases {
 		ignore_user_abort( true ); // a caller that hangs up doesn't stop it part-way
 		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
 			$was = self::mine( $store, $id, $key );
+			if ( 'update' === ( $was['kind'] ?? 'release' ) ) {
+				throw new Refusal( 'release_state', 'This is an update: update.apply applies it.' );
+			}
 			$r   = self::check( $store, $rows, $was, $key );
 			if ( $r['state'] !== $was['state'] ) {
 				return self::report( $store, $r ); // its manifest was checked just now, and refused
@@ -602,21 +647,7 @@ final class Releases {
 				$blocked = self::blocked_by( $store );
 				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).', null === $blocked ? array() : array( 'blocked_by' => $blocked ) );
 			}
-			$keep  = self::keeper( $lease, $holder );
-			$after = array( 0, -1 ); // every unit but the manifest, a batch at a time from its table
-			do {
-				$batch = $store->units( $id, 0, Apply::BATCH, $after );
-				foreach ( $batch as $u ) {
-					$after = array( $u['n'], $u['f'] ?? -1 );
-					$name  = Manifest::unit_name( $u['n'], $u['f'] );
-					[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
-					$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, $keep ) ?? array( '' ) )[0] );
-					if ( ! $whole ) {
-						$lease->release( $holder );
-						throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
-					}
-				}
-			} while ( count( $batch ) === Apply::BATCH );
+			self::pushed_whole( $store, $id, $dir, $lease, $holder );
 			do_action( 'mw_release_leased', $id );
 			$was = get_option( self::ACTIVE );
 			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
@@ -661,6 +692,28 @@ final class Releases {
 			}
 			return self::report( $store, (array) $store->release( $id ) );
 		} );
+	}
+
+	/**
+	 * Checks, under the lease, that every unit but the manifest was pushed whole: complete, its size, its SHA-256 read
+	 * again. Otherwise the lease is given up and the release refused as push_incomplete.
+	 */
+	public static function pushed_whole( Store $store, string $id, string $dir, Lease $lease, string $holder ): void {
+		$keep  = self::keeper( $lease, $holder );
+		$after = array( 0, -1 ); // every unit but the manifest, a batch at a time from its table
+		do {
+			$batch = $store->units( $id, 0, Apply::BATCH, $after );
+			foreach ( $batch as $u ) {
+				$after = array( $u['n'], $u['f'] ?? -1 );
+				$name  = Manifest::unit_name( $u['n'], $u['f'] );
+				[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
+				$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, $keep ) ?? array( '' ) )[0] );
+				if ( ! $whole ) {
+					$lease->release( $holder );
+					throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
+				}
+			}
+		} while ( count( $batch ) === Apply::BATCH );
 	}
 
 	/** A failure after the commit: everything applied is reversed, change by change; a lost lease leaves that to Recovery. */
@@ -749,7 +802,7 @@ final class Releases {
 	}
 
 	/** The release is no longer active; this process's lease is given up. */
-	private static function done( Lease $lease, string $holder, string $id ): void {
+	public static function done( Lease $lease, string $holder, string $id ): void {
 		if ( get_option( self::ACTIVE ) === $id ) {
 			delete_option( self::ACTIVE );
 		}
@@ -808,6 +861,14 @@ final class Releases {
 					PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
 				}
 			}
+			// An update's restore point is kept only while it's applying or rolling back: once it has ended, it's gone.
+			foreach ( $db->all( 'SELECT release_id FROM `' . $store->list_table() . "` WHERE kind = 'update' AND state NOT IN ('applying', 'reversing')" ) as $r ) {
+				$id = (string) $r['release_id'];
+				if ( preg_match( self::ID_RE, $id ) ) {
+					( new RestorePoint( self::dir( $id, false ), $GLOBALS['wpdb']->prefix ) )->remove();
+				}
+			}
+			Maintenance::sweep();
 			return $n;
 		} );
 	}

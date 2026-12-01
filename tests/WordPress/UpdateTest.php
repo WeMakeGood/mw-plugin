@@ -1,0 +1,494 @@
+<?php
+namespace ManagedWord\Tests\WordPress;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Contracts;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Pull\Export;
+use ManagedWord\Plugin\Pull\Failure;
+use ManagedWord\Plugin\Pull\OwnCode;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Release\Manifest;
+use ManagedWord\Plugin\Release\Recovery;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Release\Rows;
+use ManagedWord\Plugin\Stream\Push;
+use ManagedWord\Plugin\Update\Maintenance;
+use ManagedWord\Plugin\Update\RestorePoint;
+
+/**
+ * Real updates against the test site, served by wp-env's own web server (Apache) for the update's requests: a test
+ * plugin installed at v1 and updated, its migration run in a fresh request, the site checked, and rolled back to the
+ * restore point when anything fails. The test process and the web server share the database and WordPress's folder;
+ * what an update does is committed, so the test's own rows, files and tables are removed by hand afterwards.
+ *
+ * The test process can't reset the web server's compiled code (it's PHP's CLI; on a real site update.apply runs in the
+ * web server's own PHP, and its reset is the web server's), so after each swap it waits out the server's revalidation
+ * (2 seconds in wp-env).
+ */
+final class UpdateTest extends \WP_UnitTestCase {
+
+	use Signing;
+
+	/** The test plugin's folder name: new for each test, so the web server never runs a copy it compiled for another. */
+	private string $slug = '';
+
+	private string $folder = '';
+
+	public function set_up(): void {
+		global $wpdb;
+		parent::set_up();
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		$wpdb->query( 'COMMIT' );
+		$wpdb->query( 'SET autocommit = 1' ); // a restore drops and makes tables: nothing of the test's may hold one open
+		$this->clean();
+		$this->slug   = 'mw-test-upd-' . bin2hex( random_bytes( 4 ) );
+		$this->folder = WP_PLUGIN_DIR . '/' . $this->slug;
+		$this->install( self::v( 1 ) );
+		update_option( 'mw_test_upd_db', '1' );
+		update_option( 'active_plugins', array( 'managedword/managedword.php', "{$this->slug}/mw-test-upd.php" ) ); // for the web server
+		$this->link();
+		$origin = self::origin();
+		add_filter( 'mw_update_loopback', static function ( array $to ) use ( $origin ): array {
+			// The site's address is the host's (localhost:8888); inside wp-env its web server is "wordpress".
+			return array( 'url' => 'http://wordpress' . substr( $to['url'], strlen( $origin ) ), 'headers' => $to['headers'] + array( 'Host' => (string) wp_parse_url( $origin, PHP_URL_HOST ) . ':' . (string) wp_parse_url( $origin, PHP_URL_PORT ) ) );
+		} );
+		foreach ( array( 'mw_update_swapped', 'mw_update_reversed' ) as $hook ) {
+			add_action( $hook, static fn() => sleep( 3 ) ); // the web server's compiled code revalidated (see above)
+		}
+		$this->get( '/' ); // the web server's first load (it schedules its cron events) before anything is compared
+	}
+
+	public function tear_down(): void {
+		$this->clean();
+		parent::tear_down();
+	}
+
+	private static function origin(): string {
+		$h = wp_parse_url( home_url( '/' ) );
+		return "{$h['scheme']}://{$h['host']}" . ( isset( $h['port'] ) ? ":{$h['port']}" : '' );
+	}
+
+	private function clean(): void {
+		global $wpdb;
+		$c = $this->db();
+		$p = $wpdb->prefix;
+		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' ) as $t ) {
+			$c->query( "DELETE FROM {$p}{$t}" );
+		}
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent" );
+		$c->query( "DELETE FROM {$p}mw_keys" );
+		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_upd_db', 'mw\\_nonce\\_%' ) );
+		$c->close();
+		wp_cache_flush();
+		if ( is_file( Maintenance::path() ) ) {
+			unlink( Maintenance::path() );
+		}
+		foreach ( array_merge( glob( WP_PLUGIN_DIR . '/mw-test-upd*', GLOB_ONLYDIR ) ?: array(), glob( WP_PLUGIN_DIR . '/.mw-*', GLOB_ONLYDIR ) ?: array() ) as $d ) {
+			exec( 'rm -rf ' . escapeshellarg( $d ) );
+		}
+		$base = PrivateDir::path( false );
+		foreach ( '' === $base ? array() : ( glob( "{$base}/release-*" ) ?: array() ) as $d ) {
+			PrivateDir::remove_tree( $d );
+		}
+	}
+
+	private function db(): \mysqli {
+		$c = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		Export::prepare( $c );
+		return $c;
+	}
+
+	/**
+	 * The test plugin at a version: 2 and later upgrade on admin_init when the stored version is older (a table made and
+	 * the version stored, as plugins do); 3 also fails on the site's front; 4's upgrade fails part-way.
+	 *
+	 * @return array<string,string> path => bytes
+	 */
+	private static function v( int $v ): array {
+		$main = "<?php\n/**\n * Plugin Name: MW test update\n * Version: {$v}\n */\n";
+		if ( $v >= 2 ) {
+			$main .= "add_action( 'admin_init', static function () {\n\tglobal \$wpdb;\n\tif ( (int) get_option( 'mw_test_upd_db' ) < 2 ) {\n"
+				. "\t\t\$wpdb->query( \"CREATE TABLE {\$wpdb->prefix}mw_test_upd ( id int NOT NULL PRIMARY KEY, note varchar(20) ) ENGINE=InnoDB\" );\n"
+				. "\t\t\$wpdb->query( \"INSERT INTO {\$wpdb->prefix}mw_test_upd VALUES (1, 'migrated')\" );\n"
+				. "\t\tupdate_option( 'mw_test_upd_db', '{$v}' );\n"
+				. ( 4 === $v ? "\t\tthrow new \\RuntimeException( 'The test plugin\\'s upgrade failed part-way.' );\n" : '' )
+				. "\t}\n} );\n";
+		}
+		if ( 3 === $v ) {
+			$main .= "if ( ! is_admin() && ! wp_doing_cron() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) && ! str_contains( (string) ( \$_SERVER['REQUEST_URI'] ?? '' ), 'wp-login.php' ) ) {\n\tadd_action( 'template_redirect', 'mw_test_upd_no_such_function' );\n}\n";
+		}
+		return array( 'mw-test-upd.php' => $main, 'inc/note.txt' => "version {$v}\n", 'languages/.keep' => '' );
+	}
+
+	private function install( array $files ): void {
+		exec( 'rm -rf ' . escapeshellarg( $this->folder ) );
+		foreach ( $files as $path => $bytes ) {
+			wp_mkdir_p( dirname( "{$this->folder}/{$path}" ) );
+			file_put_contents( "{$this->folder}/{$path}", $bytes );
+			touch( "{$this->folder}/{$path}", time() - 3600 ); // never the same second as what an update puts in: PHP's compiled-code cache tells files apart by it
+		}
+	}
+
+	/** Calls an operation as Staging, its answer checked against its contract; returns [ status, result or refusal ]. */
+	private function op( string $op, array $args ): array {
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$r      = $this->send( $op, $args, $this->callers['staging']['key'], $this->callers['staging']['secret'] );
+		$json   = (string) wp_json_encode( $r->get_data() );
+		$status = $r->get_status();
+		$data   = json_decode( $json, true );
+		if ( 200 === $status ) {
+			$check = Contracts::get()->check( "roles/live/{$op}.response", json_decode( $json )->result );
+			$this->assertTrue( $check['ok'], "{$op}: " . $check['errors'] . ' ' . substr( $json, 0, 2000 ) );
+			return array( 200, $data['result'] );
+		}
+		$this->assertTrue( Contracts::get()->check( 'roles/live/refusal', $data )['ok'], $json );
+		return array( $status, $data );
+	}
+
+	private function ok( string $op, array $args ): array {
+		[ $status, $data ] = $this->op( $op, $args );
+		$this->assertSame( 200, $status, "{$op}: " . wp_json_encode( $data ) );
+		return $data;
+	}
+
+	/** Pushes units ([ n, f, bytes ]), in bodies the CLI's post_max_size takes. */
+	private function push( string $id, string $token, array $units ): void {
+		$bodies = array();
+		$body   = '';
+		foreach ( $units as [ $n, $f, $bytes ] ) {
+			$part = wp_json_encode( array( 'part' => array( 'n' => $n ) + ( null === $f ? array() : array( 'f' => $f ) ) + array( 'offset' => 0, 'length' => strlen( $bytes ) ) ) ) . "\n" . $bytes . wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $bytes ) ) ) ) . "\n";
+			if ( '' !== $body && strlen( $body ) + strlen( $part ) > 4000000 ) {
+				$bodies[] = $body;
+				$body     = '';
+			}
+			$body .= $part;
+		}
+		$bodies[] = $body;
+		foreach ( $bodies as $b ) {
+			$out    = '';
+			$status = 0;
+			( new Push( static function ( int $s ) use ( &$status ): void {
+				$status = $s;
+			}, static function ( string $x ) use ( &$out ): void {
+				$out .= $x;
+			} ) )->serve( Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $id ) ) ) . "\n" . $b . "{\"end\":{}}\n", $token );
+			$this->assertSame( 200, $status, substr( $out, 0, 500 ) );
+			$this->assertStringNotContainsString( '"rejected"', $out );
+		}
+	}
+
+	/** A code change replacing a folder under a root with these files. */
+	private static function code( int $n, string $root, string $path, string $abs, array $files ): array {
+		$list = array();
+		$sums = array();
+		foreach ( $files as $p => $bytes ) {
+			$list[]     = array( 'path' => (string) $p, 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => '0644' );
+			$sums[ $p ] = hash( 'sha256', $bytes );
+		}
+		return array( 'n' => $n, 'root' => $root, 'path' => $path, 'op' => 'replace', 'expect' => OwnCode::hash( $abs )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list );
+	}
+
+	/**
+	 * Makes an update (release.create, kind update), pushes its manifest and its files; returns [ its ID, release.get ].
+	 *
+	 * @param array<string, string> $bytes unit name => bytes
+	 */
+	private function make( array $items, array $manifest, array $bytes, array $checks = array() ): array {
+		$id   = \ManagedWord\Plugin\Ids::make( 'upd' );
+		$json = (string) wp_json_encode( $manifest, JSON_UNESCAPED_SLASHES );
+		$sum  = array( 'size' => strlen( $json ), 'sha256' => hash( 'sha256', $json ), 'rows' => count( $manifest['rows'] ?? array() ), 'files' => count( $manifest['files'] ?? array() ), 'code' => count( $manifest['code'] ?? array() ) );
+		$made = $this->ok( 'release.create', array( 'release' => $id, 'kind' => 'update', 'summary' => $sum, 'items' => $items ) + ( $checks ? array( 'checks' => $checks ) : array() ) );
+		$this->push( $id, $made['token'], array( array( 0, null, $json ) ) );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		if ( 'created' !== $got['state'] ) {
+			return array( $id, $got );
+		}
+		$units = array();
+		foreach ( $got['push']['units'] as $u ) {
+			if ( 0 !== $u['n'] ) {
+				$units[] = array( $u['n'], $u['f'] ?? null, $bytes[ Manifest::unit_name( $u['n'], $u['f'] ?? null ) ] );
+			}
+		}
+		$this->push( $id, $made['token'], $units );
+		return array( $id, $this->ok( 'release.get', array( 'release' => $id ) ) );
+	}
+
+	/** The test plugin's update from its v1 folder to version $to. */
+	private function plugin_update( int $to, array $checks = array() ): string {
+		$files = self::v( $to );
+		$bytes = array();
+		foreach ( array_values( $files ) as $f => $b ) {
+			$bytes[ "1.{$f}" ] = $b;
+		}
+		[ $id, $got ] = $this->make( array( array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '1', 'to' => (string) $to ) ), array( 'code' => array( self::code( 1, 'content', 'plugins/' . $this->slug, $this->folder, $files ) ) ), $bytes, $checks );
+		$this->assertSame( array( 'created', true ), array( $got['state'], $got['push']['complete'] ?? null ), wp_json_encode( $got ) );
+		return $id;
+	}
+
+	/** An HTTP request to the web server, as a visitor would send it (or with these headers). @return array{0: int, 1: string} */
+	private function get( string $path, array $headers = array(), string $method = 'GET', ?string $body = null ): array {
+		$origin = self::origin();
+		$r      = wp_remote_request( 'http://wordpress' . $path, array( 'method' => $method, 'headers' => array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ) ) + $headers, 'body' => $body, 'redirection' => 0, 'timeout' => 60 ) );
+		$this->assertNotWPError( $r );
+		return array( (int) wp_remote_retrieve_response_code( $r ), (string) wp_remote_retrieve_body( $r ) );
+	}
+
+	/** A signed request to the web server, over HTTP, as Staging sends one: [ status, decoded answer ]. */
+	private function signed( string $op, array $args ): array {
+		$body = (string) wp_json_encode( array( 'site' => self::$site, 'op' => $op, 'args' => (object) $args, 'at' => time(), 'nonce' => bin2hex( random_bytes( 16 ) ) ) );
+		[ $status, $out ] = $this->get( '/?rest_route=/managedword/v1/request', array( 'Content-Type' => 'application/json', 'X-MW-Key' => $this->callers['staging']['key'], 'X-MW-Signature' => base64_encode( sodium_crypto_sign_detached( $body, $this->callers['staging']['secret'] ) ) ), 'POST', $body );
+		return array( $status, json_decode( $out, true ) );
+	}
+
+	/**
+	 * Every table of the site but the plugin's own: its structure (AUTO_INCREMENT counters aside: the update's own
+	 * administrator session takes a usermeta ID, given back but not reused) and every row (by MySQL's own checksum);
+	 * the options table's rows one by one, but the plugin's own (the lease, the change mark, one-use values) and
+	 * transients: after a rollback the site's pages are checked again, and a page load writes caches (WordPress's own
+	 * theme pattern cache among them) as any visitor's would.
+	 */
+	private function tables(): array {
+		global $wpdb;
+		$c   = $this->db();
+		$out = array();
+		foreach ( array_keys( ( new Export( $c, $wpdb->prefix ) )->tables() ) as $t ) {
+			if ( in_array( substr( $t, strlen( $wpdb->prefix ) ), Rows::OWN_TABLES, true ) ) {
+				continue;
+			}
+			$create = preg_replace( '/ AUTO_INCREMENT=\d+/', '', $c->query( "SHOW CREATE TABLE `{$t}`" )->fetch_row()[1] );
+			if ( $wpdb->prefix . 'options' === $t ) {
+				$rows = array_filter( $c->query( "SELECT option_name, option_value, autoload FROM `{$t}` ORDER BY option_id" )->fetch_all( MYSQLI_ASSOC ), static fn( $r ) => ! Rows::own_name( $r['option_name'] ) && ! preg_match( '/^_(site_)?transient_/', $r['option_name'] ) );
+				$out[ $t ] = array( $create, array_values( $rows ) );
+				continue;
+			}
+			$out[ $t ] = array( $create, $c->query( "CHECKSUM TABLE `{$t}` EXTENDED" )->fetch_row()[1] );
+		}
+		$c->close();
+		return $out;
+	}
+
+	private function report( string $id ): array {
+		return $this->ok( 'release.get', array( 'release' => $id ) );
+	}
+
+	private function assert_ended( string $id ): void {
+		clearstatcache();
+		$this->assertFileDoesNotExist( Maintenance::path(), 'maintenance is off' );
+		$this->assertFileDoesNotExist( Releases::dir( $id, false ) . '/' . RestorePoint::FILE, 'the restore point is gone once the update has ended' );
+		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease is given back' );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		$this->assertEmpty( glob( WP_PLUGIN_DIR . '/.mw-*' ), 'no half-made or old folder left among the plugins' );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the tests */
+
+	public function test_an_update_is_applied_in_maintenance_with_its_migration_and_checks(): void {
+		global $wpdb;
+		$id   = $this->plugin_update( 2, array( '/?s=hours' ) );
+		$mark = Changes::mark();
+		$seen = array();
+		add_action( 'mw_update_swapped', function () use ( $id, &$seen ): void {
+			// In maintenance, the code swapped and not yet migrated: what a visitor gets, and what still answers.
+			$seen['visitor']  = $this->get( '/' );
+			$seen['signed']   = $this->signed( 'release.get', array( 'release' => $id ) );
+			$ask              = (string) wp_json_encode( array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'list' => 'pull' ) );
+			$seen['stream']   = $this->get( '/wp-content/plugins/managedword/stream.php', array( 'X-MW-Token' => str_repeat( 'a', 64 ) ), 'POST', $ask );
+			$seen['fallback'] = $this->get( '/?rest_route=/managedword/v1/stream', array( 'X-MW-Token' => str_repeat( 'a', 64 ) ), 'POST', $ask );
+			$seen['db']       = get_option( 'mw_test_upd_db' );
+		}, 20 );
+		$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'applied', 'applied', 'update' ), array( $got['state'], $got['outcome'] ?? null, $got['kind'] ), wp_json_encode( $got ) );
+		$this->assertSame( array( 'home' => 200, 'login' => 200, 'admin' => 200, '/?s=hours' => 200 ), $got['checks'] );
+		$this->assertSame( array( array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '1', 'to' => '2' ) ), $got['items'] );
+
+		$this->assertSame( 503, $seen['visitor'][0], 'a visitor gets maintenance' );
+		$this->assertSame( array( 200, 'applying' ), array( $seen['signed'][0], $seen['signed'][1]['result']['state'] ?? null ), 'the signed route answers in maintenance: ' . wp_json_encode( $seen['signed'] ) );
+		$this->assertSame( 403, $seen['stream'][0], 'stream.php answers in maintenance (here, refusing a token that is no one\'s): ' . $seen['stream'][1] );
+		$this->assertStringContainsString( 'bad_token', $seen['stream'][1] );
+		$this->assertSame( 403, $seen['fallback'][0], 'the fallback route answers too: ' . substr( $seen['fallback'][1], 0, 200 ) );
+		$this->assertSame( '1', $seen['db'], 'nothing migrated until the update ran its migration' );
+
+		wp_cache_flush();
+		$this->assertSame( '2', get_option( 'mw_test_upd_db' ), 'the migration ran, as an administrator, in the admin' );
+		$this->assertSame( 'migrated', $this->db()->query( "SELECT note FROM {$wpdb->prefix}mw_test_upd WHERE id = 1" )->fetch_row()[0] ?? null );
+		$this->assertSame( "version 2\n", file_get_contents( "{$this->folder}/inc/note.txt" ) );
+		$this->assertNotSame( $mark, Changes::mark(), 'the change mark moved' );
+		$this->assert_ended( $id );
+		$this->assertSame( 200, $this->get( '/' )[0], 'visitors are back' );
+		$this->assertSame( 'applied', $this->ok( 'update.apply', array( 'release' => $id ) )['state'], 'applying again answers as it stands' );
+		$report = $this->report( $id );
+		$this->assertSame( array( 'applied', 200 ), array( $report['outcome'], $report['checks']['home'] ) );
+		$this->assertTrue( $report['changes'][0]['before']['kept'], 'the folder it replaced is kept, as a release keeps it' );
+	}
+
+	public function test_an_update_that_breaks_the_site_is_rolled_back_to_exactly_what_was_there(): void {
+		$before = $this->tables();
+		$code   = OwnCode::hash( $this->folder )['hash'];
+		$mark   = Changes::mark();
+		$id     = $this->plugin_update( 3 ); // its migration runs (a table, an option), then its front page fails
+		$got    = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'check_failed', 'rolled_back' ), array( $got['state'], $got['code'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( 'home', $got['failed_check']['check'] );
+		$this->assertSame( array( 'home' => 200, 'login' => 200, 'admin' => 200 ), $got['rollback_checks'], 'checked again once rolled back' );
+		$this->assertStringContainsString( 'fatal error', $got['failed_check']['why'] );
+		$this->assertStringContainsString( 'rolled back', $got['why'] );
+		$this->assertSame( array( 'reversed' ), array_column( $got['changes'], 'state' ) );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'], 'the plugin\'s folder is v1 again' );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables(), 'every table as before the update: the migration\'s table gone, its option back' );
+		$this->assertNotSame( $mark, Changes::mark() );
+		$this->assert_ended( $id );
+		$this->assertStringNotContainsString( ABSPATH, (string) $got['why'], 'no path in the reason' );
+	}
+
+	public function test_an_update_whose_migration_fails_is_rolled_back(): void {
+		$before = $this->tables();
+		$code   = OwnCode::hash( $this->folder )['hash'];
+		$id     = $this->plugin_update( 4 );
+		$got    = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'migration_failed', 'rolled_back', 'migration' ), array( $got['state'], $got['code'], $got['outcome'] ?? null, $got['failed_check']['check'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringContainsString( 'fatal error', $got['failed_check']['why'], 'its admin load failed: ' . wp_json_encode( $got['failed_check'] ) );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables() );
+		$this->assert_ended( $id );
+	}
+
+	public function test_an_update_that_stops_part_way_is_rolled_back_by_recovery_and_maintenance_ends(): void {
+		$before = $this->tables();
+		$code   = OwnCode::hash( $this->folder )['hash'];
+		$id     = $this->plugin_update( 2 );
+		add_action( 'mw_update_migrated', static function (): void {
+			throw new Failure( 'lease_lost', 'The test: the process is gone.' ); // stops where it is, touching nothing more
+		} );
+		$this->ok( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_migrated' );
+		clearstatcache();
+		$this->assertFileExists( Maintenance::path(), 'stopped in maintenance' );
+		$this->assertSame( 503, $this->get( '/' )[0] );
+		$this->assertNotSame( $code, OwnCode::hash( $this->folder )['hash'], 'with its code swapped' );
+		$this->assertSame( '', Recovery::run(), 'nothing while it still holds its lease' );
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 ); // its lease runs out
+		$this->assertSame( 'reversed', Recovery::run() );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'], 'the code back' );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables(), 'and the database' );
+		$this->assert_ended( $id );
+		$got = $this->report( $id );
+		$this->assertSame( array( 'reversed', 'stopped', true, 'rolled_back' ), array( $got['state'], $got['code'], $got['passes'], $got['outcome'] ?? null ) );
+		$this->assertSame( 200, $got['rollback_checks']['home'] ?? null );
+		$this->assertSame( '', Recovery::run(), 'and once only' );
+	}
+
+	public function test_maintenance_lets_only_its_pass_through_and_ends_by_itself(): void {
+		$id   = \ManagedWord\Plugin\Ids::make( 'upd' );
+		update_option( Releases::ACTIVE, $id ); // as while it applies (otherwise the plugin ends a maintenance no update names)
+		Lease::wordpress()->take( "{$id}:test", 'update.apply', 300, time() ); // and holds the lease (otherwise Recovery finishes it)
+		$m    = new Maintenance( $id );
+		$pass = $m->on();
+		$this->assertSame( $id, Maintenance::current() );
+		$this->assertSame( 503, $this->get( '/' )[0], 'a visitor' );
+		$this->assertSame( 503, $this->get( '/', array( 'X-MW-Pass' => str_repeat( 'b', 64 ) ) )[0], 'a wrong pass' );
+		$this->assertSame( 200, $this->get( '/', array( 'X-MW-Pass' => $pass ) )[0], 'the pass' );
+		$file = (string) file_get_contents( Maintenance::path() ) . (string) file_get_contents( ABSPATH . Maintenance::PASS );
+		$this->assertStringNotContainsString( $pass, $file, 'only the pass\'s hash is written, never the pass' );
+		$at = (string) filemtime( Maintenance::path() );
+		$this->assertSame( 503, $this->get( '/?wp_scrape_key=' . md5( $at ) . '&wp_scrape_nonce=' . $at )[0], "WordPress's scrape keys don't open it" );
+		$this->assertSame( 503, $this->get( '/?rest_route=/wp/v2/posts' )[0], 'nor another REST route' );
+		$this->assertSame( 503, $this->get( '/?rest_route=/managedword/v1/request' )[0], 'nor the plugin\'s route by GET' );
+		touch( Maintenance::path(), time() - 601 );
+		$this->assertSame( 200, $this->get( '/' )[0], 'WordPress ends it by itself ten minutes after the update last moved it on' );
+		$this->assertFileExists( Maintenance::path(), 'an update still active keeps its file, for Recovery' );
+		delete_option( Releases::ACTIVE );
+		Lease::wordpress()->release( "{$id}:test" );
+		$this->assertSame( 200, $this->get( '/' )[0] );
+		clearstatcache();
+		$this->assertFileDoesNotExist( Maintenance::path(), 'and the plugin removes one no running update names' );
+		file_put_contents( Maintenance::path(), "<?php \$upgrading = time();\n" );
+		$this->assertSame( '', Maintenance::current(), 'another tool\'s' );
+		try {
+			$m->on();
+			$this->fail( 'another tool\'s maintenance is left alone' );
+		} catch ( \ManagedWord\Plugin\Refusal $busy ) {
+			$this->assertSame( 'busy', $busy->refused );
+		}
+		Maintenance::sweep();
+		$this->assertFileExists( Maintenance::path(), 'and never removed' );
+	}
+
+	public function test_a_restore_point_puts_every_table_back_exactly(): void {
+		global $wpdb;
+		$p = $wpdb->prefix;
+		$c = $this->db();
+		$c->query( "CREATE TABLE {$p}mw_t_restore ( id int NOT NULL AUTO_INCREMENT PRIMARY KEY, flags bit(8) NULL, b varbinary(300) NULL, v longtext NULL, fl float NULL, g int GENERATED ALWAYS AS (id * 2) VIRTUAL ) ENGINE=InnoDB" );
+		$c->query( "INSERT INTO {$p}mw_t_restore (id, flags, b, v, fl) VALUES (1, b'101', 0x00ff1a27, 'it''s \"one\";\\n-- two', 1.2345678), (2, NULL, '', NULL, NULL), (3, b'0', NULL, REPEAT('x;\\'', 1500000), -0.5)" );
+		$c->query( "CREATE TABLE {$p}mw_t_parent ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$c->query( "CREATE TABLE {$p}mw_t_child ( id int NOT NULL PRIMARY KEY, parent int NOT NULL, CONSTRAINT {$p}mw_t_fk FOREIGN KEY (parent) REFERENCES {$p}mw_t_parent (id) ON DELETE CASCADE ) ENGINE=InnoDB" );
+		$c->query( "INSERT INTO {$p}mw_t_parent VALUES (1), (2)" );
+		$c->query( "INSERT INTO {$p}mw_t_child VALUES (10, 1), (20, 2)" );
+		$c->query( "INSERT INTO {$p}postmeta (post_id, meta_key, meta_value) SELECT 1, CONCAT('mw_k', seq), REPEAT('v', 100) FROM (SELECT @r := @r + 1 AS seq FROM information_schema.COLUMNS, (SELECT @r := 0) z LIMIT 3000) s" );
+		$before = $this->tables();
+		$dir    = Releases::dir( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ', true );
+		$point  = new RestorePoint( $dir, $p );
+		$point->take( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ' );
+		$this->assertTrue( $point->exists() );
+		$this->assertSame( array(), glob( "{$dir}/*.part" ) );
+		Lease::wordpress()->take( 'upd_test:1', 'update.apply', 300, time() );
+		$lease = Lease::wordpress()->held( time() );
+		// What an update's migration might do: change rows, values and options, drop one table, make another.
+		$c->query( "UPDATE {$p}mw_t_restore SET v = 'changed', flags = b'11111111' WHERE id = 1" );
+		$c->query( "DELETE FROM {$p}mw_t_parent WHERE id = 2" );
+		$c->query( "DROP TABLE {$p}mw_t_child" );
+		$c->query( "CREATE TABLE {$p}mw_t_after ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$c->query( "UPDATE {$p}options SET option_value = 'changed' WHERE option_name = 'blogname'" );
+		$c->query( "DELETE FROM {$p}postmeta WHERE meta_key LIKE 'mw\\_k%' LIMIT 100" );
+		$this->assertNotSame( $before, $this->tables() );
+		$made = $point->restore();
+		$this->assertSame( 1, $made['dropped'], 'the table made since is gone' );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables(), 'every table, its structure and its rows, as at the restore point' );
+		$this->assertSame( $lease, Lease::wordpress()->held( time() ), 'the plugin\'s own rows as they are now: the lease never lost' );
+		$this->assertSame( array( '1', '1' ), $c->query( "SELECT COUNT(*), (SELECT COUNT(*) FROM {$p}mw_t_child WHERE id = 20) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = '{$p}mw_t_fk'" )->fetch_row(), 'a foreign key comes back by its name' );
+		$this->assertSame( '2', $c->query( "SELECT g FROM {$p}mw_t_restore WHERE id = 1" )->fetch_row()[0], 'a generated column computed again' );
+		$this->assertSame( array(), $c->query( "SHOW TABLES LIKE '{$p}mw\\_restor%'" )->fetch_all(), 'no working table left' );
+		$again = $point->restore();
+		$this->assertSame( 0, $again['dropped'] );
+		$this->assertSame( $before, $this->tables(), 'and run again (a restore stopped part-way), the same' );
+		$c->query( "DELETE FROM {$p}postmeta WHERE meta_key LIKE 'mw\\_k%'" );
+		$c->close();
+		Lease::wordpress()->release( 'upd_test:1' );
+		$point->remove();
+	}
+
+	public function test_what_an_update_may_change_is_checked_when_it_is_made(): void {
+		$item  = array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '1', 'to' => '2' );
+		$files = self::v( 2 );
+		$code  = self::code( 1, 'content', 'plugins/' . $this->slug, $this->folder, $files );
+		$cases = array(
+			'not its item'       => array( array( array( 'kind' => 'plugin', 'slug' => 'another', 'from' => '1', 'to' => '2' ) ), array( 'code' => array( $code ) ), 'isn\'t the folder of one of the update\'s items' ),
+			'an item unchanged'  => array( array( $item, array( 'kind' => 'theme', 'slug' => 'twentytwentyfive', 'from' => '1', 'to' => '2' ) ), array( 'code' => array( $code ) ), 'has 0 changes' ),
+			'core, no core item' => array( array( $item ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'wordpress', 'path' => 'wp-login.php', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ), 'WordPress itself' ),
+			'wp-config.php'      => array( array( $item, array( 'kind' => 'core', 'slug' => 'wordpress', 'from' => '7.1.5', 'to' => '7.1.5' ) ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'wordpress', 'path' => 'wp-config.php', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ), 'wp-config.php' ),
+			'an upload'          => array( array( $item ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'uploads', 'path' => 'x.txt', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ), 'WordPress\'s own files at its top' ),
+			'the plugin itself'  => array( array( array( 'kind' => 'plugin', 'slug' => 'managedword', 'from' => '1', 'to' => '2' ) ), array( 'code' => array( self::code( 1, 'content', 'plugins/managedword', \ManagedWord\Plugin\Plugin::dir(), array( 'x.php' => '<?php' ) ) ) ), 'own folder' ),
+			'an add'             => array( array( $item ), array( 'code' => array( array( 'op' => 'add', 'expect' => 'absent' ) + $code ) ), 'op replace' ),
+		);
+		foreach ( $cases as $what => [ $items, $manifest, $says ] ) {
+			[ , $got ] = $this->make( $items, $manifest, array() );
+			$this->assertSame( 'failed', $got['state'], "{$what}: " . wp_json_encode( $got ) );
+			$this->assertStringContainsString( $says, wp_json_encode( array( $got['why'], $got['refusals'] ?? array() ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ), $what );
+		}
+		// A release still never touches WordPress itself, and the two operations never apply each other's.
+		$rel  = \ManagedWord\Plugin\Ids::make( 'rel' );
+		[ $status, $no ] = $this->op( 'update.apply', array( 'release' => $rel ) );
+		$this->assertSame( array( 400, 'malformed' ), array( $status, $no['refused'] ) );
+		$id = $this->plugin_update( 2 );
+		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 400, 'malformed' ), array( $status, $no['refused'] ), 'release.apply never applies an update' );
+		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $rel, 'summary' => array( 'size' => 2, 'sha256' => str_repeat( 'a', 64 ), 'rows' => 0, 'files' => 0, 'code' => 1 ), 'items' => array( $item ) ) );
+		$this->assertSame( array( 400, 'malformed' ), array( $status, $no['refused'] ), 'a release carries no items' );
+	}
+}
