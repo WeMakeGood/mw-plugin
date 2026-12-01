@@ -1,0 +1,42 @@
+<?php
+/**
+ * The plugin's own tables, made with dbDelta on activation and whenever the stored schema version is older than this
+ * one (an upgrade by copying files runs no activation hook):
+ * - {prefix}mw_keys: the public key of each piece allowed to call the site, with the operations it's allowed.
+ */
+
+namespace ManagedWord\Plugin;
+
+final class Schema {
+
+	const VERSION = 1;
+	const OPTION  = 'mw_schema';
+
+	public static function keys(): string {
+		return $GLOBALS['wpdb']->prefix . 'mw_keys';
+	}
+
+	/** Brings the tables up to this version, if they aren't already. */
+	public static function upgrade(): void {
+		if ( (int) get_option( self::OPTION, 0 ) >= self::VERSION ) {
+			return;
+		}
+		self::install();
+	}
+
+	public static function install(): void {
+		global $wpdb;
+		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		$charset = $wpdb->get_charset_collate();
+		// dbDelta's own format: two spaces after PRIMARY KEY, one field per line.
+		dbDelta( 'CREATE TABLE ' . self::keys() . " (
+  key_id varchar(40) NOT NULL,
+  caller varchar(20) NOT NULL,
+  public_key varchar(64) NOT NULL,
+  ops text NOT NULL,
+  added datetime NOT NULL,
+  PRIMARY KEY  (key_id)
+) {$charset};" );
+		update_option( self::OPTION, self::VERSION, true ); // autoloaded: read on every request by upgrade()
+	}
+}

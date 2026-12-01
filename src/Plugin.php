@@ -15,7 +15,9 @@ final class Plugin {
 
 	public static function boot( string $file ): void {
 		self::$file = $file;
-		$ops        = self::ops();
+		register_activation_hook( $file, array( Schema::class, 'install' ) );
+		Schema::upgrade();
+		$ops = self::ops();
 		Link::register( $ops );
 		Keys::register( $ops );
 		Site::register( $ops );
