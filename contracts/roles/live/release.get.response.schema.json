@@ -90,7 +90,8 @@
 							"write_failed",
 							"database",
 							"internal",
-							"not_transactional"
+							"not_transactional",
+							"cascades"
 						]
 					}
 				}

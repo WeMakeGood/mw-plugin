@@ -7,7 +7,8 @@
  *
  * Rows: the table (without the prefix) must be this install's, have a usable key (the pull's rule), be transactional
  * (InnoDB: a release's rows are applied in one transaction, and a table outside it can't be reversed with them), and
- * not be one of the plugin's own; the key must be one of that table's; no row is changed twice. An insert expects
+ * not be one of the plugin's own, nor have a trigger or a foreign key (it as parent or child) that cascades or sets NULL
+ * (cascades: a person handles those); the key must be one of that table's; no row is changed twice. An insert expects
  * "absent" and gives values for its key's columns that make the same key; when its table's counter was reserved for
  * this release, its counter column lies in that range. An update expects a fingerprint and gives the columns it sets,
  * never another value for a key column. A delete expects a fingerprint and gives no values. A value names a stored
@@ -97,6 +98,10 @@ final class Manifest {
 			}
 			if ( 'InnoDB' !== $t['engine'] ) {
 				$add( $n, "{$c['table']} is {$t['engine']}, not InnoDB: its rows can't be applied and reversed in one transaction.", 'not_transactional' );
+				continue;
+			}
+			if ( null !== ( $t['cascades'] ?? null ) ) {
+				$add( $n, "{$c['table']}: {$t['cascades']}, so changing its rows reaches rows the release doesn't name. A person handles it.", 'cascades' );
 				continue;
 			}
 			if ( null === $t['key'] ) {

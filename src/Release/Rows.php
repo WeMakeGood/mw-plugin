@@ -42,7 +42,7 @@ final class Rows {
 	/**
 	 * A table as a release uses it, or null when this install has no such table.
 	 *
-	 * @return ?array{name: string, short: string, engine: string, columns: array<string, array{type: string, nullable: bool, generated: bool}>, key: ?string[], auto: ?string, own: bool}
+	 * @return ?array{name: string, short: string, engine: string, columns: array<string, array{type: string, nullable: bool, generated: bool}>, key: ?string[], auto: ?string, own: bool, cascades: ?string}
 	 */
 	public function table( string $short ): ?array {
 		if ( array_key_exists( $short, $this->tables ) ) {
@@ -67,9 +67,28 @@ final class Rows {
 			'engine'  => (string) $this->all[ $name ],
 			'columns' => $columns,
 			'key'     => $export->key( $name, $columns ),
-			'auto'    => $auto,
-			'own'     => in_array( $short, self::OWN_TABLES, true ),
+			'auto'     => $auto,
+			'own'      => in_array( $short, self::OWN_TABLES, true ),
+			'cascades' => $this->cascades( $name ),
 		);
+	}
+
+	/**
+	 * Why a change to a table's rows would reach further than the rows a release names, or null: a trigger on it, or a
+	 * foreign key, it as parent or as child, that cascades or sets NULL on delete or update. A release checks and
+	 * reverses only the rows it names, so such a table is left to a person.
+	 */
+	private function cascades( string $name ): ?string {
+		$t        = $this->db->str( $name );
+		$triggers = (int) $this->db->one( "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = {$t}" );
+		if ( $triggers > 0 ) {
+			return 'it has a trigger';
+		}
+		$keys = $this->db->all( "SELECT TABLE_NAME AS child, REFERENCED_TABLE_NAME AS parent FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND ( TABLE_NAME = {$t} OR REFERENCED_TABLE_NAME = {$t} ) AND ( DELETE_RULE IN ('CASCADE', 'SET NULL', 'SET DEFAULT') OR UPDATE_RULE IN ('CASCADE', 'SET NULL', 'SET DEFAULT') )" );
+		if ( $keys ) {
+			return $name === $keys[0]['child'] ? "a foreign key on it cascades from {$keys[0]['parent']}" : "a foreign key cascades from it into {$keys[0]['child']}";
+		}
+		return null;
 	}
 
 	/* --------------------------------------------------------------------------------------- the codec */

@@ -87,7 +87,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
-		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_rel, {$p}mw_t_rel_myisam" );
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_rel, {$p}mw_t_rel_myisam" );
 		// What the test's calls committed (each op commits the test's transaction): the link, its keys, used one-use values.
 		$c->query( "DELETE FROM {$p}mw_keys" );
 		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw\\_nonce\\_%' ) );
@@ -732,5 +732,26 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		}
 		$this->assertSame( $had, is_dir( $mu ), 'a content folder the add made is removed with it' );
 		$this->assertDirectoryDoesNotExist( WP_CONTENT_DIR . '/plugins/mw-test-new' );
+	}
+
+	/* ------------------------------------------------------------------------------------------ cascades */
+
+	public function test_a_table_with_triggers_or_cascading_keys_is_refused_for_a_person(): void {
+		global $wpdb;
+		$p = $wpdb->prefix;
+		$this->live( "CREATE TABLE {$p}mw_t_parent ( id int NOT NULL PRIMARY KEY, v varchar(10) ) ENGINE=InnoDB" );
+		$this->live( "CREATE TABLE {$p}mw_t_child ( id int NOT NULL PRIMARY KEY, parent int NULL, FOREIGN KEY (parent) REFERENCES {$p}mw_t_parent (id) ON DELETE CASCADE ) ENGINE=InnoDB" );
+		$this->live( "INSERT INTO {$p}mw_t_parent VALUES (1, 'p')" );
+		$this->live( "INSERT INTO {$p}mw_t_child VALUES (1, 1)" );
+		foreach ( array( 'mw_t_parent', 'mw_t_child' ) as $t ) {
+			[ $status, $no ] = $this->op( 'release.create', array( 'release' => $this->id(), 'manifest' => array( 'rows' => array( array( 'n' => 1, 'table' => $t, 'key' => '1', 'op' => 'delete', 'expect' => $this->row( $t, '1' )['fingerprint'] ) ) ) ) );
+			$this->assertSame( array( 409, 'cascades' ), array( $status, $no['refused'] ?? null ), $t );
+		}
+		// A trigger made after the release was: refused at apply, and nothing changed.
+		$id = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		$this->live( "CREATE TRIGGER {$p}mw_t_rel_trigger AFTER DELETE ON {$p}mw_t_rel FOR EACH ROW SET @mw_deleted = OLD.id" );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'cascades' ), array( $got['state'], $got['refusals'][0]['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( 'three', $this->db()->query( "SELECT v FROM {$p}mw_t_rel WHERE id = 3" )->fetch_row()[0] );
 	}
 }

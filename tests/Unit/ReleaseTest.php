@@ -33,6 +33,7 @@ final class ReleaseTest extends TestCase {
 			'posts'     => array( 'name' => 'wp_posts', 'short' => 'posts', 'engine' => 'InnoDB', 'own' => false, 'auto' => 'ID', 'key' => array( 'ID' ), 'columns' => array( 'ID' => $col( 'bigint(20) unsigned' ), 'post_title' => $col( 'text' ), 'post_parent' => $col( 'bigint(20) unsigned' ), 'doubled' => $col( 'bigint', true, true ) ) ),
 			'rel'       => array( 'name' => 'wp_rel', 'short' => 'rel', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => array( 'a', 'b' ), 'columns' => array( 'a' => $col( 'int' ), 'b' => $col( 'varbinary(4)' ), 'v' => $col( 'varchar(9)', true ), 'flags' => $col( 'bit(8)', true ) ) ),
 			'myisam'    => array( 'name' => 'wp_myisam', 'short' => 'myisam', 'engine' => 'MyISAM', 'own' => false, 'auto' => null, 'key' => array( 'id' ), 'columns' => array( 'id' => $col( 'int' ) ) ),
+			'cascade'   => array( 'name' => 'wp_cascade', 'short' => 'cascade', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => array( 'id' ), 'cascades' => 'it has a trigger', 'columns' => array( 'id' => $col( 'int' ) ) ),
 			'keyless'   => array( 'name' => 'wp_keyless', 'short' => 'keyless', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => null, 'columns' => array( 'v' => $col( 'text', true ) ) ),
 			'options'   => array( 'name' => 'wp_options', 'short' => 'options', 'engine' => 'InnoDB', 'own' => false, 'auto' => 'option_id', 'key' => array( 'option_id' ), 'columns' => array( 'option_id' => $col( 'bigint(20) unsigned' ), 'option_name' => $col( 'varchar(191)' ), 'option_value' => $col( 'longtext' ), 'autoload' => $col( 'varchar(20)' ) ) ),
 			'mw_pulls'  => array( 'name' => 'wp_mw_pulls', 'short' => 'mw_pulls', 'engine' => 'InnoDB', 'own' => true, 'auto' => null, 'key' => array( 'pull_id' ), 'columns' => array( 'pull_id' => $col( 'varchar(40)' ) ) ),
@@ -87,6 +88,7 @@ final class ReleaseTest extends TestCase {
 			array( 'n' => 2, 'table' => 'mw_pulls', 'key' => 'x', 'op' => 'delete', 'expect' => $fp ),
 			array( 'n' => 3, 'table' => 'myisam', 'key' => '1', 'op' => 'delete', 'expect' => $fp ),
 			array( 'n' => 4, 'table' => 'keyless', 'key' => '1', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 16, 'table' => 'cascade', 'key' => '1', 'op' => 'delete', 'expect' => $fp ),
 			array( 'n' => 5, 'table' => 'posts', 'key' => '81x', 'op' => 'delete', 'expect' => $fp ),
 			array( 'n' => 6, 'table' => 'rel', 'key' => '["5"]', 'op' => 'delete', 'expect' => $fp ),
 			array( 'n' => 7, 'table' => 'posts', 'key' => '9', 'op' => 'update', 'expect' => $fp, 'values' => array( 'nope' => '1' ) ),
@@ -103,15 +105,16 @@ final class ReleaseTest extends TestCase {
 		$got = self::problems( $m, array( 'posts' => array( 'start' => 813, 'count' => 2 ) ) );
 		$this->assertSame( array(
 			array( 15, 'bad_manifest' ), // its number twice
-			array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 3, 'not_transactional' ), array( 4, 'bad_manifest' ),
+			array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 3, 'not_transactional' ), array( 4, 'bad_manifest' ), array( 16, 'cascades' ),
 			array( 5, 'bad_manifest' ), array( 6, 'bad_manifest' ), array( 7, 'bad_manifest' ), array( 8, 'bad_manifest' ),
 			array( 9, 'bad_manifest' ), array( 10, 'bad_manifest' ), array( 11, 'bad_manifest' ), array( 12, 'bad_manifest' ),
 			array( 13, 'outside_reservation' ), array( 14, 'bad_manifest' ), array( 15, 'bad_manifest' ), array( 15, 'bad_manifest' ),
 		), self::brief( $got ) );
 		$whys = array_column( $got, 'why' );
 		$this->assertStringContainsString( 'Change 3: myisam is MyISAM, not InnoDB', $whys[3] );
-		$this->assertStringContainsString( 'outside the IDs set aside for this release (813 to 814)', $whys[13] );
-		$this->assertStringContainsString( 'the same row is changed by change 14', $whys[15] );
+		$this->assertStringContainsString( 'outside the IDs set aside for this release (813 to 814)', $whys[14] );
+		$this->assertStringContainsString( 'the same row is changed by change 14', $whys[16] );
+		$this->assertStringContainsString( 'cascade: it has a trigger', $whys[5] );
 		$this->assertSame( array( array( null, 'bad_manifest' ) ), self::brief( self::problems( array( 'rows' => array() ) ) ), 'a release that changes nothing' );
 	}
 
