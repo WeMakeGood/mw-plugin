@@ -590,6 +590,23 @@ final class PullTest extends \WP_UnitTestCase {
 		$this->assertContains( 'code', $wpdb->get_col( "SHOW COLUMNS FROM {$wpdb->prefix}mw_pulls", 0 ) ); // phpcs:ignore
 	}
 
+	/** A request finding the site busy with something else is told so at once, without waiting for a pull of its own. */
+	public function test_a_request_is_answered_busy_at_once_when_the_lease_isnt_its_own_pull(): void {
+		global $wpdb;
+		$this->link();
+		foreach ( array( 'release' => array( 'rel_1', 'release.apply', false ), 'another pull' => array( 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'pull.create', true ) ) as $what => [ $holder, $op, $record ] ) {
+			if ( $record ) {
+				$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $holder, 'owner_key' => $this->callers['staging']['key'], 'level' => 'staging', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) ) );
+			}
+			Lease::wordpress()->take( $holder, $op, 300, time() );
+			$t = microtime( true );
+			[ $status, $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'busy-at-once-request-' . strlen( $what ) ) );
+			$this->assertSame( array( 409, 'busy' ), array( $status, $data['refused'] ), $what );
+			$this->assertLessThan( 0.3, microtime( true ) - $t, "{$what}: no wait" );
+			Lease::wordpress()->release( $holder );
+		}
+	}
+
 	public function test_the_keys_are_a_table_made_at_activation(): void {
 		global $wpdb;
 		$this->assertSame( $wpdb->prefix . 'mw_keys', $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'mw_keys' ) ) );

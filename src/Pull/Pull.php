@@ -109,13 +109,18 @@ final class Pull {
 		try {
 			$lease->take( $id, 'pull.create', self::LEASE, time() ); // busy, if another holds it
 		} catch ( Refusal $busy ) {
-			// Perhaps its own pull: one made by this same request a moment ago may hold the lease before its record is written.
-			for ( $n = 0; null !== $request && $n < 10; $n++ ) {
+			// Perhaps its own pull: one made by this same request a moment ago holds the lease, and its record isn't
+			// written yet. Only then is it worth waiting (a moment, for the record); anything else is busy at once.
+			for ( $n = 0; null !== $request && $n < 10 && self::record_pending( $lease ); $n++ ) {
+				usleep( 100000 );
 				$made = self::requested( $key, $request );
 				if ( null !== $made ) {
 					return self::answer( $made );
 				}
-				usleep( 100000 );
+			}
+			$made = null === $request ? null : self::requested( $key, $request );
+			if ( null !== $made ) {
+				return self::answer( $made );
 			}
 			throw $busy;
 		}
@@ -184,6 +189,12 @@ final class Pull {
 			return null;
 		}
 		return $row;
+	}
+
+	/** Whether the lease is held by a pull being made whose record isn't written yet: the moment a retry may wait out. */
+	private static function record_pending( Lease $lease ): bool {
+		$held = $lease->held( time() );
+		return null !== $held && 'pull.create' === $held['op'] && null === self::record( (string) $held['holder'] );
 	}
 
 	/**
