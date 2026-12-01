@@ -13,6 +13,11 @@
  * A pull belongs to the key that made it: pull.get and pull.delete answer only that key, and answer any other exactly
  * as for a pull that isn't there.
  *
+ * pull.create is idempotent when the caller names the request (its own key for it, 16-64 characters): the same
+ * request from the same caller's key within REQUEST_TTL answers with the pull it already made and that pull's state
+ * (running, ready or failed), never a second pull and never busy for its own pull. A unique index on the caller's key
+ * and the request key keeps two at once from both making one.
+ *
  * A pull takes the site's lease (holder the pull's ID, op pull.create) before it starts and keeps it until its outputs
  * are written, so no release, update or restore changes the site mid-copy; a pull asked for while the lease is held is
  * refused as busy, which passes with time. The lease is extended as the export, the file walk and the hashing go, but
@@ -54,6 +59,9 @@ final class Pull {
 
 	const CRON = 'mw_pull_cleanup';
 
+	/** How long a request key names its pull: a retry within it gets the same pull. */
+	const REQUEST_TTL = 86400;
+
 	/** Each caller's level. */
 	const LEVELS = array( 'staging' => 'staging', 'backups' => 'backup', 'hosting' => 'move' );
 
@@ -88,10 +96,29 @@ final class Pull {
 				throw new Refusal( 'bad_leave_out', $why );
 			}
 		}
+		$request = isset( $args['request'] ) ? (string) $args['request'] : null;
+		if ( null !== $request ) {
+			$made = self::requested( $key, $request );
+			if ( null !== $made ) {
+				return self::answer( $made ); // a retry: the pull this request already made
+			}
+		}
 		$roots = Layout::current();
 		$id    = Ids::make( 'pull' );
 		$lease = Lease::wordpress();
-		$lease->take( $id, 'pull.create', self::LEASE, time() ); // busy, if another holds it
+		try {
+			$lease->take( $id, 'pull.create', self::LEASE, time() ); // busy, if another holds it
+		} catch ( Refusal $busy ) {
+			// Perhaps its own pull: one made by this same request a moment ago may hold the lease before its record is written.
+			for ( $n = 0; null !== $request && $n < 10; $n++ ) {
+				$made = self::requested( $key, $request );
+				if ( null !== $made ) {
+					return self::answer( $made );
+				}
+				usleep( 100000 );
+			}
+			throw $busy;
+		}
 		try {
 			$mark = Changes::current();
 			$made = $wpdb->insert( Schema::pulls(), array(
@@ -102,8 +129,14 @@ final class Pull {
 				'created'     => gmdate( 'Y-m-d H:i:s' ),
 				'root'        => Out::json( $roots ),
 				'change_mark' => $mark,
+				'request_key' => $request,
 			) );
 			if ( 1 !== $made ) {
+				$other = null === $request ? null : self::requested( $key, $request );
+				if ( null !== $other ) { // the same request made its pull meanwhile: that one is the answer
+					$lease->release( $id );
+					return self::answer( $other );
+				}
 				throw new Failure( 'database', "The pull's record couldn't be written: " . $wpdb->last_error );
 			}
 		} catch ( \Throwable $e ) {
@@ -132,6 +165,42 @@ final class Pull {
 			$out['why']  = null === $record ? 'The pull was deleted, or lost its record, before it finished.' : (string) ( $record['why'] ?? 'The pull failed.' );
 			$out['code'] = null === $record ? 'internal' : ( (string) ( $record['code'] ?? '' ) ?: 'internal' );
 			$out['passes'] = Failure::passes( $out['code'] );
+		}
+		return $out;
+	}
+
+	/**
+	 * The pull a caller's key made for a request key within REQUEST_TTL, or null. A record that old or older keeps its
+	 * pull but lets go of the request key, so the key can name a new pull.
+	 */
+	private static function requested( string $key, string $request ): ?array {
+		global $wpdb;
+		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Schema::pulls() . ' WHERE owner_key = %s AND request_key = %s', $key, $request ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		if ( ! is_array( $row ) ) {
+			return null;
+		}
+		if ( strtotime( $row['created'] . ' UTC' ) < time() - self::REQUEST_TTL ) {
+			$wpdb->update( Schema::pulls(), array( 'request_key' => null ), array( 'pull_id' => $row['pull_id'] ) );
+			return null;
+		}
+		return $row;
+	}
+
+	/**
+	 * pull.create's answer for a pull that already exists: its state as pull.get would say it, never its token (that
+	 * comes from pull.get, once).
+	 */
+	private static function answer( array $p ): array {
+		global $wpdb;
+		$id = (string) $p['pull_id'];
+		if ( 'running' === $p['state'] && ! self::holds_lease( $id ) ) { // a running pull without its lease has stopped
+			$wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => 'The pull stopped before it finished.', 'code' => 'stopped', 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
+			$p = self::record( $id ) ?? $p;
+		}
+		$out = array( 'pull' => $id, 'state' => (string) $p['state'] );
+		if ( 'failed' === $p['state'] ) {
+			$code = (string) ( $p['code'] ?? '' ) ?: 'internal';
+			$out += array( 'why' => (string) $p['why'], 'code' => $code, 'passes' => Failure::passes( $code ) );
 		}
 		return $out;
 	}

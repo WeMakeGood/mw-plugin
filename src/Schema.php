@@ -11,7 +11,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 3;
+	const VERSION = 4;
 	const OPTION  = 'mw_schema';
 
 	public static function keys(): string {
@@ -57,8 +57,10 @@ final class Schema {
   not_consistent text NULL,
   why text NULL,
   code varchar(32) NULL,
+  request_key varchar(64) NULL,
   PRIMARY KEY  (pull_id),
-  KEY created (created)
+  KEY created (created),
+  UNIQUE KEY request (owner_key,request_key)
 ) {$charset};" );
 		update_option( self::OPTION, self::VERSION, true ); // autoloaded: read on every request by upgrade()
 	}

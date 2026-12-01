@@ -474,6 +474,48 @@ final class PullTest extends \WP_UnitTestCase {
 		$GLOBALS['wpdb']->suppress_errors( false );
 	}
 
+	public function test_a_retried_request_gets_its_own_pull_never_a_second_or_busy(): void {
+		global $wpdb;
+		$this->link();
+		$count = static fn(): int => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_pulls" ); // phpcs:ignore
+		// While the first is still running (under FPM a retry can arrive mid-pull): the same pull, running, not busy.
+		$id = 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ';
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => $this->callers['backups']['key'], 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ), 'request_key' => 'retry-while-running-01' ) );
+		Lease::wordpress()->take( $id, 'pull.create', 300, time() );
+		$before = $count();
+		[ $status, $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'retry-while-running-01' ) );
+		$this->assertSame( array( 200, array( 'pull' => $id, 'state' => 'running' ) ), array( $status, $data['result'] ) );
+		$this->assertSame( $before, $count(), 'no second pull' );
+		[ , $other ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'another-request-0001' ) );
+		$this->assertSame( 'busy', $other['refused'], 'another request still finds the site busy' );
+		Lease::wordpress()->release( $id );
+		$wpdb->delete( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id ) );
+
+		// After it's ready: the same pull, ready, and its token still waiting for pull.get.
+		[ , $first ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'retry-after-ready-001' ) );
+		$this->assertSame( 'ready', $first['result']['state'] );
+		$before = $count();
+		[ , $again ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'retry-after-ready-001' ) );
+		$this->assertSame( $first['result'], $again['result'] );
+		$this->assertSame( $before, $count() );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.create.response', $again['result'] )['ok'] );
+		[ , $got ] = $this->call( 'backups', 'pull.get', array( 'pull' => $first['result']['pull'] ) );
+		$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $got['result']['token'] ?? '', 'a retry never takes the token' );
+
+		// Another caller's key with the same request key: its own pull.
+		[ , $theirs ] = $this->call( 'staging', 'pull.create', array( 'level' => 'staging', 'request' => 'retry-after-ready-001' ) );
+		$this->assertNotSame( $first['result']['pull'], $theirs['result']['pull'] );
+
+		// After a day the request key names a new pull.
+		$wpdb->update( $wpdb->prefix . 'mw_pulls', array( 'created' => gmdate( 'Y-m-d H:i:s', time() - 86401 ) ), array( 'pull_id' => $first['result']['pull'] ) );
+		[ , $later ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'retry-after-ready-001' ) );
+		$this->assertNotSame( $first['result']['pull'], $later['result']['pull'] );
+		foreach ( array( $first, $later ) as $p ) {
+			Pull::delete( $p['result']['pull'], $this->callers['backups']['key'] );
+		}
+		Pull::delete( $theirs['result']['pull'], $this->callers['staging']['key'] );
+	}
+
 	public function test_the_keys_are_a_table_made_at_activation(): void {
 		global $wpdb;
 		$this->assertSame( $wpdb->prefix . 'mw_keys', $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'mw_keys' ) ) );
