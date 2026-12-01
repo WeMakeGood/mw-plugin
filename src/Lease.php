@@ -31,6 +31,9 @@ final class Lease {
 				}
 				continue;
 			}
+			if ( $held == $want ) { // phpcs:ignore Universal.Operators.StrictComparisons -- taken again in the same second: already held as wanted (an UPDATE that changes nothing reports no row)
+				return;
+			}
 			if ( $held['holder'] !== $holder && (int) $held['until'] > $now ) {
 				throw new Refusal( 'busy', "The site is busy with {$held['op']} until " . gmdate( 'H:i:s', (int) $held['until'] ) . ' UTC.' );
 			}

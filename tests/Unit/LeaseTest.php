@@ -10,7 +10,8 @@ final class MemoryLeaseStore implements LeaseStore {
 	public ?array $row = null;
 	public function read(): ?array { return $this->row; }
 	public function add( array $lease ): bool { if ( null !== $this->row ) { return false; } $this->row = $lease; return true; }
-	public function replace( array $old, array $new ): bool { if ( $this->row !== $old ) { return false; } $this->row = $new; return true; }
+	// As MySQL reports it: an UPDATE that changes nothing affects no row.
+	public function replace( array $old, array $new ): bool { if ( $this->row !== $old || $old === $new ) { return false; } $this->row = $new; return true; }
 	public function remove( array $old ): bool { if ( $this->row !== $old ) { return false; } $this->row = null; return true; }
 }
 
@@ -26,6 +27,7 @@ final class LeaseTest extends TestCase {
 		} catch ( Refusal $r ) {
 			$this->assertSame( 'busy', $r->refused );
 		}
+		$lease->take( 'rel_1', 'release.apply', 600, 1000 ); // taken again in the same second: still held, not busy
 		$lease->take( 'rel_1', 'release.apply', 600, 1200 ); // the holder extends it
 		$this->assertSame( 1800, $lease->held( 1200 )['until'] );
 		$lease->take( 'bkp_1', 'pull.create', 600, 1801 ); // expired: another may take it
