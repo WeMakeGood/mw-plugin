@@ -54,6 +54,9 @@ final class Run {
 	private string $pass = '';
 	private ?array $admin = null;
 
+	/** Whether this process is rolling the update back (maintenance is then kept only as far as it can be). */
+	private bool $rolling = false;
+
 	public function __construct(
 		private string $id,
 		private Db $db,
@@ -76,13 +79,30 @@ final class Run {
 		$this->maintenance->refresh();
 	}
 
+	/**
+	 * In a rollback: the lease kept as ever (a lost lease still stops it), and maintenance renewed as far as it can be.
+	 * Putting the site back matters more than keeping visitors out meanwhile, so a maintenance that can't be renewed
+	 * (another tool's put in its place, WordPress's folder no longer writable) never stops a rollback or a restore.
+	 */
+	private function tick_rollback( bool $now = false ): void {
+		$this->apply->tick( $now );
+		try {
+			$this->maintenance->refresh( $now );
+		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+		}
+	}
+
 	/** Before a request of the update's own that may take $timeout seconds: still the update's, and kept that long. */
 	private function before( int $timeout ): void {
 		$this->apply->tick( true );
 		if ( ! $this->lease->extend( $this->holder, $timeout + 120, time() ) ) {
 			throw new Failure( 'lease_lost', "The update lost the site's lease, so it stopped." );
 		}
-		$this->maintenance->refresh( true );
+		if ( $this->rolling ) {
+			$this->tick_rollback( true );
+		} else {
+			$this->maintenance->refresh( true );
+		}
 	}
 
 	/** Sets fields of the record while it's still this process's. */
@@ -210,6 +230,8 @@ final class Run {
 		$step    = (string) ( $this->store->release( $this->id )['step'] ?? '' );
 		$swapped = in_array( $step, self::SWAPPED, true );
 		$again   = null;
+		$this->rolling = true;
+		do_action( 'mw_update_rolling_back', $this->id );
 		try {
 			if ( '' === $this->pass ) {
 				try {
@@ -220,11 +242,11 @@ final class Run {
 					// back as it was matters more, and goes on.
 				}
 			} else {
-				$this->maintenance->refresh( true );
+				$this->tick_rollback( true );
 			}
 			$n = $this->apply->reverse(); // code folders and files back as they were (PHP's compiled code reset)
 			if ( $swapped ) {
-				$this->point->restore( fn() => $this->tick() );
+				$this->point->restore( fn() => $this->tick_rollback() );
 				wp_cache_flush(); // what this process (and any object cache) held is from before the restore
 			}
 			Files::opcache();
@@ -236,7 +258,11 @@ final class Run {
 			}
 			$this->apply->tick( true );
 			After::run( Releases::after_actions( $this->r ) );
-			$this->maintenance->off();
+			try {
+				$this->maintenance->off();
+			} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+				// left to WordPress's ten minutes and the sweep: the update is no longer active once it's recorded
+			}
 		} catch ( \Throwable $e ) {
 			if ( 'lease_lost' !== Failure::code( $e ) ) {
 				Changes::raise();

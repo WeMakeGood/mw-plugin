@@ -357,6 +357,28 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertStringNotContainsString( ABSPATH, (string) $got['why'], 'no path in the reason' );
 	}
 
+	public function test_a_rollback_goes_on_when_its_maintenance_can_no_longer_be_renewed(): void {
+		$before = $this->tables();
+		$code   = OwnCode::hash( $this->folder )['hash'];
+		$id     = $this->plugin_update( 3 );
+		$file   = '';
+		add_action( 'mw_update_rolling_back', static function () use ( &$file ): void {
+			$file = (string) file_get_contents( Maintenance::path() );
+			file_put_contents( Maintenance::path(), "<?php\n\$upgrading = time();\n" ); // another tool's, now
+		} );
+		$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'check_failed', 'rolled_back' ), array( $got['state'], $got['code'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringNotContainsString( 'Rolling it back failed', $got['why'] );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		$this->assertStringStartsWith( '<?php', $file );
+		$this->assertSame( '', Maintenance::current(), 'the other tool\'s maintenance is left alone' );
+		unlink( Maintenance::path() );
+		sleep( 3 ); // the web server's compiled copy of the other tool's file revalidated before the next test writes ours
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables() );
+		$this->assert_ended( $id );
+	}
+
 	public function test_an_update_whose_migration_fails_is_rolled_back(): void {
 		$before = $this->tables();
 		$code   = OwnCode::hash( $this->folder )['hash'];
@@ -431,6 +453,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 		}
 		Maintenance::sweep();
 		$this->assertFileExists( Maintenance::path(), 'and never removed' );
+		unlink( Maintenance::path() );
+		sleep( 3 ); // as above
 	}
 
 	public function test_maintenance_lets_the_plugins_routes_through_core_index_php_only(): void {
