@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "0e948e41713d84717a37365e576257ce",
+    "content-hash": "9c220977b7fd0c2b396db53cc59d48fc",
     "packages": [
         {
             "name": "opis/json-schema",
@@ -2341,11 +2341,11 @@
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
-        "php": ">=8.0"
+        "php": ">=8.1"
     },
     "platform-dev": {},
     "platform-overrides": {
-        "php": "8.0.30"
+        "php": "8.1.31"
     },
     "plugin-api-version": "2.11.0"
 }

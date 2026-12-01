@@ -8,6 +8,11 @@ won't start.
 It only answers: it never calls out, and it holds only public keys, so a copy of the site's database can't give it
 orders.
 
+## Requirements
+
+PHP 8.1 or later and WordPress 6.5 or later. On an older host the plugin stands down with a notice in the
+site's admin instead of running.
+
 ## Linking a site
 
 1. Install and activate the plugin.

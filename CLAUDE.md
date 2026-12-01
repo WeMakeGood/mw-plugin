@@ -8,7 +8,7 @@ Plugin, and the rules every piece follows. Where this repository and `System.md`
 previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP site `mw-fixture`): reference only.
 
 ## Working here
-- PHP 8.0 or later. The JSON Schema library is prefixed (`ManagedWord\Plugin\Vendor\…`) by Strauss on `composer install`.
+- PHP 8.1 or later. The JSON Schema library is prefixed (`ManagedWord\Plugin\Vendor\…`) by Strauss on `composer install`.
 - `contracts/roles/live/`: the `live` role, owned here. Every operation's request and response is JSON Schema with
   valid and invalid examples beside it; a contract's title is its file name. Operations are a resource and a standard
   method (`pull.create`), a custom verb only where none fits (`release.apply`).
