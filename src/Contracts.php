@@ -63,14 +63,17 @@ final class Contracts {
 	}
 
 	/**
-	 * @param mixed $data Decoded JSON; PHP arrays are taken as json_encode would send them.
+	 * @param mixed $data Decoded JSON. JSON decoded as objects is checked as it is; PHP arrays are taken as json_encode
+	 *                    would send them (a copy is made: pass objects for anything large).
 	 * @return array{ok: bool, errors: string}
 	 */
 	public function check( string $name, $data ): array {
 		if ( ! isset( $this->ids[ $name ] ) ) {
 			throw new \InvalidArgumentException( "No contract named {$name}." );
 		}
-		$data   = json_decode( (string) json_encode( $data ) );
+		if ( ! is_object( $data ) ) {
+			$data = json_decode( (string) json_encode( $data ) );
+		}
 		$result = $this->validator->validate( $data, $this->ids[ $name ] );
 		if ( $result->isValid() ) {
 			return array( 'ok' => true, 'errors' => '' );

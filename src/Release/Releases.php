@@ -167,6 +167,20 @@ final class Releases {
 	const MANIFEST_MAX = 33554432;
 
 	/**
+	 * The largest manifest this site reads whole: MANIFEST_MAX, a sixteenth of PHP's memory_limit, and an eighth of the
+	 * memory still free ($used: what the request holds already). Checking one takes about seven and a half times its
+	 * size at most (measured: 59 MiB for an 8 MiB manifest of 63,360 code files, the heaviest shape per byte).
+	 */
+	public static function manifest_limit( ?string $memory = null, ?int $used = null ): int {
+		$room = Push::bytes( $memory ?? (string) ini_get( 'memory_limit' ) );
+		if ( $room <= 0 ) {
+			return self::MANIFEST_MAX;
+		}
+		$free = $room - ( $used ?? memory_get_usage() );
+		return max( 0, min( self::MANIFEST_MAX, intdiv( $room, 16 ), intdiv( $free, 8 ) ) );
+	}
+
+	/**
 	 * release.create: a release from its manifest's summary. The manifest itself comes by the push as unit 0, and is
 	 * checked once it's all there (check()).
 	 */
@@ -238,19 +252,23 @@ final class Releases {
 		};
 		$bad  = static fn( string $why ): array => array( array( 'why' => "The manifest: {$why}", 'code' => 'bad_manifest' ) );
 		$size = (int) @filesize( "{$dir}/in/0" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		$room = Push::bytes( (string) ini_get( 'memory_limit' ) );
-		if ( $size > self::MANIFEST_MAX || ( $room > 0 && $size > intdiv( $room, 8 ) ) ) {
-			return $fail( $bad( 'it is larger than this site can read whole.' ) );
+		if ( $size > self::manifest_limit() ) {
+			return $fail( $bad( 'it is larger than this site can read whole (' . self::manifest_limit() . ' bytes).' ) );
 		}
+		// One decoded copy at a time: as objects for its contract, then as arrays for the work.
 		try {
-			$manifest = json_decode( (string) file_get_contents( "{$dir}/in/0" ), true, 32, JSON_THROW_ON_ERROR );
+			$json = (string) file_get_contents( "{$dir}/in/0" );
+			$obj  = json_decode( $json, false, 32, JSON_THROW_ON_ERROR );
 		} catch ( \JsonException $e ) {
 			return $fail( $bad( "it isn't JSON." ) );
 		}
-		$fit = is_array( $manifest ) ? \ManagedWord\Plugin\Contracts::get()->check( 'files/release-manifest', $manifest ) : array( 'ok' => false, 'errors' => 'not an object' );
+		$fit = is_object( $obj ) ? \ManagedWord\Plugin\Contracts::get()->check( 'files/release-manifest', $obj ) : array( 'ok' => false, 'errors' => 'not an object' );
+		unset( $obj );
 		if ( ! $fit['ok'] ) {
 			return $fail( $bad( "it doesn't meet files/release-manifest: " . substr( $fit['errors'], 0, 500 ) ) );
 		}
+		$manifest = json_decode( $json, true, 32 );
+		unset( $json );
 		foreach ( array( 'rows', 'files', 'code' ) as $kind ) {
 			$has = count( (array) ( $manifest[ $kind ] ?? array() ) );
 			if ( $has !== (int) $summary[ $kind ] ) {
@@ -266,7 +284,9 @@ final class Releases {
 			@unlink( "{$dir}/manifest.json.tmp" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new Failure( 'write_failed', "The release's manifest couldn't be kept." );
 		}
-		$store->set( $id, array( 'units' => Out::json( array_merge( array( self::manifest_unit( $summary ) ), Manifest::units( $manifest ) ) ), 'checked' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) );
+		$units = Manifest::units_json( $manifest, array( self::manifest_unit( $summary ) ) );
+		unset( $manifest, $problems ); // the decoded manifest let go before the units are written
+		$store->set( $id, array( 'units' => $units, 'checked' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) );
 		return (array) $store->release( $id );
 	}
 
@@ -354,6 +374,9 @@ final class Releases {
 	/** The most of a release.get answer's changes, in bytes of JSON, before it pages (next says where to go on from). */
 	const PAGE_BYTES = 1048576;
 
+	/** How many changes are read from the database at a time. */
+	const BATCH = 200;
+
 	/** States in which a release has kept what it replaced, so its kept files can be read. */
 	const KEPT_STATES = array( 'applied', 'failed', 'reversed', 'partly_reversed' );
 
@@ -417,21 +440,23 @@ final class Releases {
 		}
 		$out['changes'] = array();
 		$bytes          = 0;
-		foreach ( $store->changes( $id ) as $c ) {
-			if ( null !== $from && $c['n'] < $from ) {
-				continue;
-			}
-			$entry = array( 'n' => $c['n'], 'kind' => $c['kind'], 'target' => $c['target'], 'state' => $c['state'] ) + ( null === $c['why'] ? array() : array( 'why' => (string) $c['why'] ) );
-			if ( null !== $from ) {
-				$entry += array_filter( array( 'before' => self::values( $id, $c, $c['before'], true ), 'after' => self::values( $id, $c, $c['after'], false ) ), static fn( $v ) => null !== $v );
-				$bytes += strlen( Out::json( $entry ) );
-				if ( $out['changes'] && $bytes > self::PAGE_BYTES ) {
-					$out['next'] = $c['n'];
-					break;
+		$at             = $from ?? 0;
+		do {
+			$batch = $store->changes( $id, $at, self::BATCH ); // read a batch at a time, never the whole list
+			foreach ( $batch as $c ) {
+				$at    = $c['n'] + 1;
+				$entry = array( 'n' => $c['n'], 'kind' => $c['kind'], 'target' => $c['target'], 'state' => $c['state'] ) + ( null === $c['why'] ? array() : array( 'why' => (string) $c['why'] ) );
+				if ( null !== $from ) {
+					$entry += array_filter( array( 'before' => self::values( $id, $c, $c['before'], true ), 'after' => self::values( $id, $c, $c['after'], false ) ), static fn( $v ) => null !== $v );
+					$bytes += strlen( Out::json( $entry ) );
+					if ( $out['changes'] && $bytes > self::PAGE_BYTES ) {
+						$out['next'] = $c['n'];
+						break 2;
+					}
 				}
+				$out['changes'][] = $entry;
 			}
-			$out['changes'][] = $entry;
-		}
+		} while ( count( $batch ) === self::BATCH );
 		$out['manifest'] = array( 'complete' => null !== $r['checked'] || Push::progress( self::dir( $id, false ) . '/in', '0' )[1], 'checked' => null !== $r['checked'] );
 		if ( 'created' === $r['state'] ) {
 			$dir   = self::dir( $id, false ) . '/in';

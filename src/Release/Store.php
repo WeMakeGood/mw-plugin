@@ -66,10 +66,15 @@ final class Store {
 		return 1 === $this->db->q( 'UPDATE `' . $this->list_table() . "` SET " . implode( ', ', $set ) . " WHERE {$where}" );
 	}
 
-	/** @return array<int, array{n: int, kind: string, target: string, before: mixed, after: mixed, state: string, why: ?string}> by n */
-	public function changes( string $id ): array {
+	/**
+	 * A release's changes, by n: all of them, or from n = $from on, at most $limit (a page, read as a page).
+	 *
+	 * @return array<int, array{n: int, kind: string, target: string, before: mixed, after: mixed, state: string, why: ?string}>
+	 */
+	public function changes( string $id, int $from = 0, ?int $limit = null ): array {
 		$out = array();
-		foreach ( $this->db->all( 'SELECT * FROM `' . $this->changes_table() . '` WHERE release_id = ' . $this->db->str( $id ) . ' ORDER BY n' ) as $r ) {
+		$sql = 'SELECT * FROM `' . $this->changes_table() . '` WHERE release_id = ' . $this->db->str( $id ) . ' AND n >= ' . max( 0, $from ) . ' ORDER BY n' . ( null === $limit ? '' : ' LIMIT ' . max( 1, $limit ) );
+		foreach ( $this->db->all( $sql ) as $r ) {
 			$out[ (int) $r['n'] ] = array(
 				'n'      => (int) $r['n'],
 				'kind'   => (string) $r['kind'],

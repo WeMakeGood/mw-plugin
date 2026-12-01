@@ -1014,4 +1014,20 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertDirectoryExists( "{$plugins}/.mw-old-1-deadbeef", 'another release\'s folder untouched' );
 		$this->assertDirectoryExists( "{$plugins}/.mw-old-{$id}-1-0b0b0b", 'a folder not as it was, untouched' );
 	}
+
+	/** A page of a release's changes is read from the database as a page, not the whole list. */
+	public function test_a_page_of_changes_is_all_that_is_read(): void {
+		global $wpdb;
+		$id = $this->release( array( 'rows' => array(
+			array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '1', 'op' => 'update', 'expect' => $this->row( 'mw_t_rel', '1' )['fingerprint'], 'values' => array( 'v' => 'uno' ) ),
+			array( 'n' => 2, 'table' => 'mw_t_rel', 'key' => '2', 'op' => 'update', 'expect' => $this->row( 'mw_t_rel', '2' )['fingerprint'], 'values' => array( 'v' => 'dos' ) ),
+			array( 'n' => 3, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'update', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'], 'values' => array( 'v' => 'tres' ) ),
+		) ), array() );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$this->assertSame( array( 2 ), array_keys( $store->changes( $id, 2, 1 ) ) );
+		$this->assertSame( array( 2, 3 ), array_keys( $store->changes( $id, 2 ) ) );
+		$db->close();
+	}
 }

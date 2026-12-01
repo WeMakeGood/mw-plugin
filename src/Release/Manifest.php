@@ -336,6 +336,42 @@ final class Manifest {
 		return $out;
 	}
 
+	/**
+	 * units() as JSON, written a unit at a time without a second list of them in memory (a manifest of many code files
+	 * holds tens of thousands).
+	 */
+	public static function units_json( array $m, array $first = array() ): string {
+		$order = array();
+		foreach ( array( 'files', 'code' ) as $kind ) {
+			foreach ( (array) ( $m[ $kind ] ?? array() ) as $i => $c ) {
+				$order[ (int) $c['n'] ] = array( $kind, $i );
+			}
+		}
+		ksort( $order );
+		$out = array();
+		foreach ( $first as $u ) {
+			$out[] = json_encode( $u, JSON_THROW_ON_ERROR );
+		}
+		$json = '[' . implode( ',', $out );
+		$sep  = $out ? ',' : '';
+		unset( $out );
+		foreach ( $order as $n => [ $kind, $i ] ) {
+			$c = $m[ $kind ][ $i ];
+			if ( 'files' === $kind ) {
+				if ( 'put' === $c['op'] ) {
+					$json .= $sep . '{"n":' . $n . ',"size":' . (int) $c['size'] . ',"sha256":"' . preg_replace( '/[^0-9a-f]/', '', (string) $c['sha256'] ) . '"}';
+					$sep   = ',';
+				}
+				continue;
+			}
+			foreach ( array_values( (array) ( $c['files'] ?? array() ) ) as $f => $file ) {
+				$json .= $sep . '{"n":' . $n . ',"f":' . $f . ',"size":' . (int) $file['size'] . ',"sha256":"' . preg_replace( '/[^0-9a-f]/', '', (string) $file['sha256'] ) . '"}';
+				$sep   = ',';
+			}
+		}
+		return $json . ']';
+	}
+
 	/** A unit's file name in the release's incoming folder: its numbers only, never a caller's path. */
 	public static function unit_name( int $n, ?int $f ): string {
 		return null === $f ? (string) $n : "{$n}.{$f}";

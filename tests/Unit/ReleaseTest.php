@@ -79,6 +79,8 @@ final class ReleaseTest extends TestCase {
 		$this->assertSame( array( 'row', 'row', 'row', 'code', 'file' ), array_column( Manifest::changes( $m ), 'kind' ) );
 		$this->assertSame( array( array( 4, 0 ), array( 4, 1 ), array( 5, null ) ), array_map( static fn( $u ) => array( $u['n'], $u['f'] ?? null ), Manifest::units( $m ) ) );
 		$this->assertSame( array( '4.0', '5' ), array( Manifest::unit_name( 4, 0 ), Manifest::unit_name( 5, null ) ) );
+		$this->assertSame( Manifest::units( $m ), json_decode( Manifest::units_json( $m ), true ), 'the same units, written as JSON' );
+		$this->assertSame( array_merge( array( array( 'n' => 0, 'size' => 9, 'sha256' => str_repeat( 'f', 64 ) ) ), Manifest::units( $m ) ), json_decode( Manifest::units_json( $m, array( array( 'n' => 0, 'size' => 9, 'sha256' => str_repeat( 'f', 64 ) ) ) ), true ) );
 	}
 
 	public function test_each_row_problem_is_named_with_its_change(): void {
@@ -273,6 +275,41 @@ final class ReleaseTest extends TestCase {
 		$this->assertDirectoryDoesNotExist( "{$root}/mu-plugins/acme" );
 		\ManagedWord\Plugin\Release\Files::move_in( $new, "{$root}/mu-plugins/acme", 1 );
 		$this->assertSame( 'a', file_get_contents( "{$root}/mu-plugins/acme/a.php" ) );
+	}
+
+	public function test_a_manifest_is_read_whole_only_within_a_sixteenth_of_memory_and_32_mib(): void {
+		$this->assertSame( 8388608, \ManagedWord\Plugin\Release\Releases::manifest_limit( '128M', 20 * 1048576 ) );
+		$this->assertSame( 6291456, \ManagedWord\Plugin\Release\Releases::manifest_limit( '128M', 80 * 1048576 ), 'an eighth of what is still free' );
+		$this->assertSame( 33554432, \ManagedWord\Plugin\Release\Releases::manifest_limit( '1G', 20 * 1048576 ) );
+		$this->assertSame( 33554432, \ManagedWord\Plugin\Release\Releases::manifest_limit( '-1' ) );
+	}
+
+	/**
+	 * Decoded JSON (objects) is checked as it is, not copied through json_encode and json_decode again.
+	 *
+	 * @runInSeparateProcess
+	 * @preserveGlobalState disabled
+	 */
+	public function test_a_contract_check_of_decoded_json_makes_no_copy(): void {
+		if ( ! function_exists( 'memory_reset_peak_usage' ) ) {
+			$this->markTestSkipped( 'PHP 8.2 or later measures peak memory afresh.' );
+		}
+		$sha  = str_repeat( 'a', 64 );
+		$rows = array();
+		for ( $i = 1; $i <= 6000; $i++ ) {
+			$rows[] = array( 'n' => $i, 'table' => 'posts', 'key' => (string) $i, 'op' => 'update', 'expect' => str_repeat( 'b', 32 ), 'values' => array( 'post_content' => str_repeat( 'x', 300 ) ) );
+		}
+		$obj  = json_decode( (string) json_encode( array( 'rows' => $rows ) ) );
+		unset( $rows );
+		$c    = new \ManagedWord\Plugin\Contracts( dirname( __DIR__, 2 ) . '/contracts' );
+		$c->check( 'files/release-manifest', json_decode( '{"rows":[]}' ) ); // the validator loaded
+		gc_collect_cycles();
+		$base = memory_get_usage();
+		memory_reset_peak_usage();
+		$this->assertTrue( $c->check( 'files/release-manifest', $obj )['ok'] );
+		$grew = memory_get_peak_usage() - $base;
+		$this->assertLessThan( 2 * 1048576, $grew, 'checking about 2.5 MiB of manifest needs no second copy of it (' . round( $grew / 1048576, 1 ) . ' MiB)' );
+		unset( $sha );
 	}
 
 	/* ------------------------------------------------------------------------------------------ the push */
