@@ -1,0 +1,50 @@
+{
+	"format": "mw-pull-1",
+	"pull": "pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ",
+	"site": "site_01JDX4A9R2T6Y8B3N5C7D1E0FG",
+	"home": "https://alderstreetciviclab.org",
+	"level": "staging",
+	"at": "2026-12-01T15:10:00+00:00",
+	"prefix": "wp_",
+	"tables": {
+		"wp_options": {
+			"rows": 412
+		},
+		"wp_users": {
+			"rows": 3,
+			"columns_left_out": [
+				"user_email"
+			]
+		},
+		"wp_wc_orders": {
+			"rows": 0,
+			"structure_only": true
+		}
+	},
+	"not_consistent": [],
+	"not_fingerprinted": [
+		"wp_actionscheduler_logs_copy"
+	],
+	"left_out": [
+		"wp_shop_"
+	],
+	"leave_out": {
+		"tables": [
+			"wc_orders"
+		],
+		"columns": {
+			"users": [
+				"user_email"
+			]
+		}
+	},
+	"files": {
+		"count": 9211,
+		"bytes": 412233019,
+		"left_out": {
+			"environment": 1,
+			"log": 2
+		}
+	},
+	"own": {}
+}

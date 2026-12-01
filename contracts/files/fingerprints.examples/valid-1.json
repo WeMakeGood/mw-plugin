@@ -1,0 +1,25 @@
+{
+	"format": "mw-fingerprints-1",
+	"hash": "xxh128",
+	"tables": {
+		"wp_posts": {
+			"key": [
+				"ID"
+			],
+			"rows": {
+				"1": "9f2c4e7a1b3d5f60718293a4b5c6d7e8",
+				"2": "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+			}
+		},
+		"wp_term_relationships": {
+			"key": [
+				"object_id",
+				"term_taxonomy_id"
+			],
+			"rows": {
+				"[\"1\",\"1\"]": "1b2c3d4e5f60718293a4b5c6d7e8f90a"
+			}
+		}
+	},
+	"not_fingerprinted": []
+}

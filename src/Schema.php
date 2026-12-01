@@ -2,7 +2,8 @@
 /**
  * The plugin's own tables, made with dbDelta on activation and whenever the stored schema version is older than this
  * one (an upgrade by copying files runs no activation hook):
- * - {prefix}mw_keys: the public key of each piece allowed to call the site, with the operations it's allowed.
+ * - {prefix}mw_keys: the public key of each piece allowed to call the site, with the operations it's allowed;
+ * - {prefix}mw_pulls: each pull's record, read by stream.php under SHORTINIT to check a pull's token.
  */
 
 namespace ManagedWord\Plugin;
@@ -14,6 +15,10 @@ final class Schema {
 
 	public static function keys(): string {
 		return $GLOBALS['wpdb']->prefix . 'mw_keys';
+	}
+
+	public static function pulls(): string {
+		return $GLOBALS['wpdb']->prefix . 'mw_pulls';
 	}
 
 	/** Brings the tables up to this version, if they aren't already. */
@@ -36,6 +41,19 @@ final class Schema {
   ops text NOT NULL,
   added datetime NOT NULL,
   PRIMARY KEY  (key_id)
+) {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::pulls() . " (
+  pull_id varchar(40) NOT NULL,
+  level varchar(20) NOT NULL,
+  state varchar(20) NOT NULL,
+  created datetime NOT NULL,
+  finished datetime NULL,
+  token_hash char(64) NULL,
+  files text NULL,
+  not_consistent text NULL,
+  why text NULL,
+  PRIMARY KEY  (pull_id),
+  KEY created (created)
 ) {$charset};" );
 		update_option( self::OPTION, self::VERSION, true ); // autoloaded: read on every request by upgrade()
 	}

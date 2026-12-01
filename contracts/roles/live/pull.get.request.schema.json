@@ -1,0 +1,17 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.get.request/v1",
+	"title": "pull.get.request",
+	"description": "Reads a pull's state.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"pull"
+	],
+	"properties": {
+		"pull": {
+			"type": "string",
+			"pattern": "^pull_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		}
+	}
+}

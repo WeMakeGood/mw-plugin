@@ -1,0 +1,383 @@
+<?php
+/**
+ * The database export, written in PHP (sites on other hosts give us no mysqldump), on its own connection so its one
+ * long transaction never touches WordPress's ($wpdb keeps working for the lease and the pull's record meanwhile).
+ *
+ * One consistent snapshot: REPEATABLE READ and START TRANSACTION WITH CONSISTENT SNAPSHOT, then every table's rows
+ * and every row's fingerprint read inside it, so the dump and fingerprints.json describe the same moment. Tables that
+ * aren't InnoDB aren't part of a snapshot and are listed in not_consistent.
+ *
+ * database.sql.gz (gzip level 6): per table DROP TABLE IF EXISTS and its CREATE TABLE, then multi-row INSERTs of at
+ * most PAGE rows and about STATEMENT bytes each (so a loader's max_allowed_packet holds them). Generated columns are
+ * left out of the INSERTs (MySQL refuses a value for one, ERROR 3105, and computes it again); BIT columns are read as
+ * col+0 and written unquoted; binary and spatial columns as 0x hex.
+ *
+ * Each table is paged by its key (Sql::key): WHERE the rows come after the last one read, ORDER BY the key, LIMIT
+ * PAGE, so each page costs the same however deep into the table it is (OFFSET reads and throws away every row before
+ * it). A table with no usable key has no order to page by, and OFFSET without one can skip or repeat rows, so it is
+ * read in one unbuffered query and streamed row by row: constant memory in PHP, one pass on the server.
+ *
+ * fingerprints.json: for every table with a key, each row's fingerprint as exported (Sql::serial, hashed with
+ * xxh128), keyed by the row's key. A copy loaded from the dump, fingerprinted by the same rule, gives the same file.
+ *
+ * What a staging pull leaves out (leave_out, from the caller): a table's rows (it comes as structure only), and a
+ * column's values (every row carries the value the column takes when nothing is given: its default, NULL when it's
+ * nullable with none, or for a NOT NULL column with none, the type's implicit default; read once from a probe row).
+ */
+
+namespace ManagedWord\Plugin\Pull;
+
+final class Export {
+
+	/** Rows per SELECT and at most per INSERT. */
+	const PAGE = 500;
+
+	/** An INSERT is ended once it passes this many bytes. */
+	const STATEMENT = 1048576;
+
+	/** The fingerprint hash: fast, built into PHP 8.1+, 128 bits. It detects change; it isn't a security check. */
+	const HASH = 'xxh128';
+
+	/** The plugin's own rows that never travel: the lease, used one-use values, a waiting link code, where its private folder is. */
+	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_nonce_.*)$/';
+
+	private int $since = 0;
+
+	/**
+	 * @param array{tables?: string[], columns?: array<string,string[]>} $leave_out Table names without the prefix.
+	 * @param ?\Closure $tick Called between pages, so a long export can keep its lease.
+	 */
+	public function __construct(
+		private \mysqli $db,
+		private string $prefix,
+		private array $leave_out = array(),
+		private ?\Closure $tick = null
+	) {}
+
+	/** A connection of its own to WordPress's database. */
+	public static function connect(): \mysqli {
+		global $wpdb;
+		mysqli_report( MYSQLI_REPORT_OFF );
+		$parsed                        = $wpdb->parse_db_host( DB_HOST );
+		[ $host, $port, $socket, $v6 ] = is_array( $parsed ) ? $parsed : array( DB_HOST, null, null, false );
+		if ( $v6 && extension_loaded( 'mysqlnd' ) ) {
+			$host = "[{$host}]";
+		}
+		$db = mysqli_init();
+		$ok = @$db->real_connect( $host, DB_USER, DB_PASSWORD, DB_NAME, $port ? (int) $port : null, $socket ?: null, defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( ! $ok ) {
+			throw new \RuntimeException( 'The export could not open its own database connection: ' . mysqli_connect_error() );
+		}
+		self::prepare( $db );
+		return $db;
+	}
+
+	/** utf8mb4 and UTC, as the dump says to load it. */
+	public static function prepare( \mysqli $db ): void {
+		$db->set_charset( 'utf8mb4' );
+		$db->query( "SET time_zone = '+00:00'" );
+	}
+
+	/* ------------------------------------------------------------------------------------- the tables */
+
+	/** @return array<string,string> This install's base tables, by name, with their engine, in name order. */
+	public function tables(): array {
+		$others = $this->other_installs();
+		$out    = array();
+		foreach ( $this->all( "SELECT table_name AS t, engine AS e FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'" ) as $r ) {
+			$t = (string) $r['t'];
+			if ( ! str_starts_with( $t, $this->prefix ) ) {
+				continue;
+			}
+			foreach ( $others as $o ) {
+				if ( str_starts_with( $t, $o ) ) {
+					continue 2; // another install whose prefix begins with ours (wp_ and wp_shop_)
+				}
+			}
+			$out[ $t ] = (string) $r['e'];
+		}
+		ksort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/** @return string[] The prefixes of other WordPress installs in the same database: each has options, posts and users. */
+	public function other_installs(): array {
+		$names = array_column( $this->all( 'SELECT table_name AS t FROM information_schema.tables WHERE table_schema = DATABASE()' ), 't' );
+		$have  = array_flip( $names );
+		$out   = array();
+		foreach ( $names as $n ) {
+			if ( str_ends_with( $n, 'options' ) ) {
+				$p = substr( $n, 0, -strlen( 'options' ) );
+				if ( $p !== $this->prefix && isset( $have[ "{$p}posts" ], $have[ "{$p}users" ] ) ) {
+					$out[] = $p;
+				}
+			}
+		}
+		sort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/** @return array<string, array{type: string, nullable: bool, generated: bool}> In the table's column order. */
+	public function columns( string $table ): array {
+		$out = array();
+		foreach ( $this->all( 'SHOW COLUMNS FROM ' . Sql::name( $table ) ) as $c ) {
+			$out[ (string) $c['Field'] ] = array( 'type' => (string) $c['Type'], 'nullable' => 'YES' === $c['Null'], 'generated' => Sql::generated( (string) $c['Extra'] ) );
+		}
+		return $out;
+	}
+
+	/** @return ?string[] */
+	public function key( string $table, array $columns ): ?array {
+		return Sql::key( $this->all( 'SHOW INDEX FROM ' . Sql::name( $table ) ), $columns );
+	}
+
+	/** @return string[] Columns in any primary or unique key: these can't be left out, or the copy's rows would collide. */
+	public function unique_columns( string $table ): array {
+		$out = array();
+		foreach ( $this->all( 'SHOW INDEX FROM ' . Sql::name( $table ) ) as $r ) {
+			if ( '0' === (string) $r['Non_unique'] ) {
+				$out[ (string) $r['Column_name'] ] = true;
+			}
+		}
+		return array_keys( $out );
+	}
+
+	/** Why leave_out can't be done here (a table or column the site doesn't have, or a key column), or null. */
+	public function check_leave_out(): ?string {
+		$tables = $this->tables();
+		foreach ( (array) ( $this->leave_out['tables'] ?? array() ) as $name ) {
+			if ( ! isset( $tables[ $this->prefix . $name ] ) ) {
+				return "This site has no table {$this->prefix}{$name}.";
+			}
+		}
+		foreach ( (array) ( $this->leave_out['columns'] ?? array() ) as $name => $cols ) {
+			$t = $this->prefix . $name;
+			if ( ! isset( $tables[ $t ] ) ) {
+				return "This site has no table {$t}.";
+			}
+			$have   = $this->columns( $t );
+			$unique = $this->unique_columns( $t );
+			foreach ( (array) $cols as $c ) {
+				if ( ! isset( $have[ $c ] ) ) {
+					return "The table {$t} has no column {$c}.";
+				}
+				if ( $have[ $c ]['generated'] ) {
+					return "{$t}.{$c} is a generated column: it is never exported, so it can't be left out.";
+				}
+				if ( in_array( $c, $unique, true ) ) {
+					return "{$t}.{$c} is part of a primary or unique key, so leaving it out would make the copy's rows collide.";
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Each left-out column's stand-in value, as the export reads it: taken from a probe row inserted with nothing given
+	 * into an empty temporary copy of the table, with no SQL mode, so MySQL itself decides it: the column's default
+	 * (an expression default, CURRENT_TIMESTAMP, evaluated once now), NULL when nullable with no default, or the type's
+	 * implicit default (0, '', an ENUM's first member, a zero date) for NOT NULL with none. Read before the snapshot:
+	 * a temporary table inside it would be outside the snapshot's view anyway.
+	 *
+	 * @return array<string, array<string, ?string>> table => column => value
+	 */
+	public function stand_ins(): array {
+		$out = array();
+		if ( empty( $this->leave_out['columns'] ) ) {
+			return $out;
+		}
+		$mode = (string) $this->one( 'SELECT @@SESSION.sql_mode' );
+		$this->q( "SET SESSION sql_mode = ''" );
+		try {
+			foreach ( (array) $this->leave_out['columns'] as $name => $cols ) {
+				$t     = $this->prefix . $name;
+				$probe = Sql::name( 'mw_probe_' . substr( md5( $t ), 0, 12 ) );
+				$have  = $this->columns( $t );
+				$this->q( "DROP TEMPORARY TABLE IF EXISTS {$probe}" );
+				$this->q( "CREATE TEMPORARY TABLE {$probe} LIKE " . Sql::name( $t ) );
+				try {
+					$this->q( "INSERT INTO {$probe} () VALUES ()" );
+					$sel = implode( ', ', array_map( static fn( $c ) => Sql::select( $c, $have[ $c ]['type'] ), (array) $cols ) );
+					$row = $this->all( "SELECT {$sel} FROM {$probe}" )[0];
+					foreach ( (array) $cols as $c ) {
+						$out[ $t ][ $c ] = null === $row[ $c ] ? null : (string) $row[ $c ];
+					}
+				} finally {
+					$this->q( "DROP TEMPORARY TABLE IF EXISTS {$probe}" );
+				}
+			}
+		} finally {
+			$this->q( "SET SESSION sql_mode = '" . $this->db->real_escape_string( $mode ) . "'" );
+		}
+		return $out;
+	}
+
+	/* ------------------------------------------------------------------------------------- the export */
+
+	/**
+	 * Writes the dump (when $sql_gz isn't null) and fingerprints.json, inside one snapshot.
+	 *
+	 * @return array{tables: array<string, array<string,mixed>>, not_consistent: string[], not_fingerprinted: string[], left_out: string[]}
+	 */
+	public function run( ?string $sql_gz, string $fingerprints, string $heading = '' ): array {
+		$stand_ins = $this->stand_ins();
+		$gz        = null;
+		$fp        = fopen( $fingerprints, 'wb' );
+		$report    = array( 'tables' => array(), 'not_consistent' => array(), 'not_fingerprinted' => array(), 'left_out' => $this->other_installs() );
+		$this->q( 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ' );
+		$this->q( 'START TRANSACTION WITH CONSISTENT SNAPSHOT' );
+		try {
+			if ( null !== $sql_gz ) {
+				$gz = gzopen( $sql_gz, 'wb6' );
+				gzwrite( $gz, ( '' !== $heading ? "-- {$heading}\n" : '' ) . "SET NAMES utf8mb4;\nSET TIME_ZONE='+00:00';\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" );
+			}
+			fwrite( $fp, '{"format":"mw-fingerprints-1","hash":"' . self::HASH . '","tables":{' );
+			$first = true;
+			foreach ( $this->tables() as $table => $engine ) {
+				if ( 'InnoDB' !== $engine ) {
+					$report['not_consistent'][] = $table;
+				}
+				$report['tables'][ $table ] = $this->table( $table, $gz, $fp, $first, $stand_ins[ $table ] ?? array(), $report['not_fingerprinted'] );
+			}
+			fwrite( $fp, '},"not_fingerprinted":' . json_encode( $report['not_fingerprinted'], JSON_UNESCAPED_SLASHES ) . "}\n" );
+		} finally {
+			$this->db->query( 'COMMIT' );
+			fclose( $fp );
+			if ( null !== $gz ) {
+				gzclose( $gz );
+			}
+		}
+		return $report;
+	}
+
+	/** One table: its structure, then its rows; its fingerprints as it goes. */
+	private function table( string $table, $gz, $fp, bool &$first, array $stand_ins, array &$not_fingerprinted ): array {
+		$name    = substr( $table, strlen( $this->prefix ) );
+		$columns = $this->columns( $table );
+		$key     = $this->key( $table, $columns );
+		$only    = in_array( $name, (array) ( $this->leave_out['tables'] ?? array() ), true ) || 'mw_pulls' === $name;
+		if ( null !== $gz ) {
+			$create = $this->all( 'SHOW CREATE TABLE ' . Sql::name( $table ), MYSQLI_NUM )[0][1];
+			gzwrite( $gz, "\nDROP TABLE IF EXISTS " . Sql::name( $table ) . ";\n{$create};\n" );
+		}
+		$report = array( 'rows' => 0 ) + ( $only ? array( 'structure_only' => true ) : array() ) + ( $stand_ins ? array( 'columns_left_out' => array_keys( $stand_ins ) ) : array() );
+		if ( null === $key ) {
+			$not_fingerprinted[] = $table;
+		} else {
+			fwrite( $fp, ( $first ? '' : ',' ) . json_encode( $table ) . ':{"key":' . json_encode( $key ) . ',"rows":{' );
+			$first = false;
+		}
+		if ( ! $only ) {
+			$stored = array_filter( $columns, static fn( $c ) => ! $c['generated'] );
+			$names  = array_keys( $stored );
+			$types  = array_column( $stored, 'type' );
+			$select = implode( ', ', array_map( static fn( $c ) => Sql::select( $c, $stored[ $c ]['type'] ), $names ) );
+			$out    = new Inserts( $gz, $table, $names, $types, $this->db );
+			$skip   = $this->prefix . 'options' === $table ? array_search( 'option_name', $names, true ) : false;
+			$subs   = array();
+			foreach ( $stand_ins as $c => $v ) {
+				$subs[ array_search( $c, $names, true ) ] = $v;
+			}
+			$fp_rows = 0;
+			$each    = function ( array $r ) use ( $out, $skip, $subs, $key, $names, $types, $fp, &$fp_rows, &$report ): void {
+				if ( false !== $skip && preg_match( self::OWN_OPTIONS, (string) $r[ $skip ] ) ) {
+					return;
+				}
+				$k = null;
+				if ( null !== $key ) {
+					$kv = array();
+					$kt = array();
+					foreach ( $key as $c ) {
+						$i    = array_search( $c, $names, true );
+						$kv[] = $r[ $i ];
+						$kt[] = $types[ $i ];
+					}
+					$k = Sql::row_key( $kv, $kt );
+				}
+				foreach ( $subs as $i => $v ) {
+					$r[ $i ] = $v;
+				}
+				$out->add( $r );
+				++$report['rows'];
+				if ( null !== $k ) {
+					fwrite( $fp, ( $fp_rows++ ? ',' : '' ) . json_encode( $k, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . ':"' . hash( self::HASH, Sql::serial( $r ) ) . '"' );
+				}
+			};
+			if ( null !== $key ) {
+				$this->paged( $table, $select, $names, $types, $key, $each );
+			} else {
+				$this->whole( $table, $select, $each );
+			}
+			$out->flush();
+		}
+		if ( null !== $key ) {
+			fwrite( $fp, '}}' );
+		}
+		return $report;
+	}
+
+	/** Pages by key: each page starts after the last row of the one before. */
+	private function paged( string $table, string $select, array $names, array $types, array $key, callable $each ): void {
+		$escape = fn( string $v ): string => $this->db->real_escape_string( $v );
+		$where  = '';
+		$pos    = array_map( static fn( $c ) => array_search( $c, $names, true ), $key );
+		do {
+			$rows = $this->all( "SELECT {$select} FROM " . Sql::name( $table ) . "{$where} ORDER BY " . Sql::order( $key ) . ' LIMIT ' . self::PAGE, MYSQLI_NUM );
+			foreach ( $rows as $r ) {
+				$each( $r );
+			}
+			if ( $rows ) {
+				$last   = end( $rows );
+				$bounds = array_map( static fn( $i ) => Sql::bound( $last[ $i ], $types[ $i ], $escape ), $pos );
+				$where  = ' WHERE ' . Sql::after( $key, $bounds );
+			}
+			$this->tick();
+		} while ( count( $rows ) === self::PAGE );
+	}
+
+	/** A table with no key: one unbuffered read, streamed. */
+	private function whole( string $table, string $select, callable $each ): void {
+		$res = $this->db->query( "SELECT {$select} FROM " . Sql::name( $table ), MYSQLI_USE_RESULT );
+		if ( false === $res ) {
+			throw new \RuntimeException( "Reading {$table}: " . $this->db->error );
+		}
+		$n = 0;
+		while ( null !== ( $r = $res->fetch_row() ) && false !== $r ) {
+			$each( $r );
+			if ( 0 === ++$n % self::PAGE ) {
+				$this->tick();
+			}
+		}
+		$res->free();
+	}
+
+	private function tick(): void {
+		if ( null !== $this->tick && time() - $this->since >= 30 ) {
+			$this->since = time();
+			( $this->tick )();
+		}
+	}
+
+	/* ------------------------------------------------------------------------------------- queries */
+
+	private function q( string $sql ): void {
+		if ( false === $this->db->query( $sql ) ) {
+			throw new \RuntimeException( 'The export\'s query failed: ' . $this->db->error );
+		}
+	}
+
+	private function all( string $sql, int $mode = MYSQLI_ASSOC ): array {
+		$res = $this->db->query( $sql );
+		if ( false === $res ) {
+			throw new \RuntimeException( 'The export\'s query failed: ' . $this->db->error );
+		}
+		$rows = $res->fetch_all( $mode );
+		$res->free();
+		return $rows;
+	}
+
+	private function one( string $sql ) {
+		$r = $this->all( $sql, MYSQLI_NUM );
+		return $r[0][0] ?? null;
+	}
+}

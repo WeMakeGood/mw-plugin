@@ -21,6 +21,7 @@ final class Plugin {
 		Link::register( $ops );
 		Keys::register( $ops );
 		Site::register( $ops );
+		Pull\Pull::register( $ops );
 		Admin::register();
 		add_action( 'rest_api_init', array( Request\Router::class, 'routes' ) );
 	}

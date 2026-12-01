@@ -1,0 +1,178 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.get.response/v1",
+	"title": "pull.get.response",
+	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) and the tables outside the snapshot (not InnoDB). The stream token (64 hex) comes with the first answer that finds the pull ready, and never again: the site keeps only its SHA-256.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"pull",
+		"level",
+		"state"
+	],
+	"properties": {
+		"pull": {
+			"type": "string",
+			"pattern": "^pull_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"level": {
+			"enum": [
+				"staging",
+				"backup",
+				"move"
+			]
+		},
+		"state": {
+			"enum": [
+				"running",
+				"ready",
+				"failed"
+			]
+		},
+		"token": {
+			"type": "string",
+			"pattern": "^[0-9a-f]{64}$"
+		},
+		"files": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"database.sql.gz",
+				"fingerprints.json",
+				"manifest.json",
+				"files.json"
+			],
+			"properties": {
+				"database.sql.gz": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"size",
+						"sha256"
+					],
+					"properties": {
+						"size": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"sha256": {
+							"type": "string",
+							"pattern": "^[0-9a-f]{64}$"
+						}
+					}
+				},
+				"fingerprints.json": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"size",
+						"sha256"
+					],
+					"properties": {
+						"size": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"sha256": {
+							"type": "string",
+							"pattern": "^[0-9a-f]{64}$"
+						}
+					}
+				},
+				"manifest.json": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"size",
+						"sha256"
+					],
+					"properties": {
+						"size": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"sha256": {
+							"type": "string",
+							"pattern": "^[0-9a-f]{64}$"
+						}
+					}
+				},
+				"files.json": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"size",
+						"sha256"
+					],
+					"properties": {
+						"size": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"sha256": {
+							"type": "string",
+							"pattern": "^[0-9a-f]{64}$"
+						}
+					}
+				}
+			}
+		},
+		"not_consistent": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
+		"why": {
+			"type": "string",
+			"maxLength": 1000
+		}
+	},
+	"allOf": [
+		{
+			"if": {
+				"properties": {
+					"state": {
+						"const": "ready"
+					}
+				}
+			},
+			"then": {
+				"required": [
+					"files",
+					"not_consistent"
+				]
+			},
+			"else": {
+				"not": {
+					"anyOf": [
+						{
+							"required": [
+								"token"
+							]
+						},
+						{
+							"required": [
+								"files"
+							]
+						}
+					]
+				}
+			}
+		},
+		{
+			"if": {
+				"properties": {
+					"state": {
+						"const": "failed"
+					}
+				}
+			},
+			"then": {
+				"required": [
+					"why"
+				]
+			}
+		}
+	]
+}

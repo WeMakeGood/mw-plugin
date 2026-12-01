@@ -1,0 +1,55 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/files/fingerprints/v1",
+	"title": "fingerprints",
+	"description": "fingerprints.json, every row's fingerprint as the pull exported it, from the same snapshot as the dump, so a copy loaded from the dump and fingerprinted by the same rule gives the same file. tables maps each table with a usable key (its primary key, or a unique key of NOT NULL columns) to its key's columns and rows: row key => hash. A row key is the key's value for a one-column key, or a JSON array of the values for more; a binary value is written 0x and hex. A row's hash is xxh128 (hash names it) over its stored columns in column order (generated columns left out), each value as the export reads it (a BIT column as its decimal number): NULL as N, anything else as its length in bytes, a colon, then its bytes. A left-out column is hashed at the value exported for it; a table left out has no rows. not_fingerprinted lists the tables with no usable key.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"format",
+		"hash",
+		"tables",
+		"not_fingerprinted"
+	],
+	"properties": {
+		"format": {
+			"const": "mw-fingerprints-1"
+		},
+		"hash": {
+			"const": "xxh128"
+		},
+		"tables": {
+			"type": "object",
+			"additionalProperties": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"key",
+					"rows"
+				],
+				"properties": {
+					"key": {
+						"type": "array",
+						"minItems": 1,
+						"items": {
+							"type": "string"
+						}
+					},
+					"rows": {
+						"type": "object",
+						"additionalProperties": {
+							"type": "string",
+							"pattern": "^[0-9a-f]{32}$"
+						}
+					}
+				}
+			}
+		},
+		"not_fingerprinted": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		}
+	}
+}

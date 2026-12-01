@@ -1,0 +1,8 @@
+{
+	"level": "backup",
+	"leave_out": {
+		"tables": [
+			"wc_orders"
+		]
+	}
+}

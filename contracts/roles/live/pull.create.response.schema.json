@@ -1,0 +1,25 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.create.response/v1",
+	"title": "pull.create.response",
+	"description": "The pull's ID and its state: running when it carries on after the answer (poll pull.get), or ready or failed when it ran before answering. The token comes only from pull.get.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"pull",
+		"state"
+	],
+	"properties": {
+		"pull": {
+			"type": "string",
+			"pattern": "^pull_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"state": {
+			"enum": [
+				"running",
+				"ready",
+				"failed"
+			]
+		}
+	}
+}

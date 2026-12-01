@@ -1,0 +1,24 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.delete.response/v1",
+	"title": "pull.delete.response",
+	"description": "Whether the pull was removed now or was already gone.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"pull",
+		"outcome"
+	],
+	"properties": {
+		"pull": {
+			"type": "string",
+			"pattern": "^pull_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"outcome": {
+			"enum": [
+				"removed",
+				"already_gone"
+			]
+		}
+	}
+}

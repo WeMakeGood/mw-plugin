@@ -1,0 +1,160 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/files/manifest/v1",
+	"title": "manifest",
+	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out, the file list's totals, and the site's own code by component (each with the hash over path NUL sha256 newline of its files in path order, without .git or symbolic links).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"format",
+		"pull",
+		"site",
+		"home",
+		"level",
+		"at",
+		"prefix",
+		"tables",
+		"not_consistent",
+		"not_fingerprinted",
+		"left_out",
+		"leave_out",
+		"files",
+		"own"
+	],
+	"properties": {
+		"format": {
+			"const": "mw-pull-1"
+		},
+		"pull": {
+			"type": "string",
+			"pattern": "^pull_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"site": {
+			"oneOf": [
+				{
+					"type": "string",
+					"pattern": "^site_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"home": {
+			"type": "string"
+		},
+		"level": {
+			"enum": [
+				"staging",
+				"backup",
+				"move"
+			]
+		},
+		"at": {
+			"type": "string",
+			"format": "date-time"
+		},
+		"prefix": {
+			"type": "string"
+		},
+		"tables": {
+			"type": "object",
+			"additionalProperties": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"rows"
+				],
+				"properties": {
+					"rows": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"structure_only": {
+						"const": true
+					},
+					"columns_left_out": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					}
+				}
+			}
+		},
+		"not_consistent": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
+		"not_fingerprinted": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
+		"left_out": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
+		"leave_out": {
+			"type": "object"
+		},
+		"files": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"count",
+				"bytes",
+				"left_out"
+			],
+			"properties": {
+				"count": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"bytes": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"left_out": {
+					"type": "object",
+					"additionalProperties": {
+						"type": "integer"
+					}
+				}
+			}
+		},
+		"own": {
+			"type": "object",
+			"additionalProperties": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"path",
+					"hash",
+					"files",
+					"bytes"
+				],
+				"properties": {
+					"path": {
+						"type": "string"
+					},
+					"hash": {
+						"type": "string",
+						"pattern": "^[0-9a-f]{64}$"
+					},
+					"files": {
+						"type": "integer"
+					},
+					"bytes": {
+						"type": "integer"
+					}
+				}
+			}
+		}
+	}
+}
