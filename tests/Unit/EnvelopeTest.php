@@ -76,16 +76,17 @@ final class EnvelopeTest extends TestCase {
 		$this->assertSame( 'site.get', $req['op'] );
 	}
 
-	public function test_each_refusal_in_order(): void {
-		$this->assertSame( 'too_large', $this->refused( $this->verify( str_repeat( ' ', Envelope::MAX_BODY + 1 ) ) ) );
-		$this->assertSame( 'malformed', $this->refused( $this->verify( '[1,2]' ) ) );
-		$this->assertSame( 'unknown_op', $this->refused( $this->verify( $this->body( array( 'op' => 'site.delete' ) ) ) ) );
-		$this->assertSame( 'malformed', $this->refused( $this->verify( $this->body( array( 'nonce' => 'short' ) ) ) ) );
+	public function test_each_refusal(): void {
 		$this->assertSame( 'unknown_key', $this->refused( $this->verify( $this->body(), 'key_01JDX7K2M4N6P8Q0R2S4T6V8WY' ) ) );
+		$big = str_repeat( ' ', Envelope::MAX_BODY + 1 );
+		$this->assertSame( 'too_large', $this->refused( $this->verify( $big ) ) );
 		$other = $this->pair();
 		$b     = $this->body();
 		$this->assertSame( 'bad_signature', $this->refused( $this->verify( $b, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', $this->sign( $b, $other ) ) ) );
+		$this->assertSame( 'malformed', $this->refused( $this->verify( '[1,2]' ) ) );
+		$this->assertSame( 'unknown_op', $this->refused( $this->verify( $this->body( array( 'op' => 'site.delete' ) ) ) ) );
 		$this->assertSame( 'not_allowed', $this->refused( $this->verify( $this->body( array( 'op' => 'key.create', 'args' => array( 'keys' => array() ) ) ) ) ) );
+		$this->assertSame( 'malformed', $this->refused( $this->verify( $this->body( array( 'nonce' => 'short' ) ) ) ) );
 		$this->assertSame( 'wrong_site', $this->refused( $this->verify( $this->body( array( 'site' => 'site_01JDX4A9R2T6Y8B3N5C7D1E0FH' ) ) ) ) );
 		$this->assertSame( 'not_linked', $this->refused( $this->verify( $this->body(), site: null ) ) );
 		$this->assertSame( 'stale', $this->refused( $this->verify( $this->body( array( 'at' => self::NOW - 121 ) ) ) ) );
@@ -98,6 +99,43 @@ final class EnvelopeTest extends TestCase {
 		$this->assertSame( 'malformed', $this->refused( $this->verify( $this->body( array( 'args' => array( 'extra' => 1 ) ) ) ) ) );
 		$this->assertTrue( Envelope::passes( 'stale' ) && Envelope::passes( 'replayed' ) && Envelope::passes( 'busy' ) );
 		$this->assertFalse( Envelope::passes( 'bad_signature' ) );
+	}
+
+	/** Each check comes before the next: a request failing two checks is refused by the earlier one. */
+	public function test_the_checks_run_in_the_agreed_order(): void {
+		$other = $this->pair();
+		$big   = str_repeat( ' ', Envelope::MAX_BODY + 1 );
+		// key known before size
+		$this->assertSame( 'unknown_key', $this->refused( $this->verify( $big, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WY' ) ) );
+		// size before signature
+		$this->assertSame( 'too_large', $this->refused( $this->verify( $big, sig: $this->sign( $big, $other ) ) ) );
+		// signature before JSON: an unsigned body that isn't JSON is never parsed
+		$this->assertSame( 'bad_signature', $this->refused( $this->verify( '{not json', sig: $this->sign( '{not json', $other ) ) ) );
+		// signature before the operation
+		$b = $this->body( array( 'op' => 'site.delete' ) );
+		$this->assertSame( 'bad_signature', $this->refused( $this->verify( $b, sig: $this->sign( $b, $other ) ) ) );
+		// the operation allowed before the envelope's contract
+		$this->assertSame( 'not_allowed', $this->refused( $this->verify( $this->body( array( 'op' => 'key.create', 'nonce' => 'short' ) ) ) ) );
+		// the envelope's contract before the site
+		$this->assertSame( 'malformed', $this->refused( $this->verify( $this->body( array( 'nonce' => 'short', 'site' => 'site_01JDX4A9R2T6Y8B3N5C7D1E0FH' ) ) ) ) );
+		// the site before time
+		$this->assertSame( 'wrong_site', $this->refused( $this->verify( $this->body( array( 'site' => 'site_01JDX4A9R2T6Y8B3N5C7D1E0FH', 'at' => 1 ) ) ) ) );
+		// time before the one-use value: a stale request doesn't use up its nonce
+		$b = $this->body( array( 'at' => self::NOW - 121 ) );
+		$this->assertSame( 'stale', $this->refused( $this->verify( $b ) ) );
+		$this->assertSame( array(), $this->seen );
+		// the one-use value before moved
+		$b = $this->body();
+		$this->verify( $b );
+		$this->moved = true;
+		$this->assertSame( 'replayed', $this->refused( $this->verify( $b ) ) );
+		// moved before the arguments' contract
+		$this->assertSame( 'moved', $this->refused( $this->verify( $this->body( array( 'args' => array( 'extra' => 1 ) ) ) ) ) );
+	}
+
+	public function test_an_unknown_key_with_a_body_that_isnt_site_link_is_unknown_without_reading_further(): void {
+		$this->assertSame( 'unknown_key', $this->refused( $this->verify( '{not json', 'key_01JDX7K2M4N6P8Q0R2S4T6V8WY' ) ) );
+		$this->assertSame( 'unknown_key', $this->refused( $this->verify( $this->body(), 'key_01JDX7K2M4N6P8Q0R2S4T6V8WY' ) ) );
 	}
 
 	public function test_a_key_is_never_allowed_an_operation_its_caller_cant_have(): void {
@@ -116,5 +154,16 @@ final class EnvelopeTest extends TestCase {
 		$args['keys'][0]['caller'] = 'staging';
 		$b = $this->body( array( 'op' => 'site.link', 'args' => $args ) );
 		$this->assertSame( 'unknown_key', $this->refused( $this->envelope( null )->verify( $b, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', $this->sign( $b, $care ), self::NOW ) ) );
+	}
+
+	public function test_a_held_key_relinks_only_when_it_brings_itself_unchanged(): void {
+		$this->keys['key_01JDX7K2M4N6P8Q0R2S4T6V8WZ'] = $this->key( 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'care', array( 'site.link', 'site.get' ) );
+		$same = array( 'code' => '7K2M-4N6P', 'for' => 'care', 'keys' => array( $this->keys['key_01JDX7K2M4N6P8Q0R2S4T6V8WZ'] ) );
+		$b    = $this->body( array( 'op' => 'site.link', 'args' => $same ) );
+		$this->assertTrue( $this->verify( $b, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ' )[0] );
+		$swapped                     = $same;
+		$swapped['keys'][0]['public'] = $this->pair()['public'];
+		$b = $this->body( array( 'op' => 'site.link', 'args' => $swapped ) );
+		$this->assertSame( 'bad_signature', $this->refused( $this->verify( $b, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ' ) ) );
 	}
 }
