@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.get.response/v1",
 	"title": "pull.get.response",
-	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) and the tables outside the snapshot (not InnoDB). The stream token (64 hex) comes with the first answer that finds the pull ready, and never again: the site keeps only its SHA-256.",
+	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) and the tables outside the snapshot (not InnoDB). A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [

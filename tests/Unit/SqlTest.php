@@ -21,6 +21,8 @@ final class SqlTest extends TestCase {
 		$this->assertSame( "''", Sql::literal( '', 'blob', $e ) );
 		$this->assertSame( '`a`+0 AS `a`', Sql::select( 'a', 'bit(1)' ) );
 		$this->assertSame( '`we``ird`', Sql::select( 'we`ird', 'int' ) );
+		$this->assertSame( '`f`+0e0 AS `f`', Sql::select( 'f', 'float unsigned' ), 'a FLOAT read as a double: its own text has only 6 digits' );
+		$this->assertSame( '`d`', Sql::select( 'd', 'double' ) );
 		$this->assertTrue( Sql::generated( 'VIRTUAL GENERATED' ) && Sql::generated( 'STORED GENERATED' ) && Sql::generated( 'PERSISTENT GENERATED' ) );
 		$this->assertFalse( Sql::generated( 'DEFAULT_GENERATED' ), 'an expression default is an ordinary column' );
 		$this->expectException( \UnexpectedValueException::class );
@@ -79,11 +81,16 @@ final class SqlTest extends TestCase {
 			'maybe' => array( 'type' => 'varchar(20)', 'nullable' => true, 'generated' => false ),
 			'gen'   => array( 'type' => 'int', 'nullable' => false, 'generated' => true ),
 			'f'     => array( 'type' => 'double', 'nullable' => false, 'generated' => false ),
+			'kind'  => array( 'type' => "enum('zeta','alpha')", 'nullable' => false, 'generated' => false ),
+			'tags'  => array( 'type' => "set('a','b')", 'nullable' => false, 'generated' => false ),
 		);
 		$ix = static fn( $name, $seq, $col, $unique = true, $sub = null ) => array( 'Key_name' => $name, 'Non_unique' => $unique ? '0' : '1', 'Seq_in_index' => (string) $seq, 'Column_name' => $col, 'Sub_part' => $sub );
 		$this->assertSame( array( 'id', 'slug' ), Sql::key( array( $ix( 'u_slug', 1, 'slug' ), $ix( 'PRIMARY', 2, 'slug' ), $ix( 'PRIMARY', 1, 'id' ) ), $cols ) );
 		$this->assertSame( array( 'slug' ), Sql::key( array( $ix( 'u_maybe', 1, 'maybe' ), $ix( 'u_slug', 1, 'slug' ) ), $cols ) );
 		$this->assertNull( Sql::key( array( $ix( 'u_maybe', 1, 'maybe' ), $ix( 'u_gen', 1, 'gen' ), $ix( 'u_f', 1, 'f' ), $ix( 'u_pre', 1, 'slug', true, '5' ), $ix( 'k', 1, 'id', false ) ), $cols ) );
+		// ORDER BY sorts an ENUM or SET by member number, but a bound compares it as a string: paging would skip rows.
+		$this->assertNull( Sql::key( array( $ix( 'PRIMARY', 1, 'kind' ), $ix( 'PRIMARY', 2, 'id' ) ), $cols ) );
+		$this->assertNull( Sql::key( array( $ix( 'u_tags', 1, 'tags' ) ), $cols ) );
 	}
 
 	public function test_a_rows_fingerprint_input_is_unambiguous_and_binary_safe(): void {

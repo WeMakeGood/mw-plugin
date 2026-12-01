@@ -15,7 +15,7 @@ final class PullTest extends \WP_UnitTestCase {
 
 	use Signing;
 
-	const TABLES = array( 'mw_t_cols', 'mw_t_composite', 'mw_t_keyless', 'mw_t_myisam', 'mw_t_secret', 'mw_t_bigkey' );
+	const TABLES = array( 'mw_t_cols', 'mw_t_composite', 'mw_t_keyless', 'mw_t_myisam', 'mw_t_secret', 'mw_t_bigkey', 'mw_t_enum', 'mw_t_broken', 'mw_t_gone' );
 
 	private static string $copy = '';
 
@@ -46,10 +46,11 @@ final class PullTest extends \WP_UnitTestCase {
 		foreach ( self::TABLES as $t ) {
 			$wpdb->query( "DROP TABLE IF EXISTS {$p}{$t}" ); // phpcs:ignore
 		}
-		$wpdb->query( "CREATE TABLE {$p}mw_t_cols ( id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, flags bit(8) NULL, wide bit(64) NULL, one bit(1) NOT NULL DEFAULT b'0', price int NOT NULL, doubled int AS (price * 2) VIRTUAL, label varchar(20) AS (CONCAT('p', price)) STORED, data varbinary(16) NULL, img blob NULL, note varchar(40) NOT NULL, email varchar(80) NULL, made datetime NOT NULL DEFAULT CURRENT_TIMESTAMP, txt text NULL ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" ); // phpcs:ignore
-		$wpdb->query( "INSERT INTO {$p}mw_t_cols (flags, wide, one, price, data, img, note, email, made, txt) VALUES
-			(b'00100010', b'1000000000000000000000000000000000000000000000000000000000000001', b'1', 21, 0x00FF10, 0x89504E470D0A1A0A00, 'first', 'a@example.org', '2026-11-22 10:00:00', 'it''s a \"quote\"\\nnew line \\\\ back, ünïcødé 🙂'),
-			(NULL, NULL, b'0', 5, '', NULL, 'second', NULL, '2026-11-22 11:00:00', NULL)" ); // phpcs:ignore
+		$wpdb->query( "CREATE TABLE {$p}mw_t_cols ( id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, flags bit(8) NULL, wide bit(64) NULL, one bit(1) NOT NULL DEFAULT b'0', price int NOT NULL, doubled int AS (price * 2) VIRTUAL, label varchar(20) AS (CONCAT('p', price)) STORED, data varbinary(16) NULL, img blob NULL, note varchar(40) NOT NULL, email varchar(80) NULL, made datetime NOT NULL DEFAULT CURRENT_TIMESTAMP, txt text NULL, fl float NULL ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" ); // phpcs:ignore
+		$wpdb->query( "INSERT INTO {$p}mw_t_cols (flags, wide, one, price, data, img, note, email, made, txt, fl) VALUES
+			(b'00100010', b'1000000000000000000000000000000000000000000000000000000000000001', b'1', 21, 0x00FF10, 0x89504E470D0A1A0A00, 'first', 'a@example.org', '2026-11-22 10:00:00', 'it''s a \"quote\"\\nnew line \\\\ back, ünïcødé 🙂', 1.2345678),
+			(NULL, NULL, b'0', 5, '', NULL, 'second', NULL, '2026-11-22 11:00:00', NULL, 16777217),
+			(NULL, NULL, b'0', 6, '', NULL, 'third', NULL, '2026-11-22 12:00:00', NULL, 3.4028235e38)" ); // phpcs:ignore
 		$wpdb->query( "CREATE TABLE {$p}mw_t_composite ( a int NOT NULL, b varchar(10) NOT NULL, v varchar(20) NULL, PRIMARY KEY (a, b) ) ENGINE=InnoDB" ); // phpcs:ignore
 		$rows = array();
 		foreach ( range( 1, 401 ) as $a ) {
@@ -64,6 +65,8 @@ final class PullTest extends \WP_UnitTestCase {
 		$wpdb->query( "INSERT INTO {$p}mw_t_myisam VALUES (1, 'm1'), (2, 'm2')" ); // phpcs:ignore
 		$wpdb->query( "CREATE TABLE {$p}mw_t_secret ( id int NOT NULL PRIMARY KEY, s varchar(40) NOT NULL ) ENGINE=InnoDB" ); // phpcs:ignore
 		$wpdb->query( "INSERT INTO {$p}mw_t_secret VALUES (1, 'personal'), (2, 'data')" ); // phpcs:ignore
+		$wpdb->query( "CREATE TABLE {$p}mw_t_enum ( kind enum('zeta','alpha') NOT NULL, id int NOT NULL, PRIMARY KEY (kind, id) ) ENGINE=InnoDB" ); // phpcs:ignore
+		$wpdb->query( "INSERT INTO {$p}mw_t_enum VALUES " . implode( ',', array_map( static fn( $i ) => "('zeta', {$i}),('alpha', {$i})", range( 1, 600 ) ) ) ); // phpcs:ignore
 		$wpdb->query( "CREATE TABLE {$p}mw_t_bigkey ( id bigint unsigned NOT NULL PRIMARY KEY ) ENGINE=InnoDB" ); // phpcs:ignore
 		$wpdb->query( "INSERT INTO {$p}mw_t_bigkey VALUES " . implode( ',', array_map( static fn( $i ) => '(' . ( 9007199254740993 + 2 * $i ) . ')', range( 0, 1100 ) ) ) ); // phpcs:ignore
 		// Rows an earlier run left committed (the keys and pulls tables aren't WordPress's, so its install leaves them).
@@ -139,8 +142,9 @@ final class PullTest extends \WP_UnitTestCase {
 		$sql = (string) gzdecode( (string) file_get_contents( "{$dir}/database.sql.gz" ) );
 		$t   = $wpdb->prefix . 'mw_t_cols';
 		$this->assertSame( 1, preg_match( '/^INSERT INTO `' . preg_quote( $t, '/' ) . '` \(([^)]*)\) VALUES\n(.*?);$/ms', $sql, $insert ) );
-		$this->assertSame( '`id`,`flags`,`wide`,`one`,`price`,`data`,`img`,`note`,`email`,`made`,`txt`', $insert[1], "a generated column's value is MySQL's to compute" );
+		$this->assertSame( '`id`,`flags`,`wide`,`one`,`price`,`data`,`img`,`note`,`email`,`made`,`txt`,`fl`', $insert[1], "a generated column's value is MySQL's to compute" );
 		$this->assertStringContainsString( "('1',34,9223372036854775809,1,'21',0x00ff10,0x89504e470d0a1a0a00,", $insert[2], 'BIT as an unquoted number, binary as hex' );
+		$this->assertStringContainsString( ",'1.2345677614212036')", $insert[2], 'a FLOAT with every digit its double needs' );
 		$this->assertStringNotContainsString( 'mw_lease', $sql, 'the plugin\'s lease never travels' );
 
 		$copy = $this->load( $dir );
@@ -157,6 +161,9 @@ final class PullTest extends \WP_UnitTestCase {
 			$this->assertSame( $want, $this->rows( $copy, $table ), $table );
 		}
 		$this->assertSame( '100010', $copy->query( "SELECT BIN(flags) FROM `{$t}` WHERE id = 1" )->fetch_row()[0], 'the same bits' );
+		$floats = "SELECT id, fl + 0e0 FROM `{$t}` ORDER BY id";
+		$this->assertSame( $live->query( $floats )->fetch_all(), $copy->query( $floats )->fetch_all(), 'a FLOAT loads back as the same stored value' );
+		$this->assertSame( 1200, $manifest->tables->{$wpdb->prefix . 'mw_t_enum'}->rows, 'an ENUM key isn\'t paged by, so no row is skipped' );
 
 		$again = tempnam( sys_get_temp_dir(), 'fp' );
 		( new Export( $copy, $wpdb->prefix ) )->run( null, $again );
@@ -196,7 +203,7 @@ final class PullTest extends \WP_UnitTestCase {
 		( new Export( $copy, $wpdb->prefix, array( 'tables' => array( 'mw_t_secret' ) ) ) )->run( null, $again );
 		$this->assertSame( file_get_contents( "{$dir}/fingerprints.json" ), file_get_contents( $again ), 'left-out data is fingerprinted as exported, so the copy and live agree' );
 		unlink( $again );
-		Pull::delete( $pull['pull'] );
+		Pull::delete( $pull['pull'], $this->callers['staging']['key'] );
 	}
 
 	public function test_what_a_pull_can_leave_out_is_checked(): void {
@@ -220,19 +227,19 @@ final class PullTest extends \WP_UnitTestCase {
 	public function test_a_pull_while_the_lease_is_held_is_busy_and_a_pull_takes_and_releases_it(): void {
 		$this->link();
 		Lease::wordpress()->take( 'rel_1', 'release.apply', 600, time() );
-		[ $status, $data ] = $this->call( 'staging', 'pull.create', array( 'level' => 'backup' ) );
+		[ $status, $data ] = $this->call( 'staging', 'pull.create', array( 'level' => 'staging' ) );
 		$this->assertSame( array( 409, 'busy', true ), array( $status, $data['refused'], $data['passes'] ) );
 		Lease::wordpress()->release( 'rel_1' );
 
-		$pull = $this->create( 'staging', array( 'level' => 'backup' ) );
+		$pull = $this->create( 'staging', array( 'level' => 'staging' ) );
 		$this->assertNull( Lease::wordpress()->held( time() ), 'released once the pull is written' );
-		Pull::delete( $pull['pull'] );
+		Pull::delete( $pull['pull'], $this->callers['staging']['key'] );
 	}
 
 	public function test_a_running_pull_whose_lease_is_gone_has_stopped_and_cleanup_removes_old_pulls(): void {
 		global $wpdb;
 		$this->link();
-		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s', time() - 2 * DAY_IN_SECONDS ) ) );
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'owner_key' => $this->callers['backups']['key'], 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s', time() - 2 * DAY_IN_SECONDS ) ) );
 		[ , $got ] = $this->call( 'backups', 'pull.get', array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ' ) );
 		$this->assertSame( 'failed', $got['result']['state'] );
 		$dir = Pull::dir( 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', true );
@@ -240,6 +247,149 @@ final class PullTest extends \WP_UnitTestCase {
 		$this->assertSame( 1, Pull::cleanup() );
 		$this->assertDirectoryDoesNotExist( $dir );
 		$this->assertNull( Pull::record( 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ' ) );
+	}
+
+	public function test_a_pull_belongs_to_its_key_and_each_caller_pulls_at_its_own_level(): void {
+		$this->link();
+		[ $status, $data ] = $this->call( 'staging', 'pull.create', array( 'level' => 'backup' ) );
+		$this->assertSame( array( 409, 'not_allowed' ), array( $status, $data['refused'] ) );
+		[ , $data ] = $this->call( 'hosting', 'pull.create', array( 'level' => 'staging' ) );
+		$this->assertSame( 'not_allowed', $data['refused'] );
+		$pull = $this->create( 'backups', array( 'level' => 'backup' ) );
+		[ $status, $data ] = $this->call( 'staging', 'pull.get', array( 'pull' => $pull['pull'] ) );
+		$this->assertSame( array( 409, 'unknown_pull' ), array( $status, $data['refused'] ), 'another key is told there is no such pull' );
+		[ , $data ] = $this->call( 'staging', 'pull.delete', array( 'pull' => $pull['pull'] ) );
+		$this->assertSame( 'unknown_pull', $data['refused'] );
+		$this->assertNotNull( Pull::record( $pull['pull'] ) );
+		[ , $data ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'] ) );
+		$this->assertSame( 'ready', $data['result']['state'] );
+		Pull::delete( $pull['pull'], $this->callers['backups']['key'] );
+	}
+
+	public function test_a_lost_token_is_replaced_and_of_two_renewals_at_once_one_wins(): void {
+		$this->link();
+		$pull       = $this->create( 'backups', array( 'level' => 'backup' ) );
+		[ , $first ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'] ) );
+		[ , $plain ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'] ) );
+		$this->assertArrayNotHasKey( 'token', $plain['result'] );
+		[ , $renewed ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'], 'renew_token' => true ) );
+		$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $renewed['result']['token'] );
+		$this->assertNotSame( $first['result']['token'], $renewed['result']['token'] );
+		$this->assertSame( hash( 'sha256', $renewed['result']['token'] ), Pull::record( $pull['pull'] )['token_hash'], 'the old token\'s hash is gone' );
+		// Two renewals that both read the hash before either wrote: only the first swap takes.
+		$read = Pull::record( $pull['pull'] )['token_hash'];
+		$this->assertNotNull( Pull::issue( $pull['pull'], $read ) );
+		$this->assertNull( Pull::issue( $pull['pull'], $read ) );
+		Pull::delete( $pull['pull'], $this->callers['backups']['key'] );
+	}
+
+	public function test_a_pull_deleted_while_it_runs_stays_deleted_and_a_pull_that_lost_its_lease_writes_nothing(): void {
+		global $wpdb;
+		$layout = \ManagedWord\Plugin\Pull\Layout::current();
+		$id     = 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ';
+		// Deleted part-way: the record is gone when the run ends, so its outputs go too.
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) ) );
+		$this->assertSame( 'removed', Pull::delete( $id, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV' )['outcome'], 'its lease is gone, so it can be deleted' );
+		$this->assertSame( 'deleted', Pull::run( $id, 'backup', array(), $layout ) );
+		$this->assertDirectoryDoesNotExist( Pull::dir( $id, false ) );
+		$this->assertNull( Pull::record( $id ) );
+		// Another holder has the lease by the end: the pull fails and leaves nothing.
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) ) );
+		Lease::wordpress()->take( 'rel_1', 'release.apply', 600, time() );
+		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $layout ) );
+		$this->assertStringContainsString( 'busy', Pull::record( $id )['why'] );
+		$this->assertDirectoryDoesNotExist( Pull::dir( $id, false ) );
+		Lease::wordpress()->release( 'rel_1' );
+		// A running pull whose lease is still held can't be deleted.
+		Lease::wordpress()->take( $id, 'pull.create', 600, time() );
+		$wpdb->update( $wpdb->prefix . 'mw_pulls', array( 'state' => 'running' ), array( 'pull_id' => $id ) );
+		try {
+			Pull::delete( $id, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV' );
+			$this->fail( 'A running pull was deleted.' );
+		} catch ( \ManagedWord\Plugin\Refusal $r ) {
+			$this->assertSame( 'busy', $r->refused );
+		}
+		Lease::wordpress()->release( $id );
+	}
+
+	public function test_a_failed_pull_leaves_no_partial_outputs_and_names_no_paths(): void {
+		global $wpdb;
+		if ( ! $wpdb->get_var( "SELECT 1 FROM information_schema.engines WHERE engine = 'MRG_MyISAM' AND support IN ('YES','DEFAULT')" ) ) {
+			$this->markTestSkipped( 'This server has no MERGE engine to make a table that fails to read.' );
+		}
+		$p = $wpdb->prefix;
+		$wpdb->query( "CREATE TABLE {$p}mw_t_gone ( id int ) ENGINE=MyISAM" ); // phpcs:ignore
+		$wpdb->query( "CREATE TABLE {$p}mw_t_broken ( id int ) ENGINE=MRG_MyISAM UNION=({$p}mw_t_gone)" ); // phpcs:ignore
+		$wpdb->query( "DROP TABLE {$p}mw_t_gone" ); // phpcs:ignore: a table that exists but can't be read
+		$this->link();
+		[ , $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup' ) );
+		$this->assertSame( 'failed', $data['result']['state'] );
+		$this->assertDirectoryDoesNotExist( Pull::dir( $data['result']['pull'], false ), 'the partial dump is removed' );
+		$why = Pull::record( $data['result']['pull'] )['why'];
+		$this->assertStringContainsString( 'mw_t_broken', $why );
+		$this->assertStringNotContainsString( '/', $why, 'no path in the reason' );
+	}
+
+	public function test_a_disk_that_fills_up_fails_the_export(): void {
+		$db = $this->connect();
+		try {
+			( new Export( $db, $GLOBALS['wpdb']->prefix ) )->run( '/dev/full', tempnam( sys_get_temp_dir(), 'fp' ) );
+			$this->fail( 'A dump written to a full disk passed.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'database.sql.gz', $e->getMessage() );
+		}
+		try {
+			( new Export( $this->connect(), $GLOBALS['wpdb']->prefix ) )->run( null, '/dev/full' );
+			$this->fail( 'Fingerprints written to a full disk passed.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertStringContainsString( 'fingerprints.json', $e->getMessage() );
+		}
+	}
+
+	public function test_a_read_cut_off_part_way_fails_the_export(): void {
+		$root = $this->connect();
+		$name = 'mw_kill_' . bin2hex( random_bytes( 4 ) );
+		$root->query( "CREATE DATABASE `{$name}`" );
+		try {
+			$db = $this->connect( $name );
+			$db->query( 'CREATE TABLE wp_wide ( v text ) ENGINE=InnoDB' );
+			$row = "('" . str_repeat( 'x', 2000 ) . "')";
+			for ( $i = 0; $i < 20; $i++ ) {
+				$db->query( 'INSERT INTO wp_wide VALUES ' . implode( ',', array_fill( 0, 1000, $row ) ) );
+			}
+			$thread = $db->thread_id;
+			$killed = false;
+			$kill   = static function () use ( $root, $thread, &$killed ): void {
+				if ( ! $killed ) {
+					$killed = true;
+					$root->query( "KILL QUERY {$thread}" );
+				}
+			};
+			try {
+				( new Export( $db, 'wp_', array(), \Closure::fromCallable( $kill ) ) )->run( null, tempnam( sys_get_temp_dir(), 'fp' ) );
+				$this->fail( 'A read cut off part-way ended as if the table were done.' );
+			} catch ( \RuntimeException $e ) {
+				$this->assertStringContainsString( 'stopped part-way', $e->getMessage() );
+			}
+		} finally {
+			$root->query( "DROP DATABASE IF EXISTS `{$name}`" );
+		}
+	}
+
+	public function test_own_code_and_file_leave_outs_come_from_the_caller(): void {
+		$this->link();
+		$own  = array( 'wp-content/plugins/managedword/src', 'wp-content/themes/no-such-theme' );
+		$pull = $this->create( 'backups', array( 'level' => 'backup', 'own' => $own, 'leave_out_files' => array( 'wp-config.php', 'wp-content/plugins/managedword/node_modules/' ) ) );
+		$dir  = Pull::dir( $pull['pull'], false );
+		$m    = json_decode( (string) file_get_contents( "{$dir}/manifest.json" ), true );
+		$this->assertSame( \ManagedWord\Plugin\Pull\OwnCode::hash( ABSPATH . 'wp-content/plugins/managedword/src' ), $m['own']['wp-content/plugins/managedword/src'] );
+		$this->assertSame( array( 'missing' => true ), $m['own']['wp-content/themes/no-such-theme'] );
+		$this->assertSame( array( 'wordpress' => '', 'content' => 'wp-content/', 'uploads' => 'wp-content/uploads/' ), $m['layout'] );
+		$this->assertSame( 2, $m['files']['left_out']['leave_out_files'] );
+		$paths = array_column( json_decode( (string) file_get_contents( "{$dir}/files.json" ), true ), 0 );
+		$this->assertNotContains( 'wp-config.php', $paths );
+		$this->assertContains( 'wp-content/plugins/managedword/stream.php', $paths );
+		Pull::delete( $pull['pull'], $this->callers['backups']['key'] );
 	}
 
 	public function test_the_keys_are_a_table_made_at_activation(): void {

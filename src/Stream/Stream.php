@@ -5,21 +5,30 @@
  * theme, so a site's slow start is never paid per request) and by the fallback route /wp-json/managedword/v1/stream
  * where a host refuses direct requests to plugin files. It uses only PHP, $wpdb and get_option.
  *
- * The pull's token (X-MW-Token, 64 hex) is the permission. A path is never taken from a request: entries are named
- * by list and index, the pull's outputs by their place in Pull::OUTPUTS and the site's files by their place in the
- * pull's own files.json, and a file that resolves outside WordPress's folder, or is a link, is answered as gone.
+ * The pull's token (X-MW-Token, 64 hex) is the permission; a token that isn't a pull's, and a pull that isn't there,
+ * are refused alike. A path is never taken from a request: entries are named by list and index, the pull's outputs by
+ * their place in Pull::OUTPUTS and the site's files by their place in the pull's own files.json, under the root the
+ * pull recorded; a file that resolves outside that root, or is a link, is answered as gone.
+ *
+ * A file that is no longer as files.json lists it (another size or modification time) is answered as changed, before
+ * its first part and before each later one, in an answer and on resume: its bytes would no longer be the ones the
+ * pull listed. A pull made before the site's change mark moved (Changes) is refused as site_changed.
  *
  * An answer: the line "MWSTREAM 1", then frames, each one line of JSON:
  *   {"part":{list,i,path,size,mtime,mode,offset,length}}, then exactly length raw bytes, then {"sum":{"crc32":…}};
- *   {"gone":{list,i}} for an entry no longer there; {"changed":{list,i}} for a file that shrank while read (its part
- *   was padded to length with zero bytes, and its sum doesn't follow: read it again from 0);
+ *   {"gone":{list,i}} for an entry no longer there; {"changed":{list,i}} for one no longer as listed (and after a part
+ *   that shrank while it was read: its bytes were padded to length with zeros, and no sum follows);
  *   {"more":{"from":{i,offset}}} when the time budget ran out, {"end":{}} when everything wanted was sent;
  *   {"refused":{refused,why}} or {"unavailable":{why}} alone, in place of everything else.
  * The budget is checked between parts, and every answer carries at least one part, so each answer makes progress.
+ * PHP's warnings are kept out of the logs while it answers (they carry paths).
  */
 
 namespace ManagedWord\Plugin\Stream;
 
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Pull\FileList;
+use ManagedWord\Plugin\Pull\Out;
 use ManagedWord\Plugin\Pull\PrivateDir;
 use ManagedWord\Plugin\Pull\Pull;
 use ManagedWord\Plugin\Schema;
@@ -88,10 +97,8 @@ final class Stream {
 		$this->frame( 'unavailable', array( 'why' => $why ) );
 	}
 
-	private function frame( string $type, array $body ): int {
-		$line = json_encode( array( $type => (object) $body ), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . "\n";
-		( $this->emit )( $line );
-		return strlen( $line );
+	private function frame( string $type, array $body ): void {
+		( $this->emit )( Out::json( array( $type => (object) $body ) ) . "\n" );
 	}
 
 	/**
@@ -146,9 +153,14 @@ final class Stream {
 
 	/** Answers a stream request: the raw body and the X-MW-Token header. */
 	public function serve( string $body, string $token ): void {
+		Out::quietly( fn() => $this->answer( $body, $token ) );
+	}
+
+	private function answer( string $body, string $token ): void {
 		global $wpdb;
+		$no_token = "No pull has this token.";
 		if ( ! preg_match( self::TOKEN_RE, $token ) ) {
-			$this->refuse( 403, 'bad_token', 'No token, or not a token.' );
+			$this->refuse( 403, 'bad_token', $no_token );
 			return;
 		}
 		$req = json_decode( $body, true, 8 );
@@ -157,38 +169,37 @@ final class Stream {
 			$this->refuse( 400, 'malformed', $bad );
 			return;
 		}
-		$p = $wpdb->get_row( $wpdb->prepare( 'SELECT state, token_hash FROM ' . Schema::pulls() . ' WHERE pull_id = %s', $req['pull'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-		if ( ! is_array( $p ) ) {
-			$this->refuse( 403, 'unknown_pull', 'No such pull.' );
-			return;
-		}
-		if ( null === $p['token_hash'] || ! hash_equals( (string) $p['token_hash'], hash( 'sha256', $token ) ) ) {
-			$this->refuse( 403, 'bad_token', "The token is not this pull's." );
+		$p = $wpdb->get_row( $wpdb->prepare( 'SELECT state, token_hash, root, change_mark FROM ' . Schema::pulls() . ' WHERE pull_id = %s', $req['pull'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		if ( ! is_array( $p ) || null === $p['token_hash'] || ! hash_equals( (string) $p['token_hash'], hash( 'sha256', $token ) ) ) {
+			$this->refuse( 403, 'bad_token', $no_token ); // the same answer whether the pull isn't there or the token isn't its
 			return;
 		}
 		$base = PrivateDir::path( false );
 		$dir  = '' === $base ? '' : "{$base}/pull-{$req['pull']}";
-		if ( 'ready' !== $p['state'] || '' === $dir || ! is_dir( $dir ) ) {
+		if ( 'ready' !== $p['state'] || '' === $dir || ! is_dir( $dir ) || '' === (string) $p['root'] ) {
 			$this->refuse( 403, 'not_ready', "The pull isn't ready, or its files are gone." );
 			return;
 		}
-		$this->send( $req, $dir, rtrim( ABSPATH, '/' ) );
+		if ( Changes::mark() !== (string) $p['change_mark'] ) {
+			$this->refuse( 409, 'site_changed', 'The site has changed since this pull was made: make a new pull.' );
+			return;
+		}
+		$this->send( $req, $dir, (string) $p['root'] );
 	}
 
 	/** Sends the entries wanted, from where the request resumes, until done or out of time. */
 	public function send( array $req, string $dir, string $root ): void {
 		$list = (string) $req['list'];
 		if ( 'pull' === $list ) {
-			$names = Pull::OUTPUTS;
+			$entries = array_map( static fn( $n ) => array( $n, null, null ), Pull::OUTPUTS );
 		} else {
-			$names = json_decode( (string) @file_get_contents( "{$dir}/files.json" ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			if ( ! is_array( $names ) ) {
+			$entries = json_decode( (string) @file_get_contents( "{$dir}/files.json" ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( ! is_array( $entries ) ) {
 				$this->refuse( 403, 'not_ready', 'This pull has no file list.' );
 				return;
 			}
-			$names = array_map( static fn( $e ) => (string) $e[0], $names );
 		}
-		$count = count( $names );
+		$count = count( $entries );
 		$want  = array();
 		foreach ( (array) ( $req['want'] ?? array( array( 0, max( 0, $count - 1 ) ) ) ) as [ $a, $b ] ) {
 			for ( $i = $a; $i <= min( $b, $count - 1 ); $i++ ) {
@@ -198,6 +209,7 @@ final class Stream {
 		ksort( $want );
 		$from  = array( (int) ( $req['from']['i'] ?? 0 ), (int) ( $req['from']['offset'] ?? 0 ) );
 		$limit = self::budget( $req['seconds'] ?? null );
+		$root  = rtrim( $root, '/' );
 		$real  = realpath( $root ) ?: $root; // a root behind a symlink (/var → /private/var) compares as resolved
 		$t0    = ( $this->clock )();
 		$parts = 0;
@@ -208,13 +220,18 @@ final class Stream {
 				continue;
 			}
 			$off  = $i === $from[0] ? $from[1] : 0;
-			$rel  = $names[ $i ];
-			$abs  = 'pull' === $list ? "{$dir}/{$rel}" : "{$root}/{$rel}";
+			$as   = $entries[ $i ][0];            // the path as files.json carries it (a string, or {base64})
+			$rel  = FileList::bytes( $as );
 			$base = array( 'list' => $list, 'i' => $i );
 			if ( $parts > 0 && ( $this->clock )() - $t0 >= $limit ) {
 				$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
 				return;
 			}
+			if ( null === $rel ) {
+				$this->frame( 'gone', $base );
+				continue;
+			}
+			$abs = 'pull' === $list ? "{$dir}/{$rel}" : "{$root}/{$rel}";
 			clearstatcache();
 			if ( str_ends_with( $rel, '/' ) ) { // an empty folder: a part of length 0, so the receiver makes it
 				$d = rtrim( $abs, '/' );
@@ -222,7 +239,7 @@ final class Stream {
 					$this->frame( 'gone', $base );
 					continue;
 				}
-				$this->frame( 'part', $base + array( 'path' => $rel, 'size' => 0, 'mtime' => (int) filemtime( $d ), 'mode' => self::mode( $d ), 'offset' => 0, 'length' => 0 ) );
+				$this->frame( 'part', $base + array( 'path' => $as, 'size' => 0, 'mtime' => (int) filemtime( $d ), 'mode' => self::mode( $d ), 'offset' => 0, 'length' => 0 ) );
 				$this->frame( 'sum', array( 'crc32' => hash( 'crc32b', '' ) ) );
 				++$parts;
 				continue;
@@ -231,24 +248,31 @@ final class Stream {
 				$this->frame( 'gone', $base );
 				continue;
 			}
-			$size = (int) filesize( $abs );
-			if ( $off > $size ) {
-				$this->frame( 'changed', $base ); // smaller than when it was started: read it again from 0
-				continue;
-			}
-			$fh = fopen( $abs, 'rb' );
+			$listed = 'files' === $list ? array( (int) $entries[ $i ][1], (int) $entries[ $i ][2] ) : null;
+			$fh     = @fopen( $abs, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			if ( false === $fh ) {
 				$this->frame( 'gone', $base );
 				continue;
 			}
 			do {
+				clearstatcache();
+				$st   = fstat( $fh );
+				$size = (int) $st['size'];
+				if ( null !== $listed && array( $size, (int) $st['mtime'] ) !== $listed ) {
+					$this->frame( 'changed', $base ); // no longer the file the pull listed
+					break;
+				}
+				if ( $off > $size ) {
+					$this->frame( 'changed', $base );
+					break;
+				}
 				if ( $parts > 0 && ( $this->clock )() - $t0 >= $limit ) {
 					fclose( $fh );
 					$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
 					return;
 				}
 				$len = (int) min( $size - $off, $this->part_max );
-				$this->frame( 'part', $base + array( 'path' => $rel, 'size' => $size, 'mtime' => (int) filemtime( $abs ), 'mode' => self::mode( $abs ), 'offset' => $off, 'length' => $len ) );
+				$this->frame( 'part', $base + array( 'path' => $as, 'size' => $size, 'mtime' => (int) $st['mtime'], 'mode' => sprintf( '%04o', $st['mode'] & 0777 ), 'offset' => $off, 'length' => $len ) );
 				fseek( $fh, $off );
 				$h    = hash_init( 'crc32b' );
 				$left = $len;

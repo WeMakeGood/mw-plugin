@@ -8,22 +8,24 @@ use ManagedWord\Tests\Support\StreamReader;
 /** A real pull's files and outputs read through the stream: in this process, and over HTTP from the web container. */
 final class StreamTest extends \WP_UnitTestCase {
 
+	const KEY = 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV';
+
 	private string $pull  = '';
 	private string $token = '';
 	private array $files  = array();
 
 	public function set_up(): void {
 		parent::set_up();
-		$made = Pull::create( array( 'level' => 'backup' ), false );
+		$made = Pull::create( array( 'level' => 'backup' ), self::KEY, 'backups', false );
 		$this->assertSame( 'ready', $made['state'], (string) ( Pull::record( $made['pull'] )['why'] ?? '' ) );
-		$got         = Pull::get( $made['pull'] );
+		$got         = Pull::get( $made['pull'], self::KEY );
 		$this->pull  = $made['pull'];
 		$this->token = $got['token'];
 		$this->files = $got['files'];
 	}
 
 	public function tear_down(): void {
-		Pull::delete( $this->pull );
+		Pull::delete( $this->pull, self::KEY );
 		parent::tear_down();
 	}
 
@@ -91,9 +93,74 @@ final class StreamTest extends \WP_UnitTestCase {
 			$this->assertSame( "MWSTREAM 1\n{\"refused\":{\"refused\":\"{$code}\"", substr( $out, 0, 35 + strlen( $code ) ) );
 			$this->assertSame( 403, $status );
 		}
-		$this->assertStringContainsString( '"unknown_pull"', $this->answer( array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'list' => 'pull' ), $this->token ) );
+		$this->assertSame( $this->answer( $req, str_repeat( 'a', 64 ) ), $this->answer( array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'list' => 'pull' ), $this->token ), 'a pull that isn\'t there and a token that isn\'t its are refused alike' );
 		$this->assertStringContainsString( '"malformed"', $this->answer( array( 'pull' => $this->pull, 'list' => 'files', 'path' => 'wp-config.php' ), $this->token, $status ) );
 		$this->assertSame( 400, $status );
+	}
+
+	public function test_once_the_site_changes_under_its_lease_the_pull_is_refused(): void {
+		$req = array( 'pull' => $this->pull, 'list' => 'pull', 'want' => array( array( 2, 2 ) ) );
+		$this->assertStringContainsString( '{"sum":', $this->answer( $req, $this->token ) );
+		do_action( \ManagedWord\Plugin\Changes::ACTION ); // what a release, update, restore or resume will fire
+		$out = $this->answer( $req, $this->token, $status );
+		$this->assertSame( 409, $status );
+		$this->assertStringStartsWith( "MWSTREAM 1\n{\"refused\":{\"refused\":\"site_changed\"", $out );
+	}
+
+	public function test_a_renewed_token_replaces_the_old_one(): void {
+		$req     = array( 'pull' => $this->pull, 'list' => 'pull', 'want' => array( array( 2, 2 ) ) );
+		$renewed = Pull::get( $this->pull, self::KEY, true )['token'];
+		$this->assertStringContainsString( '"bad_token"', $this->answer( $req, $this->token ) );
+		$this->assertStringContainsString( '{"end":{}}', $this->answer( $req, $renewed ) );
+		$this->expectException( \ManagedWord\Plugin\Refusal::class );
+		Pull::get( $this->pull, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', true ); // another key gets nothing
+	}
+
+	public function test_a_file_name_that_isnt_utf8_is_listed_and_streamed_losslessly(): void {
+		$root = sys_get_temp_dir() . '/mw-names-' . bin2hex( random_bytes( 4 ) );
+		$dir  = "{$root}-pull";
+		mkdir( $root );
+		mkdir( $dir );
+		$name = "caf\xe9.txt"; // Latin-1, as an old FTP upload might name it
+		file_put_contents( "{$root}/{$name}", 'latin' );
+		try {
+			[ $list ] = \ManagedWord\Plugin\Pull\FileList::walk( $root );
+			$json     = \ManagedWord\Plugin\Pull\Out::json( $list );
+			$this->assertSame( array( 'base64' => base64_encode( $name ) ), json_decode( $json, true )[0][0] );
+			$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'files/files', json_decode( $json ) )['ok'] );
+			file_put_contents( "{$dir}/files.json", $json );
+			$out = '';
+			( new Stream( static function () {}, static function ( string $b ) use ( &$out ) { $out .= $b; } ) )->send( array( 'list' => 'files' ), $dir, $root );
+			$r = new StreamReader();
+			$this->assertSame( array( 'end' ), $r->read( $out ) );
+			$this->assertSame( array( 'base64' => base64_encode( $name ) ), $r->frames[0]['part']['path'] );
+		} finally {
+			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( $root );
+			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( $dir );
+		}
+	}
+
+	public function test_no_path_reaches_the_logs_when_a_file_cant_be_read(): void {
+		$list = json_decode( (string) file_get_contents( Pull::dir( $this->pull, false ) . '/files.json' ), true );
+		$i    = array_search( 'wp-content/plugins/managedword/stream.php', array_column( $list, 0 ), true );
+		$log  = tempnam( sys_get_temp_dir(), 'log' );
+		$was  = array( ini_get( 'error_log' ), ini_get( 'log_errors' ) );
+		ini_set( 'error_log', $log );
+		ini_set( 'log_errors', '1' );
+		$abs = ABSPATH . 'wp-content/plugins/managedword/stream.php';
+		$copy = (string) file_get_contents( $abs );
+		chmod( $abs, 0 );
+		try {
+			$out = $this->answer( array( 'pull' => $this->pull, 'list' => 'files', 'want' => array( array( $i, $i ) ) ), $this->token );
+		} finally {
+			chmod( $abs, 0644 );
+			ini_set( 'error_log', (string) $was[0] );
+			ini_set( 'log_errors', (string) $was[1] );
+		}
+		$this->assertSame( $copy, file_get_contents( $abs ) );
+		$this->assertStringContainsString( '{"gone":{"list":"files","i":' . $i . '}}', $out );
+		$this->assertStringNotContainsString( 'managedword', (string) file_get_contents( $log ), 'no warning with a path in the log' );
+		unlink( $log );
 	}
 
 	public function test_stream_php_reached_directly_and_through_the_fallback_route(): void {
@@ -127,7 +194,7 @@ final class StreamTest extends \WP_UnitTestCase {
 			$this->assertSame( $answers['direct'], $answers['fallback'], 'both routes answer the same' );
 		} finally {
 			update_option( 'active_plugins', $active );
-			Pull::delete( $this->pull );
+			Pull::delete( $this->pull, self::KEY );
 			$wpdb->query( 'COMMIT' );
 		}
 	}

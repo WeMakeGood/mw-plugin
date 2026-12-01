@@ -61,16 +61,17 @@ final class StreamReader {
 				}
 				$pos   = $nl + 1;
 				if ( hash( 'crc32b', $bytes ) !== $sum['sum']['crc32'] ) {
-					throw new \RuntimeException( "CRC-32 mismatch at {$f['path']} offset {$f['offset']}" );
+					throw new \RuntimeException( 'CRC-32 mismatch at ' . json_encode( $f['path'] ) . " offset {$f['offset']}" );
 				}
-				$this->sums[ $f['path'] ] ??= array( hash_init( 'sha256' ), 0 );
-				if ( $this->sums[ $f['path'] ][1] !== $f['offset'] ) {
-					throw new \RuntimeException( "Out of order at {$f['path']}: have {$this->sums[ $f['path'] ][1]}, part at {$f['offset']}" );
+				$p = is_array( $f['path'] ) ? json_encode( $f['path'] ) : $f['path']; // {base64} for a name that isn't UTF-8
+				$this->sums[ $p ] ??= array( hash_init( 'sha256' ), 0 );
+				if ( $this->sums[ $p ][1] !== $f['offset'] ) {
+					throw new \RuntimeException( "Out of order at {$p}: have {$this->sums[ $p ][1]}, part at {$f['offset']}" );
 				}
-				hash_update( $this->sums[ $f['path'] ][0], $bytes );
-				$this->sums[ $f['path'] ][1] += strlen( $bytes );
+				hash_update( $this->sums[ $p ][0], $bytes );
+				$this->sums[ $p ][1] += strlen( $bytes );
 				if ( $this->keep ) {
-					$this->files[ $f['path'] ] = ( $this->files[ $f['path'] ] ?? '' ) . $bytes;
+					$this->files[ $p ] = ( $this->files[ $p ] ?? '' ) . $bytes;
 				}
 			} elseif ( 'more' === $type ) {
 				return array( 'more', $f['from'] );

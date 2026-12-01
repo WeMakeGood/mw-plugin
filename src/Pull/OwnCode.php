@@ -9,8 +9,11 @@ namespace ManagedWord\Plugin\Pull;
 
 final class OwnCode {
 
-	/** @return array{hash: string, files: int, bytes: int} */
-	public static function hash( string $path ): array {
+	/**
+	 * @param ?\Closure $tick Called after each file, so a long hash can keep the pull's lease.
+	 * @return array{hash: string, files: int, bytes: int}
+	 */
+	public static function hash( string $path, ?\Closure $tick = null ): array {
 		$path  = rtrim( $path, '/' );
 		$files = array();
 		if ( is_file( $path ) ) {
@@ -32,7 +35,7 @@ final class OwnCode {
 		$ctx   = hash_init( 'sha256' );
 		$bytes = 0;
 		foreach ( $files as $rel => $abs ) {
-			hash_update( $ctx, $rel . "\0" . hash_file( 'sha256', $abs ) . "\n" );
+			hash_update( $ctx, $rel . "\0" . Out::sha256( $abs, $tick ) . "\n" );
 			$bytes += (int) filesize( $abs );
 		}
 		return array( 'hash' => hash_final( $ctx ), 'files' => count( $files ), 'bytes' => $bytes );

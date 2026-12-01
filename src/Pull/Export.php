@@ -38,14 +38,16 @@ final class Export {
 	/** The fingerprint hash: fast, built into PHP 8.1+, 128 bits. It detects change; it isn't a security check. */
 	const HASH = 'xxh128';
 
-	/** The plugin's own rows that never travel: the lease, used one-use values, a waiting link code, where its private folder is. */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_nonce_.*)$/';
-
-	private int $since = 0;
+	/**
+	 * The plugin's own rows that never travel: the lease, used one-use values, a waiting link code, where its private
+	 * folder is, and the site's change mark (Changes).
+	 */
+	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_nonce_.*)$/';
 
 	/**
 	 * @param array{tables?: string[], columns?: array<string,string[]>} $leave_out Table names without the prefix.
-	 * @param ?\Closure $tick Called between pages, so a long export can keep its lease.
+	 * @param ?\Closure $tick Called after every page (every PAGE rows of a keyless table), so a long export can keep
+	 *                        its lease; the caller decides how often that actually does anything.
 	 */
 	public function __construct(
 		private \mysqli $db,
@@ -222,49 +224,59 @@ final class Export {
 	public function run( ?string $sql_gz, string $fingerprints, string $heading = '' ): array {
 		$stand_ins = $this->stand_ins();
 		$gz        = null;
-		$fp        = fopen( $fingerprints, 'wb' );
+		$fp        = Out::open( $fingerprints );
 		$report    = array( 'tables' => array(), 'not_consistent' => array(), 'not_fingerprinted' => array(), 'left_out' => $this->other_installs() );
 		$this->q( 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ' );
 		$this->q( 'START TRANSACTION WITH CONSISTENT SNAPSHOT' );
 		try {
 			if ( null !== $sql_gz ) {
-				$gz = gzopen( $sql_gz, 'wb6' );
-				gzwrite( $gz, ( '' !== $heading ? "-- {$heading}\n" : '' ) . "SET NAMES utf8mb4;\nSET TIME_ZONE='+00:00';\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" );
+				$gz = new Gzip( $sql_gz, 'database.sql.gz' );
+				$gz->write( ( '' !== $heading ? "-- {$heading}\n" : '' ) . "SET NAMES utf8mb4;\nSET TIME_ZONE='+00:00';\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n" );
 			}
-			fwrite( $fp, '{"format":"mw-fingerprints-1","hash":"' . self::HASH . '","tables":{' );
+			Out::write( $fp, '{"format":"mw-fingerprints-1","hash":"' . self::HASH . '","tables":{', 'fingerprints.json' );
 			$first = true;
 			foreach ( $this->tables() as $table => $engine ) {
 				if ( 'InnoDB' !== $engine ) {
 					$report['not_consistent'][] = $table;
 				}
-				$report['tables'][ $table ] = $this->table( $table, $gz, $fp, $first, $stand_ins[ $table ] ?? array(), $report['not_fingerprinted'] );
+				try {
+					$report['tables'][ $table ] = $this->table( $table, $gz, $fp, $first, $stand_ins[ $table ] ?? array(), $report['not_fingerprinted'] );
+				} catch ( \RuntimeException $e ) {
+					throw new \RuntimeException( "Exporting {$table}: " . $e->getMessage(), 0, $e );
+				}
 			}
-			fwrite( $fp, '},"not_fingerprinted":' . json_encode( $report['not_fingerprinted'], JSON_UNESCAPED_SLASHES ) . "}\n" );
-		} finally {
-			$this->db->query( 'COMMIT' );
-			fclose( $fp );
+			Out::write( $fp, '},"not_fingerprinted":' . Out::json( $report['not_fingerprinted'] ) . "}\n", 'fingerprints.json' );
+		} catch ( \Throwable $e ) {
+			$this->db->query( 'ROLLBACK' );
+			@fclose( $fp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			if ( null !== $gz ) {
-				gzclose( $gz );
+				$gz->abandon();
 			}
+			throw $e;
+		}
+		$this->db->query( 'COMMIT' );
+		Out::close( $fp, 'fingerprints.json' );
+		if ( null !== $gz ) {
+			$gz->close();
 		}
 		return $report;
 	}
 
 	/** One table: its structure, then its rows; its fingerprints as it goes. */
-	private function table( string $table, $gz, $fp, bool &$first, array $stand_ins, array &$not_fingerprinted ): array {
+	private function table( string $table, ?Gzip $gz, $fp, bool &$first, array $stand_ins, array &$not_fingerprinted ): array {
 		$name    = substr( $table, strlen( $this->prefix ) );
 		$columns = $this->columns( $table );
 		$key     = $this->key( $table, $columns );
 		$only    = in_array( $name, (array) ( $this->leave_out['tables'] ?? array() ), true ) || 'mw_pulls' === $name;
 		if ( null !== $gz ) {
 			$create = $this->all( 'SHOW CREATE TABLE ' . Sql::name( $table ), MYSQLI_NUM )[0][1];
-			gzwrite( $gz, "\nDROP TABLE IF EXISTS " . Sql::name( $table ) . ";\n{$create};\n" );
+			$gz->write( "\nDROP TABLE IF EXISTS " . Sql::name( $table ) . ";\n{$create};\n" );
 		}
 		$report = array( 'rows' => 0 ) + ( $only ? array( 'structure_only' => true ) : array() ) + ( $stand_ins ? array( 'columns_left_out' => array_keys( $stand_ins ) ) : array() );
 		if ( null === $key ) {
 			$not_fingerprinted[] = $table;
 		} else {
-			fwrite( $fp, ( $first ? '' : ',' ) . json_encode( $table ) . ':{"key":' . json_encode( $key ) . ',"rows":{' );
+			Out::write( $fp, ( $first ? '' : ',' ) . Out::json( $table ) . ':{"key":' . Out::json( $key ) . ',"rows":{', 'fingerprints.json' );
 			$first = false;
 		}
 		if ( ! $only ) {
@@ -300,7 +312,7 @@ final class Export {
 				$out->add( $r );
 				++$report['rows'];
 				if ( null !== $k ) {
-					fwrite( $fp, ( $fp_rows++ ? ',' : '' ) . json_encode( $k, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ) . ':"' . hash( self::HASH, Sql::serial( $r ) ) . '"' );
+					Out::write( $fp, ( $fp_rows++ ? ',' : '' ) . Out::json( $k ) . ':"' . hash( self::HASH, Sql::serial( $r ) ) . '"', 'fingerprints.json' );
 				}
 			};
 			if ( null !== $key ) {
@@ -311,7 +323,7 @@ final class Export {
 			$out->flush();
 		}
 		if ( null !== $key ) {
-			fwrite( $fp, '}}' );
+			Out::write( $fp, '}}', 'fingerprints.json' );
 		}
 		return $report;
 	}
@@ -348,12 +360,18 @@ final class Export {
 				$this->tick();
 			}
 		}
+		// A read cut off part-way (KILL QUERY, a statement time limit, a lost connection) ends the loop like the last
+		// row does: only the connection's error tells them apart.
+		$errno = $this->db->errno;
+		$error = $this->db->error;
 		$res->free();
+		if ( 0 !== $errno ) {
+			throw new \RuntimeException( "Reading {$table} stopped part-way: {$error}" );
+		}
 	}
 
-	private function tick(): void {
-		if ( null !== $this->tick && time() - $this->since >= 30 ) {
-			$this->since = time();
+	public function tick(): void {
+		if ( null !== $this->tick ) {
 			( $this->tick )();
 		}
 	}
@@ -373,6 +391,9 @@ final class Export {
 		}
 		$rows = $res->fetch_all( $mode );
 		$res->free();
+		if ( 0 !== $this->db->errno ) {
+			throw new \RuntimeException( 'The export\'s read failed: ' . $this->db->error );
+		}
 		return $rows;
 	}
 

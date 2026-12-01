@@ -10,8 +10,8 @@ final class Inserts {
 	private int $rows   = 0;
 	private \Closure $escape;
 
-	/** @param resource|null $gz Null when only fingerprints are wanted. */
-	public function __construct( private $gz, string $table, array $names, private array $types, \mysqli $db ) {
+	/** @param ?Gzip $gz Null when only fingerprints are wanted. */
+	public function __construct( private ?Gzip $gz, string $table, array $names, private array $types, \mysqli $db ) {
 		$this->head   = 'INSERT INTO ' . Sql::name( $table ) . ' (' . implode( ',', array_map( array( Sql::class, 'name' ), $names ) ) . ") VALUES\n";
 		$this->escape = static fn( string $v ): string => $db->real_escape_string( $v );
 	}
@@ -33,7 +33,7 @@ final class Inserts {
 
 	public function flush(): void {
 		if ( $this->rows && null !== $this->gz ) {
-			gzwrite( $this->gz, $this->head . $this->buf . ";\n" );
+			$this->gz->write( $this->head . $this->buf . ";\n" );
 		}
 		$this->buf  = '';
 		$this->rows = 0;

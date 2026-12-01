@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/stream.request/v1",
 	"title": "stream.request",
-	"description": "What a stream answer is asked for: POST {plugin}/stream.php (or the fallback POST /wp-json/managedword/v1/stream) with the pull's token in X-MW-Token and this as the body. list pull is the pull's outputs, by index in this order: 0 database.sql.gz, 1 fingerprints.json, 2 manifest.json, 3 files.json; list files is the entries of the pull's files.json, by index. want is index ranges, inclusive (all of the list when absent). from is where to resume, as the last answer's more frame said. seconds is the time budget (30 when absent, at most 120, and inside the host's own limit); the caller halves it after a failure, never below 5. A path is never taken from a request.",
+	"description": "What a stream answer is asked for: POST {plugin}/stream.php (or the fallback POST /wp-json/managedword/v1/stream) with the pull's token in X-MW-Token and this as the body. list pull is the pull's outputs, by index in this order: 0 database.sql.gz, 1 fingerprints.json, 2 manifest.json, 3 files.json; list files is the entries of the pull's files.json, by index, under the root the pull recorded. want is index ranges, inclusive (all of the list when absent). from is where to resume, as the last answer's more frame said. seconds is the time budget (30 when absent, at most 120, and inside the host's own limit); the caller halves it after a failure, never below 5. A path is never taken from a request.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [

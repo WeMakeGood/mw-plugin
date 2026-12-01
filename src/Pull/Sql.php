@@ -31,13 +31,27 @@ final class Sql {
 		return (bool) preg_match( self::BINARY_RE, $type );
 	}
 
+	public static function float( string $type ): bool {
+		return (bool) preg_match( '/^float\b/i', $type );
+	}
+
 	/**
-	 * How a column is selected. A BIT column read as stored comes as mysqli chooses (a decimal string from mysqlnd,
-	 * bytes from libmysqlclient), and either written in quotes loads as the bytes of that text; read as its number
-	 * (col+0) and written unquoted, it loads as the same bits.
+	 * How a column is selected.
+	 * - A BIT column read as stored comes as mysqli chooses (a decimal string from mysqlnd, bytes from
+	 *   libmysqlclient), and either written in quotes loads as the bytes of that text; read as its number (col+0) and
+	 *   written unquoted, it loads as the same bits.
+	 * - A FLOAT column's text is rounded to 6 significant digits, which loads back as a different value; read as a
+	 *   double (col+0e0: a DOUBLE literal makes the sum a double; CAST AS DOUBLE isn't in MySQL before 8.0.17), its text
+	 *   has enough digits to load back as the same float.
 	 */
 	public static function select( string $col, string $type ): string {
-		return self::bit( $type ) ? self::name( $col ) . '+0 AS ' . self::name( $col ) : self::name( $col );
+		if ( self::bit( $type ) ) {
+			return self::name( $col ) . '+0 AS ' . self::name( $col );
+		}
+		if ( self::float( $type ) ) {
+			return self::name( $col ) . '+0e0 AS ' . self::name( $col );
+		}
+		return self::name( $col );
 	}
 
 	/**
@@ -94,8 +108,9 @@ final class Sql {
 
 	/**
 	 * The key to page a table by: its primary key, otherwise a unique key whose columns are all NOT NULL and none
-	 * generated, approximate (FLOAT, DOUBLE: a bound written as text may not compare equal to the value read) or cut
-	 * to a prefix; null when it has none (it's then read whole, unbuffered).
+	 * generated, approximate (FLOAT, DOUBLE: a bound written as text may not compare equal to the value read), an ENUM
+	 * or SET (ORDER BY sorts them by member number, but a bound compares them as strings, so paging would skip rows) or
+	 * cut to a prefix; null when it has none (it's then read whole, unbuffered).
 	 *
 	 * @param array<int, array{Key_name: string, Non_unique: int|string, Seq_in_index: int|string, Column_name: string, Sub_part: ?string}> $index SHOW INDEX rows.
 	 * @param array<string, array{type: string, nullable: bool, generated: bool}> $columns
@@ -115,7 +130,7 @@ final class Sql {
 			$cols = array();
 			foreach ( $parts as $r ) {
 				$c = $columns[ $r['Column_name'] ] ?? null;
-				if ( null === $c || $c['nullable'] || $c['generated'] || null !== $r['Sub_part'] || preg_match( '/^(float|double|real)\\b/i', $c['type'] ) ) {
+				if ( null === $c || $c['nullable'] || $c['generated'] || null !== $r['Sub_part'] || preg_match( '/^(float|double|real|enum|set)\\b/i', $c['type'] ) ) {
 					continue 2;
 				}
 				$cols[] = (string) $r['Column_name'];

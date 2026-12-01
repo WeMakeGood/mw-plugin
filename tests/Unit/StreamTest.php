@@ -32,7 +32,7 @@ final class StreamTest extends TestCase {
 		file_put_contents( "{$this->root}/wp-content/debug.log", "log\n" );
 		file_put_contents( "{$this->tmp}/outside.txt", 'outside' );
 		symlink( "{$this->tmp}/outside.txt", "{$this->root}/link.txt" );
-		[ $list ] = FileList::walk( $this->root );
+		[ $list ] = FileList::walk( $this->root, array( 'wp-config.php', '**/*.log', '**/.git/' ), 'wp-content/uploads/' );
 		file_put_contents( "{$this->dir}/files.json", json_encode( $list ) );
 		foreach ( array( 'database.sql.gz', 'fingerprints.json', 'manifest.json' ) as $f ) {
 			file_put_contents( "{$this->dir}/{$f}", random_bytes( 300 ) );
@@ -53,17 +53,59 @@ final class StreamTest extends TestCase {
 		return $out;
 	}
 
-	public function test_the_file_list_leaves_out_config_logs_history_links_and_lists_empty_folders(): void {
+	public function test_the_file_list_leaves_out_what_the_caller_names_and_links_and_lists_empty_folders(): void {
 		$list  = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
 		$paths = array_column( $list, 0 );
 		$this->assertSame( array( 'index.php', 'wp-content/plugins/own/own.php', 'wp-content/uploads/big.bin', 'wp-content/uploads/empty/', 'wp-content/uploads/zero.txt' ), $paths );
 		$this->assertSame( array( 'wp-content/uploads/big.bin', 5000, filemtime( "{$this->root}/wp-content/uploads/big.bin" ), 'uploads', FileList::mode( fileperms( "{$this->root}/wp-content/uploads/big.bin" ) ) ), $list[2] );
 		$this->assertMatchesRegularExpression( '/^0[0-7]{3}$/', $list[0][4] );
 		$this->assertTrue( ( new Contracts( dirname( __DIR__, 2 ) . '/contracts' ) )->check( 'files/files', $list )['ok'] );
-		foreach ( array( 'wp-content/mw-private-0123abcd/pull-x/database.sql.gz', 'wp-content/cache/page.html', 'wp-content/updraft/b.zip', 'db.sql.gz', 'x/error_log', '.user.ini', 'wp-content/object-cache.php' ) as $p ) {
-			$this->assertNotNull( FileList::why( $p ), $p );
+		[ $all, $skipped ] = FileList::walk( $this->root );
+		$this->assertContains( 'wp-config.php', array_column( $all, 0 ), 'the plugin leaves nothing out of its own but links, its private folder and what it can\'t read' );
+		$this->assertContains( 'wp-content/debug.log', array_column( $all, 0 ) );
+		$this->assertSame( array( 'link' => 1 ), $skipped );
+		$this->assertSame( 'code', $all[ array_search( 'wp-content/uploads/big.bin', array_column( $all, 0 ), true ) ][3], 'uploads only under the uploads folder named' );
+	}
+
+	public function test_leave_out_patterns_are_globs_on_the_path_from_the_root(): void {
+		$m = static fn( string $glob, string $rel, bool $dir = false ) => FileList::matches( array( FileList::regex( $glob ) ), $rel, $dir );
+		$this->assertTrue( $m( 'wp-config.php', 'wp-config.php' ) );
+		$this->assertFalse( $m( 'wp-config.php', 'sub/wp-config.php' ), 'anchored at the root' );
+		$this->assertTrue( $m( '**/*.log', 'debug.log' ) && $m( '**/*.log', 'a/b/debug.log' ) );
+		$this->assertFalse( $m( '*.log', 'a/debug.log' ), '* stays within a folder name' );
+		$this->assertTrue( $m( 'wp-content/cache/', 'wp-content/cache', true ) );
+		$this->assertFalse( $m( 'wp-content/cache/', 'wp-content/cache' ), 'a pattern ending in / names a folder' );
+		$this->assertTrue( $m( '**/.git/', 'wp-content/plugins/x/.git', true ) );
+		$this->assertTrue( $m( 'wp-content/uploads/20??/', 'wp-content/uploads/2026', true ) );
+		$this->assertTrue( $m( 'a.b+c(d)', 'a.b+c(d)' ) && ! $m( 'a.b', 'axb' ), 'other characters are literal' );
+	}
+
+	public function test_an_unreadable_file_or_folder_is_counted_not_listed(): void {
+		mkdir( "{$this->root}/locked" );
+		file_put_contents( "{$this->root}/locked/inside.txt", 'x' );
+		file_put_contents( "{$this->root}/secret.txt", 'x' );
+		chmod( "{$this->root}/locked", 0 );
+		chmod( "{$this->root}/secret.txt", 0 );
+		try {
+			[ $list, $skipped ] = FileList::walk( $this->root );
+		} finally {
+			chmod( "{$this->root}/locked", 0755 );
+			chmod( "{$this->root}/secret.txt", 0644 );
 		}
-		$this->assertNull( FileList::why( 'wp-content/uploads/2026/photo.jpg' ) );
+		$paths = array_column( $list, 0 );
+		$this->assertNotContains( 'locked/', $paths, 'never listed as an empty folder' );
+		$this->assertNotContains( 'secret.txt', $paths );
+		$this->assertSame( 2, $skipped['unreadable'] );
+	}
+
+	public function test_the_walk_keeps_the_lease_as_it_goes(): void {
+		mkdir( "{$this->root}/many" );
+		for ( $i = 0; $i < 2100; $i++ ) {
+			touch( "{$this->root}/many/f{$i}" );
+		}
+		$ticks = 0;
+		FileList::walk( $this->root, array(), '', array(), array(), static function () use ( &$ticks ) { ++$ticks; } );
+		$this->assertGreaterThanOrEqual( 2, $ticks );
 	}
 
 	public function test_a_stream_read_across_budget_limited_answers_reassembles_every_file_byte_identical(): void {
@@ -99,12 +141,55 @@ final class StreamTest extends TestCase {
 
 	public function test_only_the_lists_own_entries_are_served_and_one_that_leaves_the_site_is_gone(): void {
 		// A files.json changed on disk to point outside the site: the entry resolves outside, so it's gone.
-		file_put_contents( "{$this->dir}/files.json", json_encode( array( array( '../outside.txt', 7, 0, 'code', '0644' ), array( 'link.txt', 7, 0, 'code', '0644' ), array( 'index.php', 6, 0, 'code', '0644' ) ) ) );
+		file_put_contents( "{$this->dir}/files.json", json_encode( array( array( '../outside.txt', 7, 0, 'code', '0644' ), array( 'link.txt', 7, 0, 'code', '0644' ), array( 'index.php', 6, filemtime( "{$this->root}/index.php" ), 'code', '0644' ) ) ) );
 		$r = new StreamReader();
 		$r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'seconds' => 100 ) ) );
 		$this->assertSame( array( 'index.php' ), array_keys( $r->files ) );
 		$this->assertSame( array( 'gone' => array( 'list' => 'files', 'i' => 0 ) ), $r->frames[0] );
 		$this->assertSame( array( 'gone' => array( 'list' => 'files', 'i' => 1 ) ), $r->frames[1] );
+	}
+
+	public function test_a_file_rewritten_in_place_since_the_list_is_changed_in_an_answer_and_on_resume(): void {
+		$list = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
+		$big  = array_search( 'wp-content/uploads/big.bin', array_column( $list, 0 ), true );
+		// The same size, new bytes, a new modification time: the size alone wouldn't show it.
+		$r = new StreamReader();
+		$got = $r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $big, $big ) ), 'seconds' => 2 ) ) );
+		$this->assertSame( 'more', $got[0] );
+		file_put_contents( "{$this->root}/wp-content/uploads/big.bin", random_bytes( 5000 ) );
+		touch( "{$this->root}/wp-content/uploads/big.bin", time() + 60 );
+		$r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $big, $big ) ), 'from' => $got[1], 'seconds' => 2 ) ) );
+		$this->assertSame( array( 'changed' => array( 'list' => 'files', 'i' => $big ) ), end( $r->frames ) === array( 'end' => array() ) ? $r->frames[ count( $r->frames ) - 2 ] : end( $r->frames ) );
+		$fresh = new StreamReader();
+		$fresh->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $big, $big ) ), 'seconds' => 100 ) ) );
+		$this->assertSame( array( array( 'changed' => array( 'list' => 'files', 'i' => $big ) ), array( 'end' => array() ) ), $fresh->frames, 'and from the start' );
+	}
+
+	public function test_the_root_holds_wordpress_its_content_and_its_uploads_wherever_they_are(): void {
+		mkdir( "{$this->tmp}/bedrock/web/wp", 0755, true );
+		mkdir( "{$this->tmp}/bedrock/web/app/uploads", 0755, true );
+		mkdir( "{$this->tmp}/bedrock/web/app/plugins/x/mw-private-abc", 0755, true );
+		mkdir( "{$this->tmp}/bedrock/web/app/mw-private-0123abcd", 0755, true );
+		mkdir( "{$this->tmp}/bedrock/web/mw-private", 0755, true );
+		file_put_contents( "{$this->tmp}/bedrock/web/wp/wp-load.php", '<?php' );
+		file_put_contents( "{$this->tmp}/bedrock/web/app/uploads/a.jpg", 'jpg' );
+		file_put_contents( "{$this->tmp}/bedrock/web/app/mw-private-0123abcd/secret", 's' );
+		$b = realpath( "{$this->tmp}/bedrock" );
+		$l = \ManagedWord\Plugin\Pull\Layout::of( "{$b}/web/wp/", "{$b}/web/app", "{$b}/web/app/uploads" );
+		$this->assertSame( array( 'root' => "{$b}/web", 'wordpress' => 'wp/', 'content' => 'app/', 'uploads' => 'app/uploads/' ), $l );
+		$this->assertSame( array( 'root' => "{$b}/web/wp", 'wordpress' => '', 'content' => 'wp-content/', 'uploads' => 'wp-content/uploads/' ), \ManagedWord\Plugin\Pull\Layout::of( "{$b}/web/wp", "{$b}/web/wp/wp-content", "{$b}/web/wp/wp-content/uploads" ) );
+		[ $list, $skipped ] = FileList::walk( $l['root'], array(), $l['uploads'], array( "{$b}/web/app/mw-private-0123abcd" ), array( "{$b}/web/app", "{$b}/web" ) );
+		$this->assertSame( array( 'app/plugins/x/mw-private-abc/', 'app/uploads/a.jpg', 'wp/wp-load.php' ), array_column( $list, 0 ), 'a plugin\'s own folder of that name is listed; the private folders aren\'t' );
+		$this->assertSame( 'uploads', $list[1][3] );
+		$this->assertSame( 2, $skipped['private'] );
+		$this->assertNull( \ManagedWord\Plugin\Pull\Layout::inside( $l['root'], '../etc' ) );
+		$this->assertNull( \ManagedWord\Plugin\Pull\Layout::inside( $l['root'], '/etc' ) );
+		$this->expectException( \RuntimeException::class );
+		\ManagedWord\Plugin\Pull\Layout::of( "{$b}/web/wp", '/tmp', '/usr' );
+	}
+
+	public function test_messages_name_what_failed_never_where(): void {
+		$this->assertSame( 'Writing <pull>/files.json failed in <root>/wp', \ManagedWord\Plugin\Pull\Out::scrub( "Writing /srv/site/wp-content/mw-private-ab/pull-x/files.json failed in /srv/site/wp", array( 'root' => '/srv/site', 'pull' => '/srv/site/wp-content/mw-private-ab/pull-x' ) ) );
 	}
 
 	public function test_the_crc_is_zlibs_crc32(): void {

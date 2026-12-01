@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/manifest/v1",
 	"title": "manifest",
-	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out, the file list's totals, and the site's own code by component (each with the hash over path NUL sha256 newline of its files in path order, without .git or symbolic links).",
+	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, the layout (where WordPress's folder, its content folder and its uploads are under the pull's root: '' for the root itself, else a path ending in /), each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out of the database and the files, the file list's totals and what it left out by reason (leave_out_files, link, private, unreadable), and the site's own code at each path the caller named in own: the hash over path NUL sha256 newline of its files in path order, without .git or symbolic links, or missing when nothing is there.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -13,11 +13,13 @@
 		"level",
 		"at",
 		"prefix",
+		"layout",
 		"tables",
 		"not_consistent",
 		"not_fingerprinted",
 		"left_out",
 		"leave_out",
+		"leave_out_files",
 		"files",
 		"own"
 	],
@@ -122,8 +124,24 @@
 				},
 				"left_out": {
 					"type": "object",
-					"additionalProperties": {
-						"type": "integer"
+					"additionalProperties": false,
+					"properties": {
+						"leave_out_files": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"link": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"private": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"unreadable": {
+							"type": "integer",
+							"minimum": 0
+						}
 					}
 				}
 			}
@@ -131,29 +149,70 @@
 		"own": {
 			"type": "object",
 			"additionalProperties": {
-				"type": "object",
-				"additionalProperties": false,
-				"required": [
-					"path",
-					"hash",
-					"files",
-					"bytes"
-				],
-				"properties": {
-					"path": {
-						"type": "string"
+				"oneOf": [
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"hash",
+							"files",
+							"bytes"
+						],
+						"properties": {
+							"hash": {
+								"type": "string",
+								"pattern": "^[0-9a-f]{64}$"
+							},
+							"files": {
+								"type": "integer"
+							},
+							"bytes": {
+								"type": "integer"
+							}
+						}
 					},
-					"hash": {
-						"type": "string",
-						"pattern": "^[0-9a-f]{64}$"
-					},
-					"files": {
-						"type": "integer"
-					},
-					"bytes": {
-						"type": "integer"
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"missing"
+						],
+						"properties": {
+							"missing": {
+								"const": true
+							}
+						}
 					}
+				]
+			}
+		},
+		"layout": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"wordpress",
+				"content",
+				"uploads"
+			],
+			"properties": {
+				"wordpress": {
+					"type": "string",
+					"pattern": "^(|.*/)$"
+				},
+				"content": {
+					"type": "string",
+					"pattern": "^(|.*/)$"
+				},
+				"uploads": {
+					"type": "string",
+					"pattern": "^(|.*/)$"
 				}
+			}
+		},
+		"leave_out_files": {
+			"type": "array",
+			"items": {
+				"type": "string"
 			}
 		}
 	}

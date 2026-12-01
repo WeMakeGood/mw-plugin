@@ -2,14 +2,31 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/files/v1",
 	"title": "files",
-	"description": "files.json, a pull's list of the site's files, sorted by path: one entry per file and per empty folder (its path ends in /), as [path from WordPress's folder, size in bytes, modification time in Unix seconds, \"code\" or \"uploads\", permissions as 4 octal digits]. Left out: symbolic links, the plugin's private folder, wp-config.php, .user.ini, the object and page cache drop-ins, the dev guard, caches and upgrade folders, backups and database dumps, repository history (.git) and logs.",
+	"description": "files.json, a pull's list of the site's files under the pull's root (the manifest's layout says where WordPress, its content folder and its uploads are under it), sorted by path: one entry per file and per empty folder (its path ends in /), as [path, size in bytes, modification time in Unix seconds, \"code\" or \"uploads\" (under the uploads folder), permissions as 4 octal digits]. A path that isn't valid UTF-8 is carried as {\"base64\": its bytes}. Left out: what the caller's leave_out_files matched, symbolic links, the plugin's private folder, and anything the plugin couldn't read; the manifest counts each by reason.",
 	"type": "array",
 	"items": {
 		"type": "array",
 		"prefixItems": [
 			{
-				"type": "string",
-				"minLength": 1
+				"oneOf": [
+					{
+						"type": "string",
+						"minLength": 1
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"base64"
+						],
+						"properties": {
+							"base64": {
+								"type": "string",
+								"minLength": 1
+							}
+						}
+					}
+				]
 			},
 			{
 				"type": "integer",

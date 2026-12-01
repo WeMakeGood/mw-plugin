@@ -1,0 +1,6 @@
+{
+	"refused": {
+		"refused": "site_changed",
+		"why": "The site has changed since this pull was made: make a new pull."
+	}
+}

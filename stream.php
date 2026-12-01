@@ -7,6 +7,7 @@
  */
 
 require_once __DIR__ . '/src/Stream/Stream.php';
+require_once __DIR__ . '/src/Pull/Out.php'; // needs nothing of WordPress: the refusals below use it before it loads
 
 use ManagedWord\Plugin\Stream\Stream;
 
@@ -17,7 +18,7 @@ if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) {
 	exit;
 }
 if ( ! preg_match( Stream::TOKEN_RE, $mw_token ) ) {
-	$mw_stream->refuse( 403, 'bad_token', 'No token, or not a token.' );
+	$mw_stream->refuse( 403, 'bad_token', 'No pull has this token.' );
 	exit;
 }
 
@@ -33,6 +34,8 @@ if ( ! function_exists( 'get_option' ) || ! isset( $GLOBALS['wpdb'] ) ) {
 	exit;
 }
 require_once __DIR__ . '/src/Schema.php';
+require_once __DIR__ . '/src/Changes.php';
+require_once __DIR__ . '/src/Pull/FileList.php';
 require_once __DIR__ . '/src/Pull/PrivateDir.php';
 require_once __DIR__ . '/src/Pull/Pull.php';
 
