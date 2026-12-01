@@ -7,9 +7,10 @@
  * A path that isn't valid UTF-8 (a file name in another encoding) is carried as {"base64": the path's bytes}.
  *
  * What's left out is the caller's to say, as glob patterns on a root (leave_out_files). The plugin itself leaves out
- * only its own private folder, symbolic links (a link can point anywhere on the server) and a root inside another
- * (walked as itself). A file or folder it can't read is left out too and counted as unreadable; a folder with
- * something unreadable in it is never listed as empty.
+ * only its own private folder (and any folder named as one, wherever it is), symbolic links (a link can point anywhere
+ * on the server, and is never followed), sockets, pipes and devices, and a root inside another (walked as itself). A
+ * file or folder it can't read, or that goes away while it's read, is left out too; what can't be read is counted as
+ * unreadable, and a folder with something unreadable in it is never listed as empty.
  *
  * A pattern is "root:glob" (the root may be *, every root). The glob is matched against the whole path from the root:
  * * is any run of characters within one folder or file name, ** any run across folders (**\/ also matches no folder),
@@ -23,7 +24,7 @@ namespace ManagedWord\Plugin\Pull;
 
 final class FileList {
 
-	/** The private folder's names (PrivateDir), left out at the content root's top level: an earlier choice included. */
+	/** The private folder's names (PrivateDir), left out wherever a walk meets one: an earlier choice included. */
 	const PRIVATE_RE = '#^mw-private(-[0-9a-f]+)?$#';
 
 	const MAX_WILDCARDS = 8;
@@ -66,57 +67,110 @@ final class FileList {
 		return array( $out, $skipped, $bytes, $unmatched );
 	}
 
-	/** One root's entries, sorted by path, and the files' total size. */
+	/**
+	 * One root's entries, sorted by path, and the files' total size. Walked by hand with lstat and opendir: a link is
+	 * seen as a link and never followed, and a folder or file that goes away part-way (a cache emptied while the pull
+	 * runs) is passed over, not fatal. A folder that can't be opened is counted unreadable and never listed as empty,
+	 * nor is the folder holding it. A folder that turns into a link between being seen and being opened is read no
+	 * further.
+	 */
 	private static function root( string $role, string $root, array $skip, array $patterns, array $private, array &$skipped, array &$matched, ?\Closure $tick ): array {
-		$tainted = array(); // folders with something unreadable in them: never listed as empty
-		$seen    = 0;
-		$filter  = static function ( \SplFileInfo $f ) use ( $role, $root, $skip, $patterns, $private, &$skipped, &$matched, &$tainted, &$seen, $tick ): bool {
-			if ( null !== $tick && 0 === ++$seen % 1000 ) {
-				$tick();
-			}
-			$rel = substr( $f->getPathname(), strlen( $root ) + 1 );
-			if ( $f->isLink() ) {
-				$why = 'link';
-			} elseif ( $f->isDir() && in_array( $f->getRealPath(), $skip, true ) ) {
-				return false; // another root, walked as itself
-			} elseif ( $f->isDir() && ( in_array( $f->getRealPath(), $private, true ) || ( 'content' === $role && ! str_contains( $rel, '/' ) && preg_match( self::PRIVATE_RE, $rel ) ) ) ) {
-				$why = 'private';
-			} elseif ( null !== ( $n = self::match( $patterns, $rel, $f->isDir() ) ) ) {
-				$matched[ $n ] = true;
-				$why           = 'leave_out_files';
-			} elseif ( ! $f->isReadable() || ( $f->isDir() && ! $f->isExecutable() ) ) {
-				$why                       = 'unreadable';
-				$tainted[ dirname( $rel ) ] = true;
-			} else {
-				return true;
-			}
+		$count   = static function ( string $why ) use ( &$skipped ): void {
 			$skipped[ $why ] = ( $skipped[ $why ] ?? 0 ) + 1;
-			return false;
 		};
-		$it      = new \RecursiveIteratorIterator(
-			new \RecursiveCallbackFilterIterator( new \RecursiveDirectoryIterator( $root, \FilesystemIterator::SKIP_DOTS ), $filter ),
-			\RecursiveIteratorIterator::SELF_FIRST // folders too, so empty ones can be found
-		);
 		$entries = array();
-		$dirs    = array();
 		$bytes   = 0;
-		foreach ( $it as $f ) {
-			$rel = substr( $f->getPathname(), strlen( $root ) + 1 );
-			if ( $f->isDir() ) {
-				$dirs[ $rel ] = array( (int) $f->getMTime(), $f->getPerms() );
-			} elseif ( $f->isFile() ) {
-				$size            = (int) $f->getSize();
-				$entries[ $rel ] = array( $role, self::path( $rel ), $size, (int) $f->getMTime(), self::mode( $f->getPerms() ) );
-				$bytes          += $size;
-			}
-			unset( $dirs[ dirname( $rel ) ] ); // a folder with anything in it isn't empty
-		}
-		foreach ( $dirs as $rel => [ $mtime, $perms ] ) {
-			if ( isset( $tainted[ $rel ] ) ) {
-				$skipped['unreadable'] = ( $skipped['unreadable'] ?? 0 ) + 1; // not empty: what's in it couldn't be read
+		$seen    = 0;
+		$stack   = array( array( '', null ) ); // [ folder's path from the root, its own lstat ]
+		while ( $stack ) {
+			[ $dir, $dst ] = array_pop( $stack );
+			$abs           = '' === $dir ? $root : "{$root}/{$dir}";
+			$h             = @opendir( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			clearstatcache( true );
+			if ( false === $h || ( '' !== $dir && realpath( $abs ) !== $abs ) ) {
+				if ( false !== $h ) {
+					closedir( $h );
+				}
+				if ( '' !== $dir ) {
+					$count( false === $h ? 'unreadable' : 'link' );
+				}
 				continue;
 			}
-			$entries[ "{$rel}/" ] = array( $role, self::path( "{$rel}/" ), 0, $mtime, self::mode( $perms ) );
+			$names = array();
+			while ( false !== ( $n = readdir( $h ) ) ) {
+				if ( '.' !== $n && '..' !== $n ) {
+					$names[] = $n;
+				}
+			}
+			closedir( $h );
+			$holds   = false; // anything listed, or a folder to walk
+			$tainted = false; // anything unreadable
+			foreach ( $names as $n ) {
+				if ( null !== $tick && 0 === ++$seen % 1000 ) {
+					$tick();
+				}
+				$rel = '' === $dir ? $n : "{$dir}/{$n}";
+				$p   = "{$root}/{$rel}";
+				$st  = @lstat( $p ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( false === $st ) {
+					continue; // gone since the folder was read
+				}
+				$type = $st['mode'] & 0170000;
+				if ( 0120000 === $type ) {
+					$count( 'link' );
+					continue;
+				}
+				if ( 0040000 === $type ) {
+					$real = realpath( $p );
+					if ( in_array( $real, $skip, true ) ) {
+						continue; // another root, walked as itself
+					}
+					if ( in_array( $real, $private, true ) || preg_match( self::PRIVATE_RE, $n ) ) {
+						$count( 'private' );
+						continue;
+					}
+					$m = self::match( $patterns, $rel, true );
+					if ( null !== $m ) {
+						$matched[ $m ] = true;
+						$count( 'leave_out_files' );
+						continue;
+					}
+					if ( ! is_readable( $p ) || ! is_executable( $p ) ) {
+						$count( 'unreadable' );
+						$tainted = true;
+						continue;
+					}
+					$stack[] = array( $rel, $st );
+					$holds   = true;
+					continue;
+				}
+				if ( 0100000 !== $type ) {
+					$count( 'special' ); // a socket, a pipe, a device
+					continue;
+				}
+				$m = self::match( $patterns, $rel, false );
+				if ( null !== $m ) {
+					$matched[ $m ] = true;
+					$count( 'leave_out_files' );
+					continue;
+				}
+				if ( ! is_readable( $p ) ) {
+					$count( 'unreadable' );
+					$tainted = true;
+					continue;
+				}
+				$entries[ $rel ] = array( $role, self::path( $rel ), (int) $st['size'], (int) $st['mtime'], self::mode( (int) $st['mode'] ) );
+				$bytes          += (int) $st['size'];
+				$holds           = true;
+			}
+			if ( '' === $dir || $holds ) {
+				continue;
+			}
+			if ( $tainted ) {
+				$count( 'unreadable' ); // not empty: what's in it couldn't be read
+				continue;
+			}
+			$entries[ "{$dir}/" ] = array( $role, self::path( "{$dir}/" ), 0, (int) $dst['mtime'], self::mode( (int) $dst['mode'] ) );
 		}
 		ksort( $entries, SORT_STRING );
 		return array( array_values( $entries ), $bytes );

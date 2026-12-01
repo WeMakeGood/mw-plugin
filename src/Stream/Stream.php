@@ -10,7 +10,10 @@
  * their place in Pull::OUTPUTS and the site's files by their place in the pull's own files.json, read through its
  * index (FilesIndex) so an answer reads only the entries it serves. Each file is found under the named root (Layout)
  * the pull recorded, and only when it really is there: within that root and through no link at any level
- * (Layout::resolve); otherwise it's answered as gone.
+ * (Layout::resolve); otherwise it's answered as gone. PHP can't open a file without following links (no O_NOFOLLOW),
+ * so a file is opened first and checked after: the path must still resolve inside its root, through no link, to the
+ * very file that was opened (the same device and inode). A folder swapped for a link between a check and the open
+ * would otherwise serve whatever the link points at.
  *
  * A file that is no longer as files.json lists it (another size or modification time) is answered as changed, before
  * its first part and before each later one, in an answer and on resume: its bytes would no longer be the ones the
@@ -236,7 +239,7 @@ final class Stream {
 					$entry = $index->entry( $i );
 					$rel   = null === $entry ? null : FileList::bytes( $entry[1] );
 					$root  = null === $entry ? null : ( $roots[ (string) $entry[0] ] ?? null );
-					$abs   = null === $rel || ! is_string( $root ) ? null : Layout::resolve( $root, $rel );
+					$abs   = null === $rel || ! is_string( $root ) || preg_match( '#(^|/)\.\.?(/|$)#', rtrim( $rel, '/' ) ) ? null : $root . '/' . rtrim( $rel, '/' );
 				}
 				if ( null === $abs ) {
 					$this->frame( 'gone', $base );
@@ -245,7 +248,7 @@ final class Stream {
 				$named = 'pull' === $list ? array( 'path' => $entry[1] ) : array( 'root' => $entry[0], 'path' => $entry[1] );
 				clearstatcache();
 				if ( 'files' === $list && str_ends_with( (string) FileList::bytes( $entry[1] ), '/' ) ) { // an empty folder: a part of length 0, so the receiver makes it
-					if ( ! is_dir( $abs ) ) {
+					if ( null === Layout::resolve( (string) $root, (string) $rel ) || ! is_dir( $abs ) ) {
 						$this->frame( 'gone', $base );
 						continue;
 					}
@@ -254,8 +257,13 @@ final class Stream {
 					++$parts;
 					continue;
 				}
-				$fh = is_file( $abs ) ? @fopen( $abs, 'rb' ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$fh = @fopen( $abs, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				if ( false === $fh ) {
+					$this->frame( 'gone', $base );
+					continue;
+				}
+				if ( 'files' === $list && ! self::same( $fh, (string) $root, (string) $rel ) ) {
+					fclose( $fh );
 					$this->frame( 'gone', $base );
 					continue;
 				}
@@ -321,6 +329,15 @@ final class Stream {
 			}
 		}
 		return $out;
+	}
+
+	/** Whether an open file is a regular file that its path still resolves to, inside its root, through no link. */
+	private static function same( $fh, string $root, string $rel ): bool {
+		$resolved = Layout::resolve( $root, $rel ); // clears the stat and realpath caches first
+		$open     = fstat( $fh );
+		$there    = null === $resolved ? false : @stat( $resolved ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return false !== $open && false !== $there && 0100000 === ( $open['mode'] & 0170000 )
+			&& $open['dev'] === $there['dev'] && $open['ino'] === $there['ino'];
 	}
 
 	private static function mode( string $path ): string {

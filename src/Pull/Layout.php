@@ -9,6 +9,12 @@
  * WordPress's folder, uploads in wp-content) is left out of the outer walk and walked as itself; two roles that
  * resolve to the same folder are walked once, as the first. A root that doesn't exist (no uploads yet) is missing.
  *
+ * The roots come from the site's own settings (an upload_path of "..", a WP_CONTENT_DIR set wide), so a root is
+ * refused, and its files not walked, when it can only be wrong: the filesystem's root; a content or uploads folder
+ * that holds WordPress's folder, or an uploads folder that holds the content folder (the normal nesting runs the other
+ * way); or the plugin's private folder or a folder inside it. The rest of the site is still pulled, and the manifest
+ * says which root was refused and why, so the caller sees exactly what the pull lacks.
+ *
  * files.json's entries, the stream's parts and the paths a caller names (own, leave_out_files) are all given as a
  * root's name and a path relative to it, written "content:plugins/acme". The manifest says how the roots relate
  * (which is inside which, and where), never their absolute paths.
@@ -39,16 +45,23 @@ final class Layout {
 	/**
 	 * What to walk, and what the manifest says of each root.
 	 *
-	 * @param array<string, ?string> $roots roots()
+	 * @param array<string, ?string> $roots   roots()
+	 * @param string                 $private The plugin's private folder ('' when it has none yet).
 	 * @return array{walk: array<string, array{path: string, skip: string[]}>, manifest: array<string, array<string,mixed>>}
 	 */
-	public static function plan( array $roots ): array {
+	public static function plan( array $roots, string $private = '' ): array {
 		$walk     = array();
 		$manifest = array();
+		$private  = '' === $private ? '' : rtrim( realpath( $private ) ?: $private, '/' );
 		foreach ( self::ROLES as $role ) {
 			$path = $roots[ $role ] ?? null;
 			if ( null === $path ) {
 				$manifest[ $role ] = array( 'missing' => true );
+				continue;
+			}
+			$why = self::refused( $role, $path, $roots, $private );
+			if ( null !== $why ) {
+				$manifest[ $role ] = array( 'refused' => $why );
 				continue;
 			}
 			$same = array_search( $path, array_column( $walk, 'path', 'role' ), true );
@@ -77,6 +90,24 @@ final class Layout {
 		return array( 'walk' => $walk, 'manifest' => $manifest );
 	}
 
+	/** Why a root can only be wrong, or null. */
+	public static function refused( string $role, string $path, array $roots, string $private ): ?string {
+		$holds = static fn( ?string $outer, ?string $inner ): bool => null !== $outer && null !== $inner && $outer !== $inner && str_starts_with( $inner . '/', $outer . '/' );
+		if ( '/' === $path || '' === $path ) {
+			return "It is the filesystem's root.";
+		}
+		if ( '' !== $private && ( $path === $private || $holds( $private, $path ) ) ) {
+			return "It is the plugin's private folder, or inside it.";
+		}
+		if ( 'wordpress' !== $role && $holds( $path, $roots['wordpress'] ?? null ) ) {
+			return "It holds WordPress's folder.";
+		}
+		if ( 'uploads' === $role && $holds( $path, $roots['content'] ?? null ) ) {
+			return 'It holds the content folder.';
+		}
+		return null;
+	}
+
 	/** "content:plugins/acme" as [ role, path ], or null when it isn't one. The role may be * (every root) where allowed. */
 	public static function parse( string $spec, bool $any = false ): ?array {
 		if ( ! preg_match( '#^(wordpress|content|uploads' . ( $any ? '|\*' : '' ) . '):(.+)$#s', $spec, $m ) || str_starts_with( $m[2], '/' ) ) {
@@ -90,8 +121,9 @@ final class Layout {
 	 * level (its real path is exactly the root's and the path joined). Null otherwise, or when it doesn't exist.
 	 */
 	public static function resolve( string $root, string $rel ): ?string {
+		clearstatcache( true ); // the realpath cache too: a folder swapped for a link must be seen as one
 		$rel = rtrim( $rel, '/' );
-		if ( '' === $rel || str_starts_with( $rel, '/' ) || preg_match( '#(^|/)\.\.?(/|$)#', $rel ) ) {
+		if ( '' === $rel || str_starts_with( $rel, '/' ) || str_contains( $rel, "\0" ) || preg_match( '#(^|/)\.\.?(/|$)#', $rel ) ) {
 			return null;
 		}
 		$abs  = $root . '/' . $rel;

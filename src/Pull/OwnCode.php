@@ -2,7 +2,7 @@
 /**
  * The hash of a piece of the site's own code (a custom plugin or theme, a file): SHA-256 over "path\0sha256\n" for
  * each file, in path order, with a repository's history (.git), symbolic links and the plugin's private folder (its
- * pulls) left out. It changes when a file is added, removed or edited, and not when a file is only touched. A file it
+ * pulls, and any folder named as one) left out. It changes when a file is added, removed or edited, and not when a file is only touched. A file it
  * can't read is counted as unreadable and left out of the hash, so the hash says what it covers.
  */
 
@@ -23,25 +23,37 @@ final class OwnCode {
 		if ( is_file( $path ) ) {
 			$files[ basename( $path ) ] = $path;
 		} else {
-			$it = new \RecursiveIteratorIterator(
-				new \RecursiveCallbackFilterIterator(
-					new \RecursiveDirectoryIterator( $path, \FilesystemIterator::SKIP_DOTS ),
-					static function ( \SplFileInfo $f ) use ( $private, &$unreadable ): bool {
-						if ( $f->isLink() || ( $f->isDir() && ( '.git' === $f->getFilename() || in_array( $f->getRealPath(), $private, true ) ) ) ) {
-							return false;
-						}
-						if ( ! $f->isReadable() || ( $f->isDir() && ! $f->isExecutable() ) ) {
-							++$unreadable;
-							return false;
-						}
-						return true;
-					}
-				)
-			);
-			foreach ( $it as $f ) {
-				if ( $f->isFile() ) {
-					$files[ substr( $f->getPathname(), strlen( $path ) + 1 ) ] = $f->getPathname();
+			$stack = array( '' ); // walked by hand, as FileList does: links never followed, nothing gone part-way is fatal
+			while ( $stack ) {
+				$dir = array_pop( $stack );
+				$h   = @opendir( '' === $dir ? $path : "{$path}/{$dir}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( false === $h ) {
+					$unreadable += '' === $dir ? 0 : 1;
+					continue;
 				}
+				while ( false !== ( $n = readdir( $h ) ) ) {
+					if ( '.' === $n || '..' === $n ) {
+						continue;
+					}
+					$rel = '' === $dir ? $n : "{$dir}/{$n}";
+					$st  = @lstat( "{$path}/{$rel}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+					if ( false === $st || 0120000 === ( $st['mode'] & 0170000 ) ) {
+						continue; // gone, or a link
+					}
+					if ( 0040000 === ( $st['mode'] & 0170000 ) ) {
+						if ( '.git' === $n || preg_match( FileList::PRIVATE_RE, $n ) || in_array( realpath( "{$path}/{$rel}" ), $private, true ) ) {
+							continue;
+						}
+						if ( ! is_readable( "{$path}/{$rel}" ) || ! is_executable( "{$path}/{$rel}" ) ) {
+							++$unreadable;
+							continue;
+						}
+						$stack[] = $rel;
+					} elseif ( 0100000 === ( $st['mode'] & 0170000 ) ) {
+						$files[ $rel ] = "{$path}/{$rel}";
+					}
+				}
+				closedir( $h );
 			}
 		}
 		ksort( $files, SORT_STRING );

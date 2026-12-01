@@ -288,6 +288,139 @@ final class StreamTest extends TestCase {
 		$this->assertNull( Stream::invalid( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array_fill( 0, 100, array( 0, 0 ) ) ) ) );
 	}
 
+	/** The review's probe: a folder swapped back and forth for a link out of the root while files are streamed. */
+	public function test_a_folder_swapped_for_a_link_never_serves_what_the_link_points_at(): void {
+		if ( ! function_exists( 'pcntl_fork' ) ) {
+			$this->markTestSkipped( 'Needs pcntl to swap the folder while streaming.' );
+		}
+		$t = "{$this->tmp}/race";
+		mkdir( "{$t}/secret", 0755, true );
+		mkdir( "{$t}/wp/a", 0755, true );
+		mkdir( "{$t}/pd" );
+		file_put_contents( "{$t}/secret/f.txt", 'OUTSIDE!' );
+		file_put_contents( "{$t}/wp/a/f.txt", 'inside!!' );
+		touch( "{$t}/secret/f.txt", 1700000000 );
+		touch( "{$t}/wp/a/f.txt", 1700000000 );
+		$roots = Layout::roots( "{$t}/wp", "{$t}/none", "{$t}/none" );
+		FilesIndex::write( "{$t}/pd/files.json", "{$t}/pd/files.idx", FileList::walk( Layout::plan( $roots )['walk'] )[0] );
+		symlink( "{$t}/secret", "{$t}/lnk" );
+		$pid = pcntl_fork();
+		if ( 0 === $pid ) {
+			$end = microtime( true ) + 3;
+			while ( microtime( true ) < $end ) {
+				rename( "{$t}/wp/a", "{$t}/wp/a_real" );
+				rename( "{$t}/lnk", "{$t}/wp/a" );
+				rename( "{$t}/wp/a", "{$t}/lnk" );
+				rename( "{$t}/wp/a_real", "{$t}/wp/a" );
+			}
+			exit( 0 );
+		}
+		$count = array( 'inside' => 0, 'outside' => 0, 'gone' => 0 );
+		$end   = microtime( true ) + 2.5;
+		for ( $n = 0; $n < 3000 && microtime( true ) < $end; $n++ ) { // bounded: the test suite's Patchwork wraps every file call
+			$o = '';
+			( new Stream( static fn() => null, static function ( string $s ) use ( &$o ) { $o .= $s; } ) )->send( array( 'list' => 'files' ), "{$t}/pd", $roots );
+			$count[ str_contains( $o, 'OUTSIDE!' ) ? 'outside' : ( str_contains( $o, 'inside!!' ) ? 'inside' : 'gone' ) ]++;
+		}
+		pcntl_waitpid( $pid, $status );
+		$this->assertSame( 0, $count['outside'], json_encode( $count ) );
+		$this->assertGreaterThan( 0, $count['inside'], 'and the real file is still served when it\'s there: ' . json_encode( $count ) );
+	}
+
+	/** The review's churn: folders made and removed while the walk runs. */
+	public function test_folders_removed_while_walking_never_fail_the_walk(): void {
+		if ( ! function_exists( 'pcntl_fork' ) ) {
+			$this->markTestSkipped( 'Needs pcntl to churn folders while walking.' );
+		}
+		$t = "{$this->tmp}/churn";
+		mkdir( "{$t}/wp/wp-content/cache", 0755, true );
+		for ( $i = 0; $i < 2000; $i++ ) {
+			file_put_contents( "{$t}/wp/f{$i}", 'x' );
+		}
+		$pid = pcntl_fork();
+		if ( 0 === $pid ) {
+			$end = microtime( true ) + 3;
+			while ( microtime( true ) < $end ) {
+				for ( $j = 0; $j < 50; $j++ ) {
+					@mkdir( "{$t}/wp/wp-content/cache/d{$j}" );
+					@file_put_contents( "{$t}/wp/wp-content/cache/d{$j}/p", 'x' );
+				}
+				for ( $j = 0; $j < 50; $j++ ) {
+					@unlink( "{$t}/wp/wp-content/cache/d{$j}/p" );
+					@rmdir( "{$t}/wp/wp-content/cache/d{$j}" );
+				}
+			}
+			exit( 0 );
+		}
+		$walks = 0;
+		$fails = array();
+		$end   = microtime( true ) + 2.5;
+		while ( $walks < 40 && microtime( true ) < $end ) {
+			++$walks;
+			try {
+				FileList::walk( Layout::plan( Layout::roots( "{$t}/wp", "{$t}/wp/wp-content", "{$t}/nope" ) )['walk'] );
+			} catch ( \Throwable $e ) {
+				$fails[] = get_class( $e );
+			}
+		}
+		pcntl_waitpid( $pid, $status );
+		$this->assertGreaterThan( 5, $walks );
+		$this->assertSame( array(), $fails );
+	}
+
+	/** Roots the site's settings made wrong are refused; the rest is still listed. */
+	public function test_a_root_that_can_only_be_wrong_is_refused_and_its_files_never_listed(): void {
+		$b = "{$this->tmp}/home";
+		foreach ( array( '.ssh/id_rsa', 'public_html/index.php', 'public_html/wp-content/plugins/p.php', 'private/pull-1/database.sql.gz' ) as $f ) {
+			@mkdir( dirname( "{$b}/{$f}" ), 0755, true );
+			file_put_contents( "{$b}/{$f}", $f );
+		}
+		$b    = realpath( $b );
+		$wp   = "{$b}/public_html";
+		$want = array(
+			// upload_path = '..': uploads is the home folder, holding WordPress's
+			'uploads holds wordpress' => array( array( $wp, "{$wp}/wp-content", "{$wp}/.." ), '', array( 'uploads' => "It holds WordPress's folder." ) ),
+			// WP_CONTENT_DIR set to the home folder
+			'content holds wordpress' => array( array( $wp, $b, "{$wp}/wp-content/uploads" ), '', array( 'content' => "It holds WordPress's folder." ) ),
+			// uploads set to the parent of a content folder beside WordPress
+			'uploads holds content'   => array( array( "{$b}/public_html", "{$b}/private/..//public_html/wp-content", "{$b}/public_html/wp-content/.." ), '', array( 'uploads' => 'It holds the content folder.' ) ),
+			// uploads pointed into the plugin's private folder
+			'inside private'          => array( array( $wp, "{$wp}/wp-content", "{$b}/private/pull-1" ), "{$b}/private", array( 'uploads' => "It is the plugin's private folder, or inside it." ) ),
+		);
+		foreach ( $want as $name => [ $dirs, $private, $refused ] ) {
+			$plan = Layout::plan( Layout::roots( ...$dirs ), $private );
+			foreach ( $refused as $role => $why ) {
+				$this->assertSame( array( 'refused' => $why ), $plan['manifest'][ $role ], $name );
+				$this->assertArrayNotHasKey( $role, $plan['walk'], $name );
+			}
+			[ $list ] = FileList::walk( $plan['walk'] );
+			$names    = $this->names( $list );
+			$this->assertEmpty( preg_grep( '#id_rsa|database\.sql#', $names ), "{$name}: " . json_encode( $names ) );
+		}
+		$this->assertSame( array( 'refused' => "It is the filesystem's root." ), Layout::plan( Layout::roots( '/', "{$wp}/wp-content", "{$wp}/wp-content/uploads" ) )['manifest']['wordpress'] );
+	}
+
+	public function test_every_folder_named_as_a_private_folder_is_left_out_wherever_it_is(): void {
+		foreach ( array( 'mw-private/pull-x/db', 'wp-content/mw-private-0a1b/pull-y/db', 'wp-content/plugins/own/mw-private-ff/z' ) as $f ) {
+			@mkdir( dirname( "{$this->root}/{$f}" ), 0755, true );
+			file_put_contents( "{$this->root}/{$f}", 'secret' );
+		}
+		[ $list, $skipped ] = FileList::walk( Layout::plan( $this->roots )['walk'] );
+		$this->assertEmpty( preg_grep( '#mw-private#', $this->names( $list ) ) );
+		$this->assertSame( 3, $skipped['private'] );
+		$this->assertSame( OwnCode::hash( "{$this->root}/wp-content/plugins/own" )['files'], 1, 'nor hashed as own code' );
+	}
+
+	public function test_sockets_and_pipes_are_left_out(): void {
+		if ( ! function_exists( 'posix_mkfifo' ) ) {
+			$this->markTestSkipped( 'Needs posix to make a pipe.' );
+		}
+		posix_mkfifo( "{$this->root}/pipe", 0644 );
+		[ $list, $skipped ] = FileList::walk( Layout::plan( $this->roots )['walk'] );
+		$this->assertNotContains( 'wordpress:pipe', $this->names( $list ) );
+		$this->assertSame( 1, $skipped['special'] );
+	}
+
 	public function test_the_crc_is_zlibs_crc32(): void {
 		$this->assertSame( sprintf( '%08x', crc32( 'The quick brown fox' ) ), hash( 'crc32b', 'The quick brown fox' ) );
 		$this->assertSame( '00000000', hash( 'crc32b', '' ) );

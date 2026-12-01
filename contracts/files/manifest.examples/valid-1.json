@@ -54,6 +54,9 @@
 		},
 		"content:themes/gone": {
 			"missing": true
+		},
+		"uploads:x": {
+			"refused": true
 		}
 	},
 	"leave_out_files": [
@@ -69,10 +72,7 @@
 			}
 		},
 		"uploads": {
-			"within": {
-				"root": "content",
-				"path": "uploads/"
-			}
+			"refused": "It holds WordPress's folder."
 		}
 	},
 	"leave_out_files_unmatched": [

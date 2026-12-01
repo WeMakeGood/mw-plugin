@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/manifest/v1",
 	"title": "manifest",
-	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, the roots (for each of wordpress, content and uploads: {} when it's walked on its own, within another root at a path, the same folder as another, or missing; never an absolute path), each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out of the database and the files, the leave_out_files patterns that matched nothing, the file list's totals and what it left out by reason (leave_out_files, link, private, unreadable), and the site's own code at each root:path the caller named in own: the hash over path NUL sha256 newline of its files in path order, without .git, symbolic links or the plugin's private folder, with how many files it couldn't read, or missing when nothing is there.",
+	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, the roots (for each of wordpress, content and uploads: {} when it's walked on its own, within another root at a path, the same folder as another, missing, or refused with why: the site's settings made it the filesystem's root, a content or uploads folder holding WordPress's folder, an uploads folder holding the content folder, or the plugin's private folder or inside it; a refused root's files aren't listed, and the rest of the site is; never an absolute path), each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out of the database and the files, the leave_out_files patterns that matched nothing, the file list's totals and what it left out by reason (leave_out_files, link, private, unreadable), and the site's own code at each root:path the caller named in own: the hash over path NUL sha256 newline of its files in path order, without .git, symbolic links or the plugin's private folder, with how many files it couldn't read, missing when nothing is there, or refused when its root is.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -142,6 +142,10 @@
 						"unreadable": {
 							"type": "integer",
 							"minimum": 0
+						},
+						"special": {
+							"type": "integer",
+							"minimum": 0
 						}
 					}
 				}
@@ -184,6 +188,18 @@
 						],
 						"properties": {
 							"missing": {
+								"const": true
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"refused"
+						],
+						"properties": {
+							"refused": {
 								"const": true
 							}
 						}
@@ -273,6 +289,19 @@
 									}
 								}
 							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"refused"
+							],
+							"properties": {
+								"refused": {
+									"type": "string",
+									"maxLength": 200
+								}
+							}
 						}
 					]
 				},
@@ -340,6 +369,19 @@
 									}
 								}
 							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"refused"
+							],
+							"properties": {
+								"refused": {
+									"type": "string",
+									"maxLength": 200
+								}
+							}
 						}
 					]
 				},
@@ -405,6 +447,19 @@
 											"pattern": "^.+/$"
 										}
 									}
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"refused"
+							],
+							"properties": {
+								"refused": {
+									"type": "string",
+									"maxLength": 200
 								}
 							}
 						}

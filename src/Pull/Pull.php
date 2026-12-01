@@ -226,12 +226,16 @@ final class Pull {
 				$db->close();
 			}
 			$private = array( PrivateDir::path( false ) );
-			$plan    = Layout::plan( $roots );
+			$plan    = Layout::plan( $roots, $private[0] );
 			[ $list, $skipped, $bytes, $unmatched ] = FileList::walk( $plan['walk'], (array) ( $args['leave_out_files'] ?? array() ), $private, $tick );
 			FilesIndex::write( "{$dir}/files.json", "{$dir}/files.idx", $list );
 			$own = array();
 			foreach ( (array) ( $args['own'] ?? array() ) as $spec ) {
-				$p            = Layout::parse( (string) $spec );
+				$p = Layout::parse( (string) $spec );
+				if ( null !== $p && isset( $plan['manifest'][ $p[0] ]['refused'] ) ) {
+					$own[ $spec ] = array( 'refused' => true ); // its root is refused, so nothing under it is read
+					continue;
+				}
 				$abs          = null !== $p && null !== ( $roots[ $p[0] ] ?? null ) ? Layout::resolve( $roots[ $p[0] ], $p[1] ) : null;
 				$own[ $spec ] = null === $abs ? array( 'missing' => true ) : OwnCode::hash( $abs, $tick, $private );
 			}
