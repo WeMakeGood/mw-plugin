@@ -1,0 +1,14 @@
+{
+	"files": [
+		{
+			"n": 1,
+			"root": "uploads",
+			"path": "2026/12",
+			"op": "put",
+			"expect": "empty",
+			"size": 1,
+			"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"mode": "0644"
+		}
+	]
+}

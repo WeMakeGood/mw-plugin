@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/release-manifest/v1",
 	"title": "release-manifest",
-	"description": "A release's manifest, pushed into the site as the release's unit 0 after release.create (which takes only its summary), and checked when it's all there: Staging's work, rebased onto live, as every change it makes, each numbered n (once across rows, files and code; made in n order within each kind, rows first, then files, then code, and reversed in the opposite order). rows: a table (without the site's prefix), a key as fingerprints.json writes it, and op: insert (expect \"absent\"; values give at least the key's columns, making the same key; when IDs were reserved for its table, its counter column lies in that range, or it's refused as outside_reservation), update (expect the row's fingerprint, by the pull's rule; values give the columns it sets, never another value for a key column), delete (expect its fingerprint; no values). A value is a string as the dump writes it (binary or spatial as 0x and hex, BIT as its decimal number) or null; generated columns are never given. The table must be this install's, have a usable key, not be one of the plugin's own, and be InnoDB (a release's rows are applied in one transaction; another engine is refused as not_transactional). files: a root and a path, op put (size, sha256 and mode of the new file, whose bytes are pushed; expect the file there now, {size, sha256}, or \"absent\") or delete (expect the file there now). code: a folder of the site's own code (never the Managed Word plugin's), op replace (expect its own-code hash now; hash and files of the new folder, each file pushed), add (expect \"absent\"; hash and files) or remove (expect its hash now); hash is the own-code hash of the files given (SHA-256 over path NUL sha256 newline, in path order). after: actions from a fixed set, run once the release is in (and again after it's reversed): recount_terms (the term_taxonomy IDs named, or all), flush_cache (always run anyway), flush_rewrite (the stored rewrite rules dropped, rebuilt on the next request), delete_transients (the names given). A table with a trigger, or a foreign key (it as parent or child) that cascades or sets NULL, is refused as cascades. Never touched, refused as bad_manifest: the Managed Word plugin's own folder, tables and options (an option name compared as the column compares it: case and trailing spaces ignored); any path part named as the plugin's working or private folders (.mw-*, mw-private*); WordPress itself (wordpress:wp-admin/, wordpress:wp-includes/, and core's files at WordPress's top, wp-config.php among them: WordPress changes come through updates). Other site files (.htaccess, robots.txt) are allowed. A code change is a folder directly in a plugins, themes or mu-plugins folder. Everything is checked again at release.apply, against the site as it is then. Anything else is refused as bad_manifest, with each change's problem named. A single file of code (a loader in mu-plugins, a file inside a plugin) may come as a file change, with its own expect, like any file: the plugin doesn't judge what code a release carries. Its review (our team's, and the approval of the owner or their approver) is the boundary for that.",
+	"description": "A release's manifest, pushed into the site as the release's unit 0 after release.create (which takes only its summary), and checked when it's all there: Staging's work, rebased onto live, as every change it makes, each numbered n (once across rows, files and code; made in n order within each kind, rows first, then files, then code, and reversed in the opposite order). rows: a table (without the site's prefix), a key as fingerprints.json writes it, and op: insert (expect \"absent\"; values give at least the key's columns, making the same key; when IDs were reserved for its table, its counter column lies in that range, or it's refused as outside_reservation), update (expect the row's fingerprint, by the pull's rule; values give the columns it sets, never another value for a key column), delete (expect its fingerprint; no values). A value is a string as the dump writes it (binary or spatial as 0x and hex, BIT as its decimal number) or null; generated columns are never given. The table must be this install's, have a usable key, not be one of the plugin's own, and be InnoDB (a release's rows are applied in one transaction; another engine is refused as not_transactional). files: a root and a path, op rmdir (a folder removed once it's empty: expect \"empty\"; refused as changed if it's gone, or holds anything the release's earlier changes, by n, don't remove; used, innermost first, to undo the folders a put made, which release.get gives as after.made) or put (size, sha256 and mode of the new file, whose bytes are pushed; expect the file there now, {size, sha256}, or \"absent\") or delete (expect the file there now). code: a folder of the site's own code (never the Managed Word plugin's), op replace (expect its own-code hash now; hash and files of the new folder, each file pushed), add (expect \"absent\"; hash and files) or remove (expect its hash now); hash is the own-code hash of the files given (SHA-256 over path NUL sha256 newline, in path order). after: actions from a fixed set, run once the release is in (and again after it's reversed): recount_terms (the term_taxonomy IDs named, or all), flush_cache (always run anyway), flush_rewrite (the stored rewrite rules dropped, rebuilt on the next request), delete_transients (the names given). A table with a trigger, or a foreign key (it as parent or child) that cascades or sets NULL, is refused as cascades. Never touched, refused as bad_manifest: the Managed Word plugin's own folder, tables and options (an option name compared as the column compares it: case and trailing spaces ignored); any path part named as the plugin's working or private folders (.mw-*, mw-private*); WordPress itself (wordpress:wp-admin/, wordpress:wp-includes/, and core's files at WordPress's top, wp-config.php among them: WordPress changes come through updates). Other site files (.htaccess, robots.txt) are allowed. A code change is a folder directly in a plugins, themes or mu-plugins folder. Everything is checked again at release.apply, against the site as it is then. Anything else is refused as bad_manifest, with each change's problem named. A single file of code (a loader in mu-plugins, a file inside a plugin) may come as a file change, with its own expect, like any file: the plugin doesn't judge what code a release carries. Its review (our team's, and the approval of the owner or their approver) is the boundary for that.",
 	"type": "object",
 	"additionalProperties": false,
 	"properties": {
@@ -178,7 +178,8 @@
 					"op": {
 						"enum": [
 							"put",
-							"delete"
+							"delete",
+							"rmdir"
 						]
 					},
 					"expect": {
@@ -203,6 +204,9 @@
 										"pattern": "^[0-9a-f]{64}$"
 									}
 								}
+							},
+							{
+								"const": "empty"
 							}
 						]
 					},
@@ -237,7 +241,12 @@
 							"properties": {
 								"size": true,
 								"sha256": true,
-								"mode": true
+								"mode": true,
+								"expect": {
+									"not": {
+										"const": "empty"
+									}
+								}
 							}
 						}
 					},
@@ -281,6 +290,50 @@
 							"properties": {
 								"expect": {
 									"type": "object"
+								}
+							}
+						}
+					},
+					{
+						"if": {
+							"properties": {
+								"op": {
+									"const": "rmdir"
+								}
+							}
+						},
+						"then": {
+							"not": {
+								"anyOf": [
+									{
+										"required": [
+											"size"
+										],
+										"properties": {
+											"size": true
+										}
+									},
+									{
+										"required": [
+											"sha256"
+										],
+										"properties": {
+											"sha256": true
+										}
+									},
+									{
+										"required": [
+											"mode"
+										],
+										"properties": {
+											"mode": true
+										}
+									}
+								]
+							},
+							"properties": {
+								"expect": {
+									"const": "empty"
 								}
 							}
 						}

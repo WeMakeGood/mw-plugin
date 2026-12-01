@@ -850,7 +850,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'Our winter hours', $by[1]['after']['values']['post_title'] );
 		$this->assertSame( array( 'absent' => true ), $by[2]['before'], 'an insert found nothing' );
 		$this->assertSame( array( 'size' => 14, 'sha256' => hash( 'sha256', "the old flyer\n" ), 'mode' => $mode, 'kept' => true ), $by[7]['before'] );
-		$this->assertSame( array( 'size' => 22, 'sha256' => hash( 'sha256', "the new flyer, larger\n" ), 'mode' => '0664' ), $by[7]['after'] );
+		$this->assertSame( array( 'size' => 22, 'sha256' => hash( 'sha256', "the new flyer, larger\n" ), 'mode' => '0664', 'made' => array() ), $by[7]['after'] );
 		$this->assertSame( array( 'hash' => $manifest['code'][0]['expect'], 'kept' => true ), $by[9]['before'] );
 		$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $got['read_token'] );
 		$this->assertSame( Pull::stream_urls(), $got['stream'] ?? null, 'where to read them, with the token' );
@@ -1238,5 +1238,36 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		} finally {
 			$this->live( "RENAME TABLE {$wpdb->prefix}mw_release_list_away TO {$wpdb->prefix}mw_release_list" );
 		}
+	}
+
+	/** release.get says which folders a change made; an undo removes them with rmdir, each only while it's empty. */
+	public function test_an_undo_removes_the_folders_a_put_made_with_rmdir(): void {
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$this->ok( 'release.apply', array( 'release' => $id ) );
+		$by = array_column( $this->ok( 'release.get', array( 'release' => $id ) )['changes'], null, 'n' );
+		$this->assertSame( array( 'mw-release-test/2026', 'mw-release-test/2026/12' ), $by[6]['after']['made'] ?? null, 'the folders change 6 made, outermost first' );
+		$this->assertSame( array(), $by[9]['after']['made'] ?? null, 'a code replace made none' );
+		$new = "a new flyer\n";
+		// A folder that isn't empty isn't removed: the whole undo is refused, and nothing changes.
+		$early = $this->release( array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => 'mw-release-test/2026/12', 'op' => 'rmdir', 'expect' => 'empty' ) ) ), array() );
+		$got   = $this->ok( 'release.apply', array( 'release' => $early ) );
+		$this->assertSame( array( 'failed', 'changed' ), array( $got['state'], $got['refusals'][0]['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertFileExists( "{$this->uploads}/2026/12/new.txt" );
+		// The undo: the file deleted, then the folders it was in, innermost first.
+		$undo = $this->release( array( 'files' => array(
+			array( 'n' => 1, 'root' => 'uploads', 'path' => 'mw-release-test/2026/12/new.txt', 'op' => 'delete', 'expect' => array( 'size' => strlen( $new ), 'sha256' => hash( 'sha256', $new ) ) ),
+			array( 'n' => 2, 'root' => 'uploads', 'path' => 'mw-release-test/2026/12', 'op' => 'rmdir', 'expect' => 'empty' ),
+			array( 'n' => 3, 'root' => 'uploads', 'path' => 'mw-release-test/2026', 'op' => 'rmdir', 'expect' => 'empty' ),
+		) ), array() );
+		$got = $this->ok( 'release.apply', array( 'release' => $undo ) );
+		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+		$this->assertDirectoryDoesNotExist( "{$this->uploads}/2026" );
+		$by = array_column( $this->ok( 'release.get', array( 'release' => $undo ) )['changes'], null, 'n' );
+		$this->assertSame( array( array( 'folder' => true ), array( 'absent' => true ) ), array( $by[2]['before'], $by[2]['after'] ) );
+		// The plugin's own reversal of that undo puts the folders back (and the file), as they were.
+		$this->assertSame( array( 1 => 'reversed', 2 => 'reversed', 3 => 'reversed' ), $this->undo( $undo ) );
+		$this->assertSame( $new, file_get_contents( "{$this->uploads}/2026/12/new.txt" ) );
 	}
 }

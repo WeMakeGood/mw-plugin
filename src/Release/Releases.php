@@ -488,13 +488,17 @@ final class Releases {
 		if ( 'row' === $c['kind'] ) {
 			return array( 'fingerprint' => (string) $v['fingerprint'], 'values' => (object) (array) $v['values'] );
 		}
+		$made = $before ? array() : array( 'made' => array_values( array_map( 'strval', (array) ( $v['made'] ?? array() ) ) ) ); // the folders it made, outermost first
 		if ( 'file' === $c['kind'] ) {
-			return array( 'size' => (int) $v['size'], 'sha256' => (string) $v['sha256'], 'mode' => (string) ( $v['mode'] ?? '0644' ) ) + ( $before ? array( 'kept' => is_file( "{$dir}/kept/{$c['n']}" ) ) : array() );
+			if ( isset( $v['folder'] ) ) {
+				return array( 'folder' => true ); // an empty folder, which an rmdir removed
+			}
+			return array( 'size' => (int) $v['size'], 'sha256' => (string) $v['sha256'], 'mode' => (string) ( $v['mode'] ?? '0644' ) ) + ( $before ? array( 'kept' => is_file( "{$dir}/kept/{$c['n']}" ) ) : $made );
 		}
 		if ( 'absent' === ( $v['hash'] ?? '' ) ) {
 			return array( 'absent' => true );
 		}
-		return array( 'hash' => (string) $v['hash'] ) + ( $before ? array( 'kept' => is_dir( "{$dir}/kept/{$c['n']}" ) || null !== self::beside( $id, $c ) ) : array() );
+		return array( 'hash' => (string) $v['hash'] ) + ( $before ? array( 'kept' => is_dir( "{$dir}/kept/{$c['n']}" ) || null !== self::beside( $id, $c ) ) : $made );
 	}
 
 	/** The folder a code change kept beside its place (on another device than the private folder), when it's there. */

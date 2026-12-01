@@ -56,6 +56,27 @@ final class Files {
 		return null === $sum ? array( 'other' ) : array( 'file', $sum[1], $sum[0] );
 	}
 
+	/** A folder at a path under a root now: "empty", "absent", or null (a folder with something in it, or not a folder). */
+	public static function folder_state( string $root, string $rel ): ?string {
+		$names = self::folder_names( $root, $rel );
+		return null === $names ? ( 'absent' === self::look( $root, $rel )[0] ? 'absent' : null ) : ( $names ? null : 'empty' );
+	}
+
+	/** What a folder under a root holds (names), when it's a folder reached through no link; null otherwise. */
+	public static function folder_names( string $root, string $rel ): ?array {
+		if ( 'absent' === self::look( $root, $rel )[0] ) {
+			return null;
+		}
+		$abs = "{$root}/{$rel}";
+		clearstatcache( true );
+		$st = @lstat( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( false === $st || 0040000 !== ( $st['mode'] & 0170000 ) || realpath( $abs ) !== $abs ) {
+			return null;
+		}
+		$names = @scandir( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return is_array( $names ) ? array_values( array_diff( $names, array( '.', '..' ) ) ) : null;
+	}
+
 	/** What look() found, in a release's terms: "absent", {size, sha256}, or null for anything else. */
 	public static function state( string $root, string $rel, ?\Closure $tick = null ) {
 		$l = self::look( $root, $rel, $tick );

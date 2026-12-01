@@ -1,0 +1,12 @@
+{
+	"files": [
+		{
+			"n": 1,
+			"root": "uploads",
+			"path": "2026/12",
+			"op": "rmdir",
+			"expect": "empty",
+			"mode": "0755"
+		}
+	]
+}

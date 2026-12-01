@@ -1,0 +1,21 @@
+{
+	"files": [
+		{
+			"n": 1,
+			"root": "uploads",
+			"path": "2026/12/hours.jpg",
+			"op": "delete",
+			"expect": {
+				"size": 120443,
+				"sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+			}
+		},
+		{
+			"n": 2,
+			"root": "uploads",
+			"path": "2026/12",
+			"op": "rmdir",
+			"expect": "empty"
+		}
+	]
+}

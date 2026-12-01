@@ -147,7 +147,23 @@ final class Apply {
 		// Files and code first, outside the transaction, so no row is held while they're hashed (each is checked
 		// again just before it's moved).
 		$file_before = array();
+		$removed = array(); // what the release's earlier file changes remove, so a folder emptied by them may be removed after
 		foreach ( $this->of( 'file' ) as $n => $c ) {
+			$spec = "{$c['root']}:{$c['path']}";
+			if ( 'rmdir' === $c['op'] ) {
+				$names = Files::folder_names( $this->root( (string) $c['root'] ), (string) $c['path'] );
+				$left  = null === $names ? null : array_filter( $names, static fn( $name ) => ! isset( $removed[ "{$spec}/{$name}" ] ) );
+				if ( null === $left || $left ) {
+					$no( $n, "the folder ({$spec}) isn't there to be emptied by this release: it holds what the release doesn't remove before it, or it's gone.", 'changed' );
+					continue;
+				}
+				$removed[ $spec ]  = true;
+				$file_before[ $n ] = array( 'folder' => true );
+				continue;
+			}
+			if ( 'delete' === $c['op'] ) {
+				$removed[ $spec ] = true;
+			}
 			$state = Files::state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->ticker() );
 			if ( ! self::is( $state, $c['expect'] ) ) {
 				$no( $n, 'the file (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $state ? 'is no longer a file it can replace' : 'changed on live since the rebase' ) . '.', 'changed' );
@@ -241,6 +257,17 @@ final class Apply {
 			$this->tick();
 			$root  = $this->root( (string) $c['root'] );
 			$path  = (string) $c['path'];
+			if ( 'rmdir' === $c['op'] ) {
+				if ( 'empty' !== Files::folder_state( $root, $path ) ) {
+					throw new Failure( 'changed', "Change {$n}: its folder isn't empty any more, or is gone." );
+				}
+				$this->tick( true );
+				if ( ! @rmdir( "{$root}/{$path}" ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors -- only ever an empty folder
+					throw new Failure( 'write_failed', "Change {$n}: its folder couldn't be removed." );
+				}
+				$this->mark( $n, 'applied', array( 'absent' => true ) );
+				continue;
+			}
 			$state = Files::state( $root, $path, $this->ticker() );
 			if ( ! self::is( $state, $c['expect'] ) ) {
 				throw new Failure( 'changed', "Change {$n}: its file changed on live after the release was checked." );
@@ -424,6 +451,17 @@ final class Apply {
 		$c      = $this->change( $n );
 		$root   = $this->root( (string) $c['root'] );
 		$path   = (string) $c['path'];
+		if ( 'rmdir' === $c['op'] ) {
+			$was = Files::folder_state( $root, $path );
+			if ( 'empty' === $was ) {
+				return 'planned' === $p['state'] ? null : '';
+			}
+			if ( 'absent' !== $was ) {
+				return 'planned' === $p['state'] ? null : "Change {$n}: something is where its folder was, so it was left as it is.";
+			}
+			Files::parents( $root, $path . '/x', $n ); // the folder made again, with any parent it needs
+			return '';
+		}
 		$now    = Files::state( $root, $path, $this->ticker() );
 		$before = (array) $p['before'];
 		// What it left: as recorded, or, when it stopped before recording it, as the manifest says.
