@@ -358,7 +358,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
 		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
 		$this->assertSame( array_fill( 0, 9, 'applied' ), array_column( $got['changes'], 'state' ) );
-		$this->assertSame( "{$wpdb->prefix}posts:{$this->post}", $got['changes'][0]['target'] );
+		$this->assertSame( "posts:{$this->post}", $got['changes'][0]['target'], 'a row named as a manifest names it: its table without the prefix' );
 
 		$c    = $this->db();
 		$post = $c->query( "SELECT post_title, post_content FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_assoc();

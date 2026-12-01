@@ -178,7 +178,7 @@ final class Apply {
 					$no( $n, "it is one of the Managed Word plugin's own options.", 'bad_manifest' );
 				} elseif ( 'absent' === $c['expect'] ) {
 					if ( null !== $now ) {
-						$no( $n, "a row with its key ({$t['name']} {$c['key']}) already exists on live.", 'key_taken' );
+						$no( $n, "a row with its key ({$t['short']} {$c['key']}) already exists on live.", 'key_taken' );
 					}
 					$r = $reserved[ $c['table'] ] ?? null;
 					$v = (string) ( $c['values'][ $t['auto'] ?? '' ] ?? '' );
@@ -186,9 +186,9 @@ final class Apply {
 						$no( $n, "its {$t['auto']} is outside the IDs set aside for this release.", 'outside_reservation' );
 					}
 				} elseif ( null === $now ) {
-					$no( $n, "the row ({$t['name']} {$c['key']}) is gone from live since the rebase.", 'changed' );
+					$no( $n, "the row ({$t['short']} {$c['key']}) is gone from live since the rebase.", 'changed' );
 				} elseif ( ! hash_equals( (string) $c['expect'], $now[0] ) ) {
-					$no( $n, "the row ({$t['name']} {$c['key']}) changed on live since the rebase.", 'changed' );
+					$no( $n, "the row ({$t['short']} {$c['key']}) changed on live since the rebase.", 'changed' );
 				}
 			}
 			if ( $problems ) {
@@ -202,7 +202,7 @@ final class Apply {
 				if ( 'row' === $c['kind'] ) {
 					$was    = null === $found[ $n ] ? null : $this->rows->read( $tables[ $n ], (string) $c['key'], false ); // held: as locked
 					$before = null === $was ? array( 'absent' => true ) : array( 'fingerprint' => $was[0], 'values' => (object) $was[1] );
-					$this->store->add_change( $this->id, $n, 'row', $tables[ $n ]['name'] . ':' . $c['key'], $before, 'planned' );
+					$this->store->add_change( $this->id, $n, 'row', $tables[ $n ]['short'] . ':' . $c['key'], $before, 'planned' );
 				} elseif ( 'file' === $c['kind'] ) {
 					$this->store->add_change( $this->id, $n, 'file', "{$c['root']}:{$c['path']}", $file_before[ $n ], 'planned' );
 				} else {

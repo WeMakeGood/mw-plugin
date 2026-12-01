@@ -66,7 +66,7 @@ final class Reservations {
 				$start = $this->next( $t );
 				$this->db->q( 'ALTER TABLE ' . Sql::name( $t['name'] ) . ' AUTO_INCREMENT = ' . ( $start + $count ) );
 				if ( $this->counter( $t ) < $start + $count ) {
-					throw new Failure( 'database', "The counter of {$t['name']} didn't move past the IDs set aside." );
+					throw new Failure( 'database', "The counter of {$t['short']} didn't move past the IDs set aside." );
 				}
 				$this->store->add_reservation( $release, (string) $table, $start, $count, $key );
 			} finally {

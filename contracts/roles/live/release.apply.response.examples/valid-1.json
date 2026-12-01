@@ -7,7 +7,7 @@
 		{
 			"n": 1,
 			"kind": "row",
-			"target": "wp_posts:812",
+			"target": "posts:812",
 			"state": "applied"
 		},
 		{
