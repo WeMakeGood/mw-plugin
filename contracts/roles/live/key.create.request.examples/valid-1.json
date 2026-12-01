@@ -1,0 +1,15 @@
+{
+	"keys": [
+		{
+			"key": "key_01JDX7K2M4N6P8Q0R2S4T6V8WX",
+			"caller": "staging",
+			"public": "x8XzmQe5cG3k0lZ1pKgYHn6t4XcR2bWq9vYk0aF1Ezo=",
+			"ops": [
+				"site.get",
+				"pull.create",
+				"pull.get",
+				"pull.delete"
+			]
+		}
+	]
+}

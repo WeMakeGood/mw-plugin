@@ -1,0 +1,48 @@
+{
+    "name": "wemakegood/mw-plugin",
+    "description": "The Managed Word Plugin: links a WordPress site to Managed Word care, and answers its signed requests.",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0-or-later",
+    "require": {
+        "php": ">=8.0",
+        "opis/json-schema": "2.6.2"
+    },
+    "require-dev": {
+        "brain/monkey": "2.7.0",
+        "phpunit/phpunit": "9.6.39",
+        "yoast/phpunit-polyfills": "1.1.5"
+    },
+    "autoload": {
+        "psr-4": { "ManagedWord\\Plugin\\": "src/" }
+    },
+    "autoload-dev": {
+        "psr-4": { "ManagedWord\\Tests\\": "tests/" }
+    },
+    "config": {
+        "platform": { "php": "8.0.30" },
+        "sort-packages": true
+    },
+    "extra": {
+        "strauss": {
+            "target_directory": "vendor-prefixed",
+            "namespace_prefix": "ManagedWord\\Plugin\\Vendor\\",
+            "classmap_prefix": "ManagedWord_Plugin_Vendor_",
+            "constant_prefix": "MW_PLUGIN_VENDOR_",
+            "packages": ["opis/json-schema"],
+            "include_author": false,
+            "include_modified_date": false,
+            "delete_vendor_packages": false
+        }
+    },
+    "scripts": {
+        "prefix-namespaces": [
+            "sh -c 'test -f bin/strauss.phar || curl -fsSL -o bin/strauss.phar https://github.com/BrianHenryIE/strauss/releases/download/0.31.1/strauss.phar'",
+            "@php bin/strauss.phar",
+            "@composer dump-autoload"
+        ],
+        "post-install-cmd": ["@prefix-namespaces"],
+        "post-update-cmd": ["@prefix-namespaces"],
+        "post-autoload-dump": ["sh -c 'test ! -f bin/strauss.phar || php bin/strauss.phar include-autoloader'"],
+        "test": "phpunit -c phpunit.xml.dist"
+    }
+}

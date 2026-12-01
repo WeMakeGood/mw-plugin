@@ -1,0 +1,84 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.link.request/v1",
+	"title": "site.link.request",
+	"description": "Links the site: the one-time code the owner entered, what it's linked for, and the public keys of the pieces allowed to call it. Signed by the linking caller's own key, which is among them.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"code",
+		"for",
+		"keys"
+	],
+	"properties": {
+		"code": {
+			"type": "string",
+			"pattern": "^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4}-?[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{4}$"
+		},
+		"for": {
+			"enum": [
+				"care",
+				"hosting"
+			]
+		},
+		"keys": {
+			"type": "array",
+			"minItems": 1,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"key",
+					"caller",
+					"public",
+					"ops"
+				],
+				"properties": {
+					"key": {
+						"type": "string",
+						"pattern": "^key_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+					},
+					"caller": {
+						"enum": [
+							"care",
+							"hosting",
+							"staging",
+							"backups"
+						]
+					},
+					"public": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9+/]{43}=$",
+						"description": "The raw 32-byte Ed25519 public key, base64."
+					},
+					"ops": {
+						"type": "array",
+						"uniqueItems": true,
+						"items": {
+							"enum": [
+								"site.link",
+								"key.create",
+								"key.delete",
+								"site.get",
+								"history.list",
+								"pull.create",
+								"pull.get",
+								"pull.delete",
+								"drift.get",
+								"reservation.create",
+								"release.create",
+								"release.get",
+								"release.apply",
+								"release.reverse",
+								"update.apply",
+								"site.pause",
+								"site.resume",
+								"restore.create"
+							]
+						}
+					}
+				}
+			}
+		}
+	}
+}

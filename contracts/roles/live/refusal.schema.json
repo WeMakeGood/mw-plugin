@@ -1,0 +1,40 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/refusal/v1",
+	"title": "refusal",
+	"description": "Why a request or operation was refused, and whether trying again later could pass (a clock out of step, a request seen before, the site busy).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"refused",
+		"why",
+		"passes"
+	],
+	"properties": {
+		"refused": {
+			"enum": [
+				"too_large",
+				"malformed",
+				"unknown_op",
+				"unknown_key",
+				"bad_signature",
+				"not_allowed",
+				"not_linked",
+				"wrong_site",
+				"stale",
+				"replayed",
+				"moved",
+				"busy",
+				"bad_code",
+				"home_changed"
+			]
+		},
+		"why": {
+			"type": "string",
+			"maxLength": 1000
+		},
+		"passes": {
+			"type": "boolean"
+		}
+	}
+}

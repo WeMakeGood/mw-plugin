@@ -1,0 +1,18 @@
+{
+	"code": "7K2M-4N6P",
+	"for": "care",
+	"keys": [
+		{
+			"key": "key_01JDX7K2M4N6P8Q0R2S4T6V8WX",
+			"caller": "care",
+			"public": "x8XzmQe5cG3k0lZ1pKgYHn6t4XcR2bWq9vYk0aF1Ezo=",
+			"ops": [
+				"site.link",
+				"key.create",
+				"key.delete",
+				"site.get",
+				"history.list"
+			]
+		}
+	]
+}

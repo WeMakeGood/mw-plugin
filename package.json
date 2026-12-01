@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "devDependencies": {
+    "@wordpress/env": "12.1.0"
+  }
+}

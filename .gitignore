@@ -1,0 +1,6 @@
+/vendor/
+/vendor-prefixed/
+/bin/strauss.phar
+/.phpunit.result.cache
+.DS_Store
+/node_modules/

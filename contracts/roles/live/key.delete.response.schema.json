@@ -1,0 +1,20 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/key.delete.response/v1",
+	"title": "key.delete.response",
+	"description": "The keys the site still holds.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"keys"
+	],
+	"properties": {
+		"keys": {
+			"type": "array",
+			"items": {
+				"type": "string",
+				"pattern": "^key_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+			}
+		}
+	}
+}

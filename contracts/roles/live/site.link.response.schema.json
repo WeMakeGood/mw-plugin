@@ -1,0 +1,103 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.link.response/v1",
+	"title": "site.link.response",
+	"description": "The site as it stands once linked (as site.get).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"site",
+		"home",
+		"home_changed",
+		"plugin",
+		"wordpress",
+		"php",
+		"plugins",
+		"themes"
+	],
+	"properties": {
+		"site": {
+			"oneOf": [
+				{
+					"type": "string",
+					"pattern": "^site_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"home": {
+			"type": "string",
+			"format": "uri"
+		},
+		"home_changed": {
+			"type": "boolean"
+		},
+		"linked": {
+			"type": [
+				"string",
+				"null"
+			]
+		},
+		"plugin": {
+			"type": "string"
+		},
+		"wordpress": {
+			"type": "string"
+		},
+		"php": {
+			"type": "string"
+		},
+		"plugins": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"slug",
+					"file",
+					"version",
+					"active"
+				],
+				"properties": {
+					"slug": {
+						"type": "string"
+					},
+					"file": {
+						"type": "string"
+					},
+					"version": {
+						"type": "string"
+					},
+					"active": {
+						"type": "boolean"
+					}
+				}
+			}
+		},
+		"themes": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"slug",
+					"version",
+					"active"
+				],
+				"properties": {
+					"slug": {
+						"type": "string"
+					},
+					"version": {
+						"type": "string"
+					},
+					"active": {
+						"type": "boolean"
+					}
+				}
+			}
+		}
+	}
+}

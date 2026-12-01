@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<!-- WordPress's own test suite inside wp-env: bin/check-wordpress runs these. Needs Docker. -->
+<phpunit bootstrap="tests/WordPress/bootstrap.php" colors="true" failOnWarning="true">
+	<testsuites>
+		<testsuite name="wordpress"><directory>tests/WordPress</directory></testsuite>
+	</testsuites>
+</phpunit>

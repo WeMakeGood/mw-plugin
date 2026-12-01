@@ -1,0 +1,9 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.get.request/v1",
+	"title": "site.get.request",
+	"description": "Reads what the site runs.",
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {}
+}

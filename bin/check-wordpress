@@ -1,0 +1,15 @@
+#!/bin/bash
+# The plugin's WordPress integration tests: WordPress's own test suite under wp-env. Needs Docker.
+#   bin/check-wordpress            start wp-env, run tests/WordPress, stop wp-env
+#   bin/check-wordpress --keep     leave wp-env running afterwards
+#   bin/check-wordpress -- <args>  pass arguments to PHPUnit (--filter, …)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -d vendor/yoast/phpunit-polyfills ] || { echo "run composer install first" >&2; exit 1; }
+[ -d node_modules/@wordpress/env ] || { echo "run npm install first" >&2; exit 1; }
+KEEP=0
+if [ "${1:-}" = --keep ]; then KEEP=1; shift; fi
+[ "${1:-}" = -- ] && shift
+npx wp-env start --auto-port
+[ $KEEP = 1 ] || trap 'npx wp-env stop' EXIT
+npx wp-env run cli --env-cwd=wp-content/plugins/managedword vendor/bin/phpunit -c phpunit.wordpress.xml.dist "$@"

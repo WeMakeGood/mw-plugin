@@ -1,0 +1,24 @@
+{
+	"site": "site_01JDX4A9R2T6Y8B3N5C7D1E0FG",
+	"home": "https://alderstreetciviclab.org",
+	"home_changed": false,
+	"linked": "2026-12-02T15:10:00+00:00",
+	"plugin": "1.0.0",
+	"wordpress": "7.1.4",
+	"php": "8.4.28",
+	"plugins": [
+		{
+			"slug": "redirection",
+			"file": "redirection/redirection.php",
+			"version": "5.10.1",
+			"active": true
+		}
+	],
+	"themes": [
+		{
+			"slug": "bricks",
+			"version": "2.4.5",
+			"active": true
+		}
+	]
+}
