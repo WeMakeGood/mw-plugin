@@ -21,6 +21,10 @@ final class Admin {
 		}
 		$link = Link::current();
 		echo '<div class="wrap"><h1>Managed Word</h1>';
+		$problem = get_option( Schema::PROBLEM );
+		if ( is_string( $problem ) && '' !== $problem ) {
+			echo '<div class="notice notice-error inline"><p><strong>The plugin\'s tables couldn\'t be brought up to date.</strong> ' . esc_html( $problem ) . ' It will try again on the next page load; until then Managed Word can\'t make copies of this site.</p></div>';
+		}
 		if ( null !== $link && ! Link::home_changed() ) {
 			echo '<p>This site is linked to Managed Word ' . esc_html( 'care' === $link['for'] ? 'care' : 'hosting' ) . ' since ' . esc_html( $link['linked'] ) . '.</p>';
 		} elseif ( null !== $link ) {

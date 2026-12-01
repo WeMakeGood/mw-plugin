@@ -14,6 +14,21 @@ final class Schema {
 	const VERSION = 5;
 	const OPTION  = 'mw_schema';
 
+	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
+	const PROBLEM = 'mw_schema_problem';
+
+	/** What each table must have once dbDelta has run: its columns, and its indexes (name => unique). */
+	const EXPECTED = array(
+		'keys'  => array(
+			'columns' => array( 'key_id', 'caller', 'public_key', 'ops', 'added' ),
+			'indexes' => array( 'PRIMARY' => true ),
+		),
+		'pulls' => array(
+			'columns' => array( 'pull_id', 'owner_key', 'level', 'state', 'created', 'finished', 'token_hash', 'root', 'change_mark', 'files', 'not_consistent', 'why', 'code', 'request_key' ),
+			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
+		),
+	);
+
 	public static function keys(): string {
 		return $GLOBALS['wpdb']->prefix . 'mw_keys';
 	}
@@ -82,10 +97,47 @@ final class Schema {
   KEY created (created),
   UNIQUE KEY request (owner_key,request_key)
 ) {$charset};" );
+		$problem = self::problem();
+		if ( null !== $problem ) {
+			// Not marked done: the next boot tries again, and the admin page says why meanwhile.
+			update_option( self::PROBLEM, $problem, false );
+			return;
+		}
+		delete_option( self::PROBLEM );
 		$was = (int) get_option( self::OPTION, 0 );
 		if ( $was > 0 && $was < self::VERSION ) {
 			self::retire_pulls(); // an upgrade: not a first install, nor activating the same version again
 		}
 		update_option( self::OPTION, self::VERSION, true ); // autoloaded: read on every request by upgrade()
+	}
+
+	/**
+	 * What the tables lack after dbDelta (a column, an index, or the table itself), or null when they're complete.
+	 * dbDelta reports nothing when an ALTER fails (a missing privilege, a full disk), so this is checked, not assumed.
+	 * The reason names the table and what's missing, never a path.
+	 */
+	public static function problem(): ?string {
+		global $wpdb;
+		foreach ( self::EXPECTED as $which => $want ) {
+			$table = 'keys' === $which ? self::keys() : self::pulls();
+			$have  = $wpdb->get_col( 'SHOW COLUMNS FROM `' . $table . '`', 0 ); // phpcs:ignore WordPress.DB.PreparedSQL
+			if ( ! $have ) {
+				return "The table {$table} couldn't be made." . ( $wpdb->last_error ? " The database said: {$wpdb->last_error}" : '' );
+			}
+			$missing = array_diff( $want['columns'], $have );
+			if ( $missing ) {
+				return "The table {$table} lacks the column" . ( count( $missing ) > 1 ? 's ' : ' ' ) . implode( ', ', $missing ) . '.';
+			}
+			$indexes = array();
+			foreach ( (array) $wpdb->get_results( 'SHOW INDEX FROM `' . $table . '`', ARRAY_A ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL
+				$indexes[ $r['Key_name'] ] = '0' === (string) $r['Non_unique'];
+			}
+			foreach ( $want['indexes'] as $name => $unique ) {
+				if ( ! isset( $indexes[ $name ] ) || $indexes[ $name ] !== $unique ) {
+					return "The table {$table} lacks its " . ( $unique ? 'unique ' : '' ) . "index {$name}.";
+				}
+			}
+		}
+		return null;
 	}
 }

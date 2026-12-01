@@ -564,6 +564,32 @@ final class PullTest extends \WP_UnitTestCase {
 		Pull::delete( $fresh, $this->callers['backups']['key'] );
 	}
 
+	/** An upgrade whose ALTER didn't take isn't marked done: it says why, and the next boot tries again. */
+	public function test_an_upgrade_that_didnt_take_is_retried_and_says_why(): void {
+		global $wpdb;
+		$schema = \ManagedWord\Plugin\Schema::class;
+		$wpdb->query( "ALTER TABLE {$wpdb->prefix}mw_pulls DROP COLUMN code" ); // phpcs:ignore
+		add_filter( 'dbdelta_queries', '__return_empty_array' ); // as if the ALTER were refused
+		try {
+			update_option( $schema::OPTION, 4 );
+			$schema::upgrade();
+			$this->assertSame( 4, (int) get_option( $schema::OPTION ), 'not marked done' );
+			$this->assertSame( "The table {$wpdb->prefix}mw_pulls lacks the column code.", get_option( $schema::PROBLEM ) );
+			wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+			ob_start();
+			\ManagedWord\Plugin\Admin::page();
+			$page = (string) ob_get_clean();
+			$this->assertStringContainsString( 'lacks the column code', $page );
+			$this->assertStringNotContainsString( ABSPATH, $page );
+		} finally {
+			remove_filter( 'dbdelta_queries', '__return_empty_array' );
+		}
+		$schema::upgrade(); // the next boot
+		$this->assertSame( $schema::VERSION, (int) get_option( $schema::OPTION ) );
+		$this->assertFalse( get_option( $schema::PROBLEM ) );
+		$this->assertContains( 'code', $wpdb->get_col( "SHOW COLUMNS FROM {$wpdb->prefix}mw_pulls", 0 ) ); // phpcs:ignore
+	}
+
 	public function test_the_keys_are_a_table_made_at_activation(): void {
 		global $wpdb;
 		$this->assertSame( $wpdb->prefix . 'mw_keys', $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'mw_keys' ) ) );
