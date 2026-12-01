@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.get.response/v1",
 	"title": "pull.get.response",
-	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) the tables outside the snapshot (not InnoDB), and where the stream answers: stream.php itself (direct), and the fallback REST route with ?rest_route= (fallback), which works without pretty permalinks. A caller takes these addresses from here, never guessing where the plugin lives. A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again.",
+	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) the tables outside the snapshot (not InnoDB), and where the stream answers: stream.php itself (direct), and the fallback REST route with ?rest_route= (fallback), which works without pretty permalinks. A caller takes these addresses from here, never guessing where the plugin lives. A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again. A failed pull carries code beside why, and passes: site_changed (an operation changed the site while it ran: make a new pull), lease_lost (it lost the site's lease), stopped (it stopped before it finished: a host's time limit, a crash) and read_cut_off (a table's read was cut off part-way) pass with time; write_failed (an output couldn't be written: the disk full, a folder gone or unwritable), database (the database refused a query or a connection) and internal (anything else) don't, and need someone to look.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -146,6 +146,20 @@
 					"pattern": "^https?://.+[?&]rest_route=(/|%2F)managedword(/|%2F)v1(/|%2F)stream"
 				}
 			}
+		},
+		"code": {
+			"enum": [
+				"site_changed",
+				"lease_lost",
+				"stopped",
+				"read_cut_off",
+				"write_failed",
+				"database",
+				"internal"
+			]
+		},
+		"passes": {
+			"type": "boolean"
 		}
 	},
 	"allOf": [
@@ -196,8 +210,31 @@
 			},
 			"then": {
 				"required": [
-					"why"
+					"why",
+					"code",
+					"passes"
 				]
+			},
+			"else": {
+				"not": {
+					"anyOf": [
+						{
+							"required": [
+								"why"
+							]
+						},
+						{
+							"required": [
+								"code"
+							]
+						},
+						{
+							"required": [
+								"passes"
+							]
+						}
+					]
+				}
 			}
 		}
 	]

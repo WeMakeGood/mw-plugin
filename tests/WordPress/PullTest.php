@@ -245,6 +245,8 @@ final class PullTest extends \WP_UnitTestCase {
 		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'owner_key' => $this->callers['backups']['key'], 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s', time() - 2 * DAY_IN_SECONDS ) ) );
 		[ , $got ] = $this->call( 'backups', 'pull.get', array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ' ) );
 		$this->assertSame( 'failed', $got['result']['state'] );
+		$this->assertSame( array( 'stopped', true ), array( $got['result']['code'], $got['result']['passes'] ), 'a pull that died passes with time' );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.get.response', $got['result'] )['ok'] );
 		$dir = Pull::dir( 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', true );
 		touch( $dir, time() - 2 * DAY_IN_SECONDS );
 		$this->assertSame( 1, Pull::cleanup() );
@@ -330,6 +332,8 @@ final class PullTest extends \WP_UnitTestCase {
 		$this->link();
 		[ , $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup' ) );
 		$this->assertSame( 'failed', $data['result']['state'] );
+		$this->assertSame( array( 'database', false ), array( $data['result']['code'], $data['result']['passes'] ), 'a table MySQL won\'t read' );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.create.response', $data['result'] )['ok'] );
 		$this->assertDirectoryDoesNotExist( Pull::dir( $data['result']['pull'], false ), 'the partial dump is removed' );
 		$why = Pull::record( $data['result']['pull'] )['why'];
 		$this->assertStringContainsString( 'mw_t_broken', $why );
@@ -343,6 +347,7 @@ final class PullTest extends \WP_UnitTestCase {
 			$this->fail( 'A dump written to a full disk passed.' );
 		} catch ( \RuntimeException $e ) {
 			$this->assertStringContainsString( 'database.sql.gz', $e->getMessage() );
+			$this->assertSame( 'write_failed', \ManagedWord\Plugin\Pull\Failure::code( $e ) );
 		}
 		try {
 			( new Export( $this->connect(), $GLOBALS['wpdb']->prefix ) )->run( null, '/dev/full' );
@@ -376,6 +381,7 @@ final class PullTest extends \WP_UnitTestCase {
 				$this->fail( 'A read cut off part-way ended as if the table were done.' );
 			} catch ( \RuntimeException $e ) {
 				$this->assertStringContainsString( 'stopped part-way', $e->getMessage() );
+				$this->assertSame( 'read_cut_off', \ManagedWord\Plugin\Pull\Failure::code( $e ) );
 			}
 		} finally {
 			$root->query( "DROP DATABASE IF EXISTS `{$name}`" );
@@ -412,6 +418,7 @@ final class PullTest extends \WP_UnitTestCase {
 		Lease::wordpress()->take( $id, 'pull.create', 1, time() - 100 );
 		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $roots, $mark ) );
 		$this->assertStringContainsString( 'lost the site\'s lease', Pull::record( $id )['why'] );
+		$this->assertSame( 'lease_lost', Pull::record( $id )['code'] );
 		$this->assertNull( Lease::wordpress()->held( time() ) );
 		// The site changed while it ran.
 		$wpdb->delete( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id ) );
@@ -420,6 +427,9 @@ final class PullTest extends \WP_UnitTestCase {
 		do_action( \ManagedWord\Plugin\Changes::ACTION );
 		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $roots, $mark ) );
 		$this->assertStringContainsString( 'changed while the pull ran', Pull::record( $id )['why'] );
+		$this->assertSame( 'site_changed', Pull::record( $id )['code'] );
+		$got = Pull::get( $id, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV' );
+		$this->assertSame( array( 'site_changed', true ), array( $got['code'], $got['passes'] ) );
 		$this->assertDirectoryDoesNotExist( Pull::dir( $id, false ) );
 	}
 
@@ -448,6 +458,7 @@ final class PullTest extends \WP_UnitTestCase {
 		remove_filter( 'query', $break );
 		$this->assertSame( array( 200, 'failed' ), array( $status, $data['result']['state'] ) );
 		$this->assertStringContainsString( "record couldn't be written", $data['result']['why'] );
+		$this->assertSame( array( 'database', false ), array( $data['result']['code'], $data['result']['passes'] ) );
 		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.create.response', $data['result'] )['ok'] );
 		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease is given back' );
 
@@ -457,6 +468,7 @@ final class PullTest extends \WP_UnitTestCase {
 		remove_filter( 'query', $break );
 		$this->assertSame( array( 200, 'failed' ), array( $status, $data['result']['state'] ) );
 		$this->assertStringContainsString( "record couldn't be updated", $data['result']['why'] );
+		$this->assertSame( 'database', $data['result']['code'] );
 		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.create.response', $data['result'] )['ok'] );
 		$this->assertDirectoryDoesNotExist( Pull::dir( $data['result']['pull'], false ) );
 		$GLOBALS['wpdb']->suppress_errors( false );

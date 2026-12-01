@@ -11,7 +11,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 2;
+	const VERSION = 3;
 	const OPTION  = 'mw_schema';
 
 	public static function keys(): string {
@@ -56,6 +56,7 @@ final class Schema {
   files text NULL,
   not_consistent text NULL,
   why text NULL,
+  code varchar(32) NULL,
   PRIMARY KEY  (pull_id),
   KEY created (created)
 ) {$charset};" );

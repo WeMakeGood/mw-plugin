@@ -597,6 +597,22 @@ final class StreamTest extends TestCase {
 		$this->assertSame( array( $h1['hash'], 1 ), array( $h2['hash'], $h2['unreadable'] ), 'counted, not fatal' );
 	}
 
+	public function test_each_failure_code_says_whether_it_passes_and_anything_else_is_internal(): void {
+		$f = \ManagedWord\Plugin\Pull\Failure::class;
+		$this->assertSame( array( 'site_changed', 'lease_lost', 'stopped', 'read_cut_off' ), array_keys( array_filter( $f::PASSES ) ) );
+		$this->assertSame( array( 'write_failed', 'database', 'internal' ), array_keys( array_filter( $f::PASSES, static fn( $p ) => ! $p ) ) );
+		$this->assertSame( 'internal', $f::code( new \RuntimeException( 'x' ) ) );
+		$this->assertSame( 'write_failed', $f::code( new $f( 'write_failed', 'x' ) ) );
+		$enum = json_decode( (string) file_get_contents( dirname( __DIR__, 2 ) . '/contracts/roles/live/pull.get.response.schema.json' ), true )['properties']['code']['enum'];
+		$this->assertSame( array_keys( $f::PASSES ), $enum, 'the contract names every code' );
+		try {
+			Out::put( '/no/such/folder/files.json', 'x' );
+			$this->fail( 'A write to nowhere passed.' );
+		} catch ( \RuntimeException $e ) {
+			$this->assertSame( 'write_failed', $f::code( $e ) );
+		}
+	}
+
 	public function test_messages_name_what_failed_never_where(): void {
 		$this->assertSame( 'Writing <pull>/files.json failed in <root>/wp', Out::scrub( 'Writing /srv/site/wp-content/mw-private-ab/pull-x/files.json failed in /srv/site/wp', array( 'root' => '/srv/site', 'pull' => '/srv/site/wp-content/mw-private-ab/pull-x' ) ) );
 	}

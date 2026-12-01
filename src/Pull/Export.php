@@ -68,7 +68,7 @@ final class Export {
 		$db = mysqli_init();
 		$ok = @$db->real_connect( $host, DB_USER, DB_PASSWORD, DB_NAME, $port ? (int) $port : null, $socket ?: null, defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( ! $ok ) {
-			throw new \RuntimeException( 'The export could not open its own database connection: ' . mysqli_connect_error() );
+			throw new Failure( 'database', 'The export could not open its own database connection: ' . mysqli_connect_error() );
 		}
 		self::prepare( $db );
 		return $db;
@@ -242,7 +242,7 @@ final class Export {
 				try {
 					$report['tables'][ $table ] = $this->table( $table, $gz, $fp, $first, $stand_ins[ $table ] ?? array(), $report['not_fingerprinted'] );
 				} catch ( \RuntimeException $e ) {
-					throw new \RuntimeException( "Exporting {$table}: " . $e->getMessage(), 0, $e );
+					throw new Failure( Failure::code( $e ), "Exporting {$table}: " . $e->getMessage(), $e );
 				}
 			}
 			Out::write( $fp, '},"not_fingerprinted":' . Out::json( $report['not_fingerprinted'] ) . "}\n", 'fingerprints.json' );
@@ -351,7 +351,7 @@ final class Export {
 	private function whole( string $table, string $select, callable $each ): void {
 		$res = $this->db->query( "SELECT {$select} FROM " . Sql::name( $table ), MYSQLI_USE_RESULT );
 		if ( false === $res ) {
-			throw new \RuntimeException( "Reading {$table}: " . $this->db->error );
+			throw new Failure( 'database', "Reading {$table}: " . $this->db->error );
 		}
 		$n = 0;
 		while ( null !== ( $r = $res->fetch_row() ) && false !== $r ) {
@@ -366,7 +366,7 @@ final class Export {
 		$error = $this->db->error;
 		$res->free();
 		if ( 0 !== $errno ) {
-			throw new \RuntimeException( "Reading {$table} stopped part-way: {$error}" );
+			throw new Failure( 'read_cut_off', "Reading {$table} stopped part-way: {$error}" );
 		}
 	}
 
@@ -380,19 +380,19 @@ final class Export {
 
 	private function q( string $sql ): void {
 		if ( false === $this->db->query( $sql ) ) {
-			throw new \RuntimeException( 'The export\'s query failed: ' . $this->db->error );
+			throw new Failure( 'database', 'The export\'s query failed: ' . $this->db->error );
 		}
 	}
 
 	private function all( string $sql, int $mode = MYSQLI_ASSOC ): array {
 		$res = $this->db->query( $sql );
 		if ( false === $res ) {
-			throw new \RuntimeException( 'The export\'s query failed: ' . $this->db->error );
+			throw new Failure( 'database', 'The export\'s query failed: ' . $this->db->error );
 		}
 		$rows = $res->fetch_all( $mode );
 		$res->free();
 		if ( 0 !== $this->db->errno ) {
-			throw new \RuntimeException( 'The export\'s read failed: ' . $this->db->error );
+			throw new Failure( 'database', 'The export\'s read failed: ' . $this->db->error );
 		}
 		return $rows;
 	}

@@ -35,7 +35,7 @@ final class Changes {
 			self::OPTION, $mark
 		) );
 		if ( false === $done ) {
-			throw new \RuntimeException( "The site's change mark couldn't be written: " . $wpdb->last_error );
+			throw new Pull\Failure( 'database', "The site's change mark couldn't be written: " . $wpdb->last_error );
 		}
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( self::OPTION, 'options' );

@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.create.response/v1",
 	"title": "pull.create.response",
-	"description": "The pull's ID and its state: running when it carries on after the answer (poll pull.get), or ready or failed (with why) when it ran, or couldn't start, before answering. The token comes only from pull.get.",
+	"description": "The pull's ID and its state: running when it carries on after the answer (poll pull.get), or ready or failed (with why) when it ran, or couldn't start, before answering. The token comes only from pull.get. A failed pull carries code beside why, and passes: site_changed (an operation changed the site while it ran: make a new pull), lease_lost (it lost the site's lease), stopped (it stopped before it finished: a host's time limit, a crash) and read_cut_off (a table's read was cut off part-way) pass with time; write_failed (an output couldn't be written: the disk full, a folder gone or unwritable), database (the database refused a query or a connection) and internal (anything else) don't, and need someone to look.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -24,6 +24,20 @@
 		"why": {
 			"type": "string",
 			"maxLength": 1000
+		},
+		"code": {
+			"enum": [
+				"site_changed",
+				"lease_lost",
+				"stopped",
+				"read_cut_off",
+				"write_failed",
+				"database",
+				"internal"
+			]
+		},
+		"passes": {
+			"type": "boolean"
 		}
 	},
 	"allOf": [
@@ -37,13 +51,29 @@
 			},
 			"then": {
 				"required": [
-					"why"
+					"why",
+					"code",
+					"passes"
 				]
 			},
 			"else": {
 				"not": {
-					"required": [
-						"why"
+					"anyOf": [
+						{
+							"required": [
+								"why"
+							]
+						},
+						{
+							"required": [
+								"code"
+							]
+						},
+						{
+							"required": [
+								"passes"
+							]
+						}
 					]
 				}
 			}

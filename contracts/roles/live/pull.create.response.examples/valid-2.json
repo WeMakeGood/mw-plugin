@@ -1,5 +1,7 @@
 {
 	"pull": "pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ",
 	"state": "failed",
-	"why": "Exporting wp_mw_t_broken: The export's query failed: Unable to open underlying table."
+	"why": "Exporting wp_mw_t_broken: The export's query failed: Unable to open underlying table.",
+	"code": "database",
+	"passes": false
 }

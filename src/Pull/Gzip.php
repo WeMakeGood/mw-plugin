@@ -17,7 +17,7 @@ final class Gzip {
 		$this->fh = Out::open( $path );
 		$z        = deflate_init( ZLIB_ENCODING_GZIP, array( 'level' => 6 ) );
 		if ( false === $z ) {
-			throw new \RuntimeException( "Compressing {$name} failed." );
+			throw new Failure( 'write_failed', "Compressing {$name} failed." );
 		}
 		$this->z = $z;
 	}
@@ -36,7 +36,7 @@ final class Gzip {
 	private function deflate( string $data, int $flush ): string {
 		$out = deflate_add( $this->z, $data, $flush );
 		if ( false === $out ) {
-			throw new \RuntimeException( "Compressing {$this->name} failed." );
+			throw new Failure( 'write_failed', "Compressing {$this->name} failed." );
 		}
 		return $out;
 	}

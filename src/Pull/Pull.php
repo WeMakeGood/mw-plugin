@@ -104,11 +104,12 @@ final class Pull {
 				'change_mark' => $mark,
 			) );
 			if ( 1 !== $made ) {
-				throw new \RuntimeException( "The pull's record couldn't be written: " . $wpdb->last_error );
+				throw new Failure( 'database', "The pull's record couldn't be written: " . $wpdb->last_error );
 			}
 		} catch ( \Throwable $e ) {
 			$lease->release( $id );
-			return array( 'pull' => $id, 'state' => 'failed', 'why' => self::why( $e, '' ) );
+			$code = Failure::code( $e );
+			return array( 'pull' => $id, 'state' => 'failed', 'why' => self::why( $e, '' ), 'code' => $code, 'passes' => Failure::passes( $code ) );
 		}
 		$background ??= function_exists( 'fastcgi_finish_request' ) && 'cli' !== PHP_SAPI;
 		if ( $background ) {
@@ -118,7 +119,7 @@ final class Pull {
 				try {
 					self::run( $id, $level, $args, $roots, $mark );
 				} catch ( \Throwable $e ) { // nothing may escape into the site's logs with its paths
-					self::fail( $id, self::why( $e, '' ) );
+					self::fail( $id, self::why( $e, '' ), Failure::code( $e ) );
 					Lease::wordpress()->release( $id );
 				}
 			} );
@@ -127,7 +128,10 @@ final class Pull {
 		$state = self::run( $id, $level, $args, $roots, $mark );
 		$out   = array( 'pull' => $id, 'state' => 'ready' === $state ? 'ready' : 'failed' );
 		if ( 'ready' !== $state ) {
-			$out['why'] = 'deleted' === $state ? 'The pull was deleted, or lost its record, before it finished.' : (string) ( self::record( $id )['why'] ?? 'The pull failed.' );
+			$record      = 'deleted' === $state ? null : self::record( $id );
+			$out['why']  = null === $record ? 'The pull was deleted, or lost its record, before it finished.' : (string) ( $record['why'] ?? 'The pull failed.' );
+			$out['code'] = null === $record ? 'internal' : ( (string) ( $record['code'] ?? '' ) ?: 'internal' );
+			$out['passes'] = Failure::passes( $out['code'] );
 		}
 		return $out;
 	}
@@ -138,12 +142,13 @@ final class Pull {
 		$p = self::mine( $id, $key );
 		if ( 'running' === $p['state'] && ! self::holds_lease( $id ) ) {
 			// The lease is released only after the state is written, so a running pull without it has stopped.
-			$wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => 'The pull stopped before it finished.', 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
+			$wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => 'The pull stopped before it finished.', 'code' => 'stopped', 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
 			$p = self::mine( $id, $key );
 		}
 		$out = array( 'pull' => $id, 'level' => $p['level'], 'state' => $p['state'] );
 		if ( 'failed' === $p['state'] ) {
-			return $out + array( 'why' => (string) $p['why'] );
+			$code = (string) ( $p['code'] ?? '' ) ?: 'internal';
+			return $out + array( 'why' => (string) $p['why'], 'code' => $code, 'passes' => Failure::passes( $code ) );
 		}
 		if ( 'ready' !== $p['state'] ) {
 			return $out;
@@ -216,7 +221,7 @@ final class Pull {
 		$lease = Lease::wordpress();
 		$keep  = static function () use ( $lease, $id ): void {
 			if ( ! $lease->extend( $id, self::LEASE, time() ) ) {
-				throw new \RuntimeException( "The pull lost the site's lease (it ran out, or another took it), so its copy may not be one moment's." );
+				throw new Failure( 'lease_lost', "The pull lost the site's lease (it ran out, or another took it), so its copy may not be one moment's." );
 			}
 		};
 		$last  = time();
@@ -281,7 +286,7 @@ final class Pull {
 			}
 			$keep(); // still the pull's lease, or the outputs may not be one moment's
 			if ( ! Changes::unchanged( $mark ) ) {
-				throw new \RuntimeException( 'The site changed while the pull ran: make a new pull.' );
+				throw new Failure( 'site_changed', 'The site changed while the pull ran: make a new pull.' );
 			}
 			$set = $wpdb->update(
 				Schema::pulls(),
@@ -289,11 +294,11 @@ final class Pull {
 				array( 'pull_id' => $id, 'state' => 'running' )
 			);
 			if ( false === $set ) {
-				throw new \RuntimeException( "The pull's record couldn't be updated: " . $wpdb->last_error );
+				throw new Failure( 'database', "The pull's record couldn't be updated: " . $wpdb->last_error );
 			}
 			$state = 1 === $set ? 'ready' : 'deleted';
 		} catch ( \Throwable $e ) {
-			$state = self::fail( $id, self::why( $e, $dir ) ) ? 'failed' : 'deleted';
+			$state = self::fail( $id, self::why( $e, $dir ), Failure::code( $e ) ) ? 'failed' : 'deleted';
 		} finally {
 			if ( 'ready' !== $state && '' !== $dir ) {
 				PrivateDir::remove_tree( $dir ); // no partial outputs, and nothing written for a pull deleted meanwhile
@@ -304,9 +309,9 @@ final class Pull {
 	}
 
 	/** Records a running pull as failed; false when there's no running record left (deleted meanwhile). */
-	private static function fail( string $id, string $why ): bool {
+	private static function fail( string $id, string $why, string $code ): bool {
 		global $wpdb;
-		return 1 === $wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => substr( $why, 0, 900 ), 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
+		return 1 === $wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => substr( $why, 0, 900 ), 'code' => $code, 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
 	}
 
 	/** A failure's reason, without any of the site's or the plugin's paths. */
@@ -353,7 +358,7 @@ final class Pull {
 		}
 		$dir = PrivateDir::path( $make ) . "/pull-{$id}";
 		if ( $make && ! is_dir( $dir ) && ! @mkdir( $dir, 0700, true ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			throw new \RuntimeException( "The pull's folder couldn't be made." );
+			throw new Failure( 'write_failed', "The pull's folder couldn't be made." );
 		}
 		return $dir;
 	}

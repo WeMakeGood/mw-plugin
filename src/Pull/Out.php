@@ -22,7 +22,7 @@ final class Out {
 	public static function put( string $path, string $data ): void {
 		$n = @file_put_contents( $path, $data ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( strlen( $data ) !== $n ) {
-			throw new \RuntimeException( 'Writing ' . basename( $path ) . ' failed (the disk may be full).' );
+			throw new Failure( 'write_failed', 'Writing ' . basename( $path ) . ' failed (the disk may be full).' );
 		}
 	}
 
@@ -30,7 +30,7 @@ final class Out {
 	public static function open( string $path ) {
 		$fh = @fopen( $path, 'wb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( false === $fh ) {
-			throw new \RuntimeException( 'Opening ' . basename( $path ) . ' failed.' );
+			throw new Failure( 'write_failed', 'Opening ' . basename( $path ) . ' failed.' );
 		}
 		return $fh;
 	}
@@ -42,7 +42,7 @@ final class Out {
 		}
 		$n = @fwrite( $fh, $data ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( strlen( $data ) !== $n ) {
-			throw new \RuntimeException( "Writing {$name} failed (the disk may be full)." );
+			throw new Failure( 'write_failed', "Writing {$name} failed (the disk may be full)." );
 		}
 	}
 
@@ -50,10 +50,10 @@ final class Out {
 	public static function close( $fh, string $name ): void {
 		if ( ! @fflush( $fh ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			@fclose( $fh ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			throw new \RuntimeException( "Finishing {$name} failed (the disk may be full)." );
+			throw new Failure( 'write_failed', "Finishing {$name} failed (the disk may be full)." );
 		}
 		if ( ! @fclose( $fh ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			throw new \RuntimeException( "Finishing {$name} failed (the disk may be full)." );
+			throw new Failure( 'write_failed', "Finishing {$name} failed (the disk may be full)." );
 		}
 	}
 
