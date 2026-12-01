@@ -25,10 +25,24 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `contracts/files/release-manifest`. A live release is never reversed by request: undoing it is a new release Staging
   builds from `release.get`'s before and after and the kept files (stream list `kept`). The WordPress tests
   commit what a release touches and remove it by hand (`tests/WordPress/ReleaseTest.php`).
+- Updates (`src/Update/`): an update is a release of kind `update` (ID `upd_`), made, pushed, checked and read as one
+  (`release.create` with its `items` and extra `checks`, `release.get`), its manifest checked against its items
+  (`Release\Manifest::update`: a plugin's or theme's folder replaced, WordPress itself as a set). `update.apply`
+  (`Run`) applies it in maintenance (`Maintenance`: WordPress's own `.maintenance`, its code the same for every update,
+  the pass's hash in `.mw-maintenance`, ending by itself ten minutes after it was last touched; `stream.php` defines
+  `MW_PLUGIN_STREAM` so it's let through), checks the site before anything changes (`Checks`), takes a restore point
+  (`RestorePoint`: the pull's export, read back by `Statements`), swaps the code, runs the migration in fresh requests
+  (`Migrate`, as an administrator through a session of its own), checks again, and rolls back to the restore point if
+  anything fails; `Recovery` rolls back one that stopped. The update's own requests go to the site's own address; the
+  filter `mw_update_loopback` sends them elsewhere (tests, a host that can't reach itself).
+- `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
+  test process waits out that server's compiled-code revalidation after each swap, and each test's plugin has a folder
+  name of its own. Its core test fetches WordPress's packages from wordpress.org into the container's `/tmp/mw-core`
+  (skipped offline). `tests/Measure/restore-point.php` times a restore point on a database of a given size.
 - `bin/check-fpm`: a pull under real PHP-FPM (nginx and the official WordPress FPM image on wp-env's network), which
   shows `pull.create` answering before the pull finishes; wp-env's own Apache (mod_php) and the CLI can't. It also
   makes a release (its manifest pushed as unit 0), pushes its file through `stream.php` and the fallback route,
-  applies it, and undoes it with a second release, over HTTP.
+  applies it, and undoes it with a second release, over HTTP; and applies an update to a test plugin.
 - `vendor/bin/phpunit`: the unit tests, no WordPress. `bin/check-wordpress`: WordPress's own suite under wp-env
   (needs Docker; `npm install` first).
 - Each piece of work is a branch off `main`, merged back fast-forward when tagged, then deleted.

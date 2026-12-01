@@ -303,6 +303,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 			// In maintenance, the code swapped and not yet migrated: what a visitor gets, and what still answers.
 			$seen['visitor']  = $this->get( '/' );
 			$seen['signed']   = $this->signed( 'release.get', array( 'release' => $id ) );
+			$seen['site']     = $this->signed( 'site.get', array() );
 			$ask              = (string) wp_json_encode( array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ', 'list' => 'pull' ) );
 			$seen['stream']   = $this->get( '/wp-content/plugins/managedword/stream.php', array( 'X-MW-Token' => str_repeat( 'a', 64 ) ), 'POST', $ask );
 			$seen['fallback'] = $this->get( '/?rest_route=/managedword/v1/stream', array( 'X-MW-Token' => str_repeat( 'a', 64 ) ), 'POST', $ask );
@@ -315,6 +316,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 
 		$this->assertSame( 503, $seen['visitor'][0], 'a visitor gets maintenance' );
 		$this->assertSame( array( 200, 'applying' ), array( $seen['signed'][0], $seen['signed'][1]['result']['state'] ?? null ), 'the signed route answers in maintenance: ' . wp_json_encode( $seen['signed'] ) );
+		$plugins = array_column( (array) ( $seen['site'][1]['result']['plugins'] ?? array() ), 'active', 'slug' );
+		$this->assertTrue( $plugins[ $this->slug ] ?? null, 'site.get in maintenance still tells the plugins active on the site: ' . wp_json_encode( $seen['site'] ) );
 		$this->assertSame( 403, $seen['stream'][0], 'stream.php answers in maintenance (here, refusing a token that is no one\'s): ' . $seen['stream'][1] );
 		$this->assertStringContainsString( 'bad_token', $seen['stream'][1] );
 		$this->assertSame( 403, $seen['fallback'][0], 'the fallback route answers too: ' . substr( $seen['fallback'][1], 0, 200 ) );
@@ -327,6 +330,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertNotSame( $mark, Changes::mark(), 'the change mark moved' );
 		$this->assert_ended( $id );
 		$this->assertSame( 200, $this->get( '/' )[0], 'visitors are back' );
+		$this->assertSame( $this->signed( 'site.get', array() )[1]['result']['themes'], $seen['site'][1]['result']['themes'], 'site.get told the themes in maintenance as it does after' );
 		$this->assertSame( 'applied', $this->ok( 'update.apply', array( 'release' => $id ) )['state'], 'applying again answers as it stands' );
 		$report = $this->report( $id );
 		$this->assertSame( array( 'applied', 200 ), array( $report['outcome'], $report['checks']['home'] ) );

@@ -114,6 +114,15 @@ final class Run {
 		$paths = Releases::check_paths( $this->r );
 		try {
 			$this->pass = $this->maintenance->on();
+		} catch ( \Throwable $e ) { // another tool's maintenance meanwhile, or WordPress's folder isn't writable
+			$this->maintenance->off();
+			if ( Releases::finish( $this->store, $this->id, 'applying', array( 'state' => 'failed', 'code' => 'busy' === ( $e->refused ?? '' ) ? 'lock_timeout' : Failure::code( $e ), 'why' => substr( 'Nothing was changed: ' . Releases::why( $e ), 0, 900 ) ), $this->holder ) ) {
+				PrivateDir::remove_tree( "{$this->dir}/in" );
+				Releases::done( $this->lease, $this->holder, $this->id );
+			}
+			return;
+		}
+		try {
 			$this->set( array( 'pass_hash' => $this->maintenance->hash(), 'step' => 'maintenance' ) );
 			do_action( 'mw_update_maintenance', $this->id );
 			$this->admin = Loopback::admin();
@@ -202,8 +211,9 @@ final class Run {
 				try {
 					$this->pass = $this->maintenance->on(); // this process's own pass (Recovery's), and maintenance renewed
 					$this->set( array( 'pass_hash' => $this->maintenance->hash() ), $from );
-				} catch ( \ManagedWord\Plugin\Refusal $busy ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
-					// Another tool's maintenance is on: it keeps visitors out, and the rollback goes on under it.
+				} catch ( \Throwable $no ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+					// Another tool's maintenance is on (it keeps visitors out), or it can't be written: putting the site
+					// back as it was matters more, and goes on.
 				}
 			} else {
 				$this->maintenance->refresh( true );

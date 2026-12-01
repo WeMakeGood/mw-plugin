@@ -24,7 +24,8 @@
  *   or theme loads) and the plugin's REST routes, POST /managedword/v1/request and /stream (by ?rest_route= or the site's
  *   REST path), so Staging's polling and the stream still work. These load WordPress with no plugin but this one and no
  *   theme, so code swapped in but not yet migrated never runs, and never runs its own upgrade, outside the update's own
- *   requests. They're signed or carry a token, like always; anything else that reaches the route is refused as always.
+ *   requests (the lists of plugins and the theme are the site's own again once they've loaded, so site.get still
+ *   answers truly). They're signed or carry a token, like always; anything else that reaches the route is refused.
  * For both, WordPress's maintenance check lets the request through once (wp_maintenance(), the first check), and says
  * maintenance is on to everything that asks after, so WordPress's fatal-error handler stands down (it does in
  * maintenance) and no recovery-mode email goes to the site's owner while an update is checked. Nor do they run WordPress's
@@ -137,11 +138,8 @@ final class Maintenance {
 	 * stopped (still named by Releases::ACTIVE) is left to Recovery, which ends it.
 	 */
 	public static function sweep(): void {
-		$now = self::current();
+		$now = self::current(); // one stat, on every run
 		if ( null === $now || '' === $now ) {
-			if ( null === $now && file_exists( self::pass_path() ) ) {
-				@unlink( self::pass_path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			}
 			return;
 		}
 		if ( get_option( Releases::ACTIVE ) !== $now ) {
@@ -181,11 +179,23 @@ final class Maintenance {
 			. "\t\t\treturn \$was ? false : \$on;\n"
 			. "\t\t} );\n"
 			. "\t}\n"
-			. "\tif ( 'ours' === MW_MAINTENANCE ) { // this plugin alone, and no theme\n"
-			. "\t\tadd_filter( 'option_active_plugins', static fn( \$p ) => array_values( array_intersect( (array) \$p, array( " . var_export( $plugin, true ) . " ) ) ) );\n"
-			. "\t\tadd_filter( 'site_option_active_sitewide_plugins', static fn( \$p ) => array_intersect_key( (array) \$p, array( " . var_export( $plugin, true ) . " => 1 ) ) );\n"
-			. "\t\tadd_filter( 'template', static fn() => 'mw-maintenance-no-theme' );\n"
-			. "\t\tadd_filter( 'stylesheet', static fn() => 'mw-maintenance-no-theme' );\n"
+			. "\tif ( 'ours' === MW_MAINTENANCE ) { // this plugin alone and no theme loaded; then the site's own lists again\n"
+			. "\t\t\$mw_plugins = static fn( \$p ) => array_values( array_intersect( (array) \$p, array( " . var_export( $plugin, true ) . " ) ) );\n"
+			. "\t\t\$mw_network = static fn( \$p ) => array_intersect_key( (array) \$p, array( " . var_export( $plugin, true ) . " => 1 ) );\n"
+			. "\t\t\$mw_theme   = static fn() => 'mw-maintenance-no-theme';\n"
+			. "\t\tadd_filter( 'option_active_plugins', \$mw_plugins );\n"
+			. "\t\tadd_filter( 'site_option_active_sitewide_plugins', \$mw_network );\n"
+			. "\t\tadd_filter( 'template', \$mw_theme );\n"
+			. "\t\tadd_filter( 'stylesheet', \$mw_theme );\n"
+			. "\t\tadd_action( 'plugins_loaded', static function () use ( \$mw_plugins, \$mw_network ) {\n"
+			. "\t\t\tremove_filter( 'option_active_plugins', \$mw_plugins );\n"
+			. "\t\t\tremove_filter( 'site_option_active_sitewide_plugins', \$mw_network );\n"
+			. "\t\t}, PHP_INT_MIN );\n"
+			. "\t\tadd_action( 'after_setup_theme', static function () use ( \$mw_theme ) {\n"
+			. "\t\t\tremove_filter( 'template', \$mw_theme );\n"
+			. "\t\t\tremove_filter( 'stylesheet', \$mw_theme );\n"
+			. "\t\t}, PHP_INT_MIN );\n"
+			. "\t\tunset( \$mw_plugins, \$mw_network, \$mw_theme );\n"
 			. "\t}\n"
 			. "\tunset( \$mw_post, \$mw_route, \$mw_path, \$mw_pass, \$mw_hash );\n"
 			. "}\n";
