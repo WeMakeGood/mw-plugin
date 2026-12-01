@@ -49,8 +49,10 @@ final class Manifest {
 	 * @param \Closure $table    fn( string $short ): ?array, Rows::table().
 	 * @param array<string, array{start: int, count: int}> $reserved This release's reservation, by table.
 	 * @param array<string, array<string,mixed>> $roots Layout::plan()['manifest']: each root's relation to the others.
-	 * @param array{own: string[], code_parents: string[]} $guard What the site keeps out of a release: the plugin's own
-	 *                 folders, and the folders whose direct children may be code changes, each as "root:path".
+	 * @param array{own: string[], code_parents: string[], case_blind?: array<string,bool>} $guard What the site keeps
+	 *                 out of a release: the plugin's own folders, and the folders whose direct children may be code
+	 *                 changes, each as "root:path"; and which roots are on a filesystem that ignores case (two names
+	 *                 differing only by case are then one file or folder).
 	 * @return array<int, array{n?: int, why: string, code: string}>
 	 */
 	public static function problems( array $m, \Closure $table, array $reserved, array $roots, array $guard ): array {
@@ -174,7 +176,7 @@ final class Manifest {
 			$add( $n, 'the path has an empty, . or .. part.' );
 			return;
 		}
-		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, true );
+		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, true, ! empty( $guard['case_blind'][ $c['root'] ] ) );
 		if ( null !== $why ) {
 			$add( $n, $why );
 			return;
@@ -184,12 +186,14 @@ final class Manifest {
 			$add( $n, $why );
 			return;
 		}
-		if ( ! in_array( self::fold( dirname( $spec ) ), array_map( array( self::class, 'fold' ), (array) $guard['code_parents'] ), true ) || '.' === dirname( (string) $c['path'] ) ) {
+		$blind = ! empty( $guard['case_blind'][ $c['root'] ] );
+		$key   = static fn( string $s ): string => $blind ? self::fold( $s ) : $s;
+		if ( ! in_array( $key( dirname( $spec ) ), array_map( $key, (array) $guard['code_parents'] ), true ) || '.' === dirname( (string) $c['path'] ) ) {
 			$add( $n, 'a code change is a folder directly in a plugins, themes or mu-plugins folder.' );
 			return;
 		}
 		foreach ( $folders as $other => $m ) {
-			if ( self::fold( $other ) === self::fold( $spec ) || self::under( $spec, $other ) || self::under( $other, $spec ) ) {
+			if ( $key( $other ) === $key( $spec ) || self::inside( $spec, $other, $blind ) || self::inside( $other, $spec, $blind ) ) {
 				$add( $n, "its folder overlaps change {$m}'s." );
 				return;
 			}
@@ -223,26 +227,28 @@ final class Manifest {
 			$add( $n, 'the path has an empty, . or .. part.' );
 			return;
 		}
-		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, false ) ?? self::forbidden( (string) $c['root'], (string) $c['path'], $guard, false );
+		$blind = ! empty( $guard['case_blind'][ $c['root'] ] );
+		$why   = self::reaches( (string) $c['root'], (string) $c['path'], $roots, false, $blind ) ?? self::forbidden( (string) $c['root'], (string) $c['path'], $guard, false );
 		if ( null !== $why ) {
 			$add( $n, $why );
 			return;
 		}
 		foreach ( $folders as $folder => $m ) {
-			if ( self::under( $spec, $folder ) ) {
+			if ( self::inside( $spec, $folder, $blind ) ) {
 				$add( $n, "it is inside change {$m}'s code folder." );
 				return;
 			}
 		}
-		if ( isset( $paths[ self::fold( $spec ) ] ) ) {
-			$add( $n, 'the same file is changed by change ' . $paths[ self::fold( $spec ) ] . '.' );
+		$at = $blind ? self::fold( $spec ) : $spec;
+		if ( isset( $paths[ $at ] ) ) {
+			$add( $n, "the same file is changed by change {$paths[ $at ]}." );
 			return;
 		}
-		$paths[ self::fold( $spec ) ] = $n;
+		$paths[ $at ] = $n;
 	}
 
 	/** Why a path under a root can't be a release's (its root is missing or refused, or it reaches into another root), or null. */
-	private static function reaches( string $root, string $path, array $roots, bool $folder ): ?string {
+	private static function reaches( string $root, string $path, array $roots, bool $folder, bool $blind = false ): ?string {
 		$r = $roots[ $root ] ?? array( 'missing' => true );
 		if ( isset( $r['missing'] ) || isset( $r['refused'] ) || isset( $r['unreadable'] ) ) {
 			return "the {$root} root is missing or refused on this site.";
@@ -255,8 +261,12 @@ final class Manifest {
 			if ( null === $in || $in['root'] !== $root ) {
 				continue;
 			}
-			$inner = self::fold( rtrim( (string) $in['path'], '/' ) );
-			$lower = self::fold( $path );
+			$inner = rtrim( (string) $in['path'], '/' );
+			$lower = $path;
+			if ( $blind ) {
+				$inner = self::fold( $inner );
+				$lower = self::fold( $path );
+			}
 			if ( $lower === $inner || str_starts_with( $lower . '/', $inner . '/' ) ) {
 				return "it is inside the {$other} root: name it by that root.";
 			}
@@ -291,11 +301,17 @@ final class Manifest {
 	}
 
 	/**
-	 * Whether "root:a/b/c" is inside "root:a/b", compared case-blind: on a filesystem that ignores case (macOS, Windows,
-	 * some mounts) Plugins/ManagedWord is plugins/managedword, so every check that keeps a path out compares folded.
+	 * Whether "root:a/b/c" is inside "root:a/b", compared case-blind: the protected places (the plugin's own folders,
+	 * its working names, WordPress itself) are kept out by any case, since a filesystem that ignores case (macOS,
+	 * Windows, some mounts) would reach them so.
 	 */
 	private static function under( string $inner, string $outer ): bool {
-		return str_starts_with( self::fold( $inner ), self::fold( $outer ) . '/' );
+		return self::inside( $inner, $outer, true );
+	}
+
+	/** Whether "root:a/b/c" is inside "root:a/b": by any case where the root's filesystem ignores case, else exactly. */
+	private static function inside( string $inner, string $outer, bool $blind ): bool {
+		return $blind ? str_starts_with( self::fold( $inner ), self::fold( $outer ) . '/' ) : str_starts_with( $inner, $outer . '/' );
 	}
 
 	/** A path as a case-blind filesystem compares it. */

@@ -42,7 +42,7 @@ final class ReleaseTest extends TestCase {
 	}
 
 	/** What this site keeps out of a release: the plugin's own folder, and where code folders may be. */
-	const GUARD = array( 'own' => array( 'content:plugins/managedword' ), 'code_parents' => array( 'content:plugins', 'content:themes', 'content:mu-plugins' ) );
+	const GUARD = array( 'own' => array( 'content:plugins/managedword' ), 'code_parents' => array( 'content:plugins', 'content:themes', 'content:mu-plugins' ), 'case_blind' => array() );
 
 	/** Each root as Layout::plan's manifest says it: wp-content inside WordPress's folder, uploads inside it. */
 	const ROOTS = array( 'wordpress' => array(), 'content' => array( 'within' => array( 'root' => 'wordpress', 'path' => 'wp-content/' ) ), 'uploads' => array( 'within' => array( 'root' => 'content', 'path' => 'uploads/' ) ) );
@@ -214,7 +214,28 @@ final class ReleaseTest extends TestCase {
 				$put( 8, 'content', 'plugins/MANAGEDWORD/x.php' ),
 			),
 		);
-		$this->assertSame( array( array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 6, 'bad_manifest' ), array( 7, 'bad_manifest' ), array( 8, 'bad_manifest' ) ), self::brief( self::problems( $m ) ) );
+		$blind = array( 'case_blind' => array( 'wordpress' => true, 'content' => true, 'uploads' => true ) ) + self::GUARD;
+		$this->assertSame( array( array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 6, 'bad_manifest' ), array( 7, 'bad_manifest' ), array( 8, 'bad_manifest' ) ), self::brief( Manifest::problems( $m, self::tables(), array(), self::ROOTS, $blind ) ), 'on a case-blind filesystem' );
+		// Where the filesystem tells case apart, the protected places are still compared case-blind; the rest exactly.
+		$this->assertSame( array( array( 1, 'bad_manifest' ), array( 5, 'bad_manifest' ), array( 6, 'bad_manifest' ), array( 7, 'bad_manifest' ), array( 8, 'bad_manifest' ) ), self::brief( self::problems( $m ) ), 'Plugins/acme is not the plugins folder there; WP-CONTENT is not the content root' );
+	}
+
+	/** Two names that differ only by case are two files, or two folders, only where the filesystem tells them apart. */
+	public function test_names_differing_by_case_are_one_target_only_on_a_case_blind_filesystem(): void {
+		$sha  = str_repeat( 'c', 64 );
+		$put  = static fn( int $n, string $path ): array => array( 'n' => $n, 'root' => 'uploads', 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' );
+		$one  = array( 'a.php' => $sha );
+		$add  = static fn( int $n, string $path ): array => array( 'n' => $n, 'root' => 'content', 'path' => $path, 'op' => 'add', 'expect' => 'absent', 'hash' => Manifest::hash( $one ), 'files' => array( array( 'path' => 'a.php', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' ) ) );
+		$m    = array( 'files' => array( $put( 1, '2026/Photo.jpg' ), $put( 2, '2026/photo.jpg' ) ), 'code' => array( $add( 3, 'plugins/Acme' ), $add( 4, 'plugins/acme' ) ) );
+		$this->assertSame( array(), self::problems( $m ), 'two files and two folders' );
+		$blind = array( 'case_blind' => array( 'content' => true, 'uploads' => true ) ) + self::GUARD;
+		$this->assertSame( array( array( 4, 'bad_manifest' ), array( 2, 'bad_manifest' ) ), self::brief( Manifest::problems( $m, self::tables(), array(), self::ROOTS, $blind ) ), 'one file and one folder, twice' );
+		$dir = "{$this->tmp}/probe";
+		mkdir( $dir );
+		file_put_contents( "{$dir}/Probe.txt", 'x' );
+		$same = @stat( "{$dir}/PROBE.TXT" );
+		$this->assertSame( false !== $same && $same['ino'] === stat( "{$dir}/Probe.txt" )['ino'], \ManagedWord\Plugin\Release\Files::case_blind( $dir ), 'as this filesystem is' );
+		$this->assertFalse( \ManagedWord\Plugin\Release\Files::case_blind( "{$this->tmp}/in" ), 'nothing to tell by: taken as telling case apart' );
 	}
 
 	public function test_the_manifest_hash_is_the_own_code_hash_of_a_folder(): void {

@@ -319,6 +319,29 @@ final class Files {
 		return $to;
 	}
 
+	/**
+	 * Whether a folder's filesystem ignores case: one of its entries with a letter in its name is looked up by another
+	 * case, and is found as the same file (device and inode). Without such an entry it's taken as telling case apart.
+	 */
+	public static function case_blind( string $dir ): bool {
+		$h = @opendir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( false === $h ) {
+			return false;
+		}
+		while ( false !== ( $name = readdir( $h ) ) ) {
+			$other = strtolower( $name ) !== $name ? strtolower( $name ) : strtoupper( $name );
+			if ( '.' === $name || '..' === $name || $other === $name ) {
+				continue;
+			}
+			closedir( $h );
+			$a = @lstat( "{$dir}/{$name}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$b = @lstat( "{$dir}/{$other}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			return false !== $a && false !== $b && $a['dev'] === $b['dev'] && $a['ino'] === $b['ino'];
+		}
+		closedir( $h );
+		return false;
+	}
+
 	/** A hidden folder's name part for a release's change n: "<release>-<n>-", so no release ever takes another's. */
 	public static function tag( string $release, int $n ): string {
 		return ( '' === $release ? '' : "{$release}-" ) . "{$n}-";

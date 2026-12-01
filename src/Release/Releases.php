@@ -327,7 +327,14 @@ final class Releases {
 		foreach ( self::private() as $p ) {
 			$own[] = self::spec( $p, $roots );
 		}
-		return array( 'own' => array_values( array_filter( array_unique( $own ) ) ), 'code_parents' => array_values( array_unique( $parents ) ) );
+		static $blind = null; // looked at once per request
+		if ( null === $blind ) {
+			$blind = array();
+			foreach ( $roots as $role => $root ) {
+				$blind[ $role ] = is_string( $root ) && Files::case_blind( $root );
+			}
+		}
+		return array( 'own' => array_values( array_filter( array_unique( $own ) ) ), 'code_parents' => array_values( array_unique( $parents ) ), 'case_blind' => $blind );
 	}
 
 	/** A folder as "root:path" under the innermost root that holds it, or '' when none does. */
