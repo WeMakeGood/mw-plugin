@@ -147,7 +147,8 @@ final class Maintenance {
 		if ( null === $now || '' === $now ) {
 			return;
 		}
-		if ( get_option( Releases::ACTIVE ) !== $now ) {
+		global $wpdb; // as the database holds it now, never a cache: another process may have started the update
+		if ( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Releases::ACTIVE ) ) !== $now ) {
 			self::remove( $now );
 		}
 	}

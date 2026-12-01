@@ -608,6 +608,19 @@ final class UpdateTest extends \WP_UnitTestCase {
 		Lease::wordpress()->release( "{$id}:test" );
 	}
 
+	public function test_the_sweep_reads_the_running_update_from_the_database_not_a_cache(): void {
+		global $wpdb;
+		$id = \ManagedWord\Plugin\Ids::make( 'upd' );
+		$this->assertFalse( get_option( Releases::ACTIVE ), 'none, as this process\'s cache now says' );
+		( new Maintenance( $id ) )->on();
+		$c = $this->db(); // another process starts the update meanwhile
+		$c->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'on')", Releases::ACTIVE, $id ) );
+		$c->close();
+		Maintenance::sweep();
+		$this->assertSame( $id, Maintenance::current(), 'its maintenance is kept' );
+		Maintenance::remove( $id );
+	}
+
 	public function test_a_restore_point_puts_every_table_back_exactly(): void {
 		global $wpdb;
 		$p = $wpdb->prefix;
