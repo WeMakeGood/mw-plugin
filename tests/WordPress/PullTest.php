@@ -585,6 +585,9 @@ final class PullTest extends \WP_UnitTestCase {
 			remove_filter( 'dbdelta_queries', '__return_empty_array' );
 		}
 		$schema::upgrade(); // the next boot
+		// The DDL above committed the test's transaction part-way (the version set back to 4 among it); commit the repaired
+		// state too, or the rollback at the end would leave 4 behind for every later test and the web container.
+		$wpdb->query( 'COMMIT' );
 		$this->assertSame( $schema::VERSION, (int) get_option( $schema::OPTION ) );
 		$this->assertFalse( get_option( $schema::PROBLEM ) );
 		$this->assertContains( 'code', $wpdb->get_col( "SHOW COLUMNS FROM {$wpdb->prefix}mw_pulls", 0 ) ); // phpcs:ignore
