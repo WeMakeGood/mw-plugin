@@ -955,4 +955,31 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertFalse( get_option( Releases::ACTIVE ) );
 		$this->assertNull( $this->lease_now() );
 	}
+
+	/** A release stopped part-way, its lease run out: another release's apply is busy until it's reversed. */
+	public function test_a_new_apply_waits_for_a_stopped_release_to_be_reversed(): void {
+		global $wpdb;
+		$a = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $a );
+		$this->release( $manifest, $bytes, $a );
+		$before = $this->state();
+		$lease  = Lease::wordpress();
+		$lease->take( $a, 'release.apply', Apply::LEASE, time() );
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$store->set( $a, array( 'state' => 'applying', 'holder' => $a ), array( 'created' ) );
+		update_option( Releases::ACTIVE, $a, true );
+		$apply = new Apply( $a, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $a, false ), array( PrivateDir::path( false ) ), $lease );
+		$apply->rows();
+		$db->close();
+		$lease->take( $a, 'release.apply', 1, time() - 100 ); // A's process died: its lease ran out
+		$b = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $b ) );
+		$this->assertSame( array( 409, 'busy', true ), array( $status, $no['refused'] ?? null, $no['passes'] ?? null ), wp_json_encode( $no ) );
+		$this->assertSame( $a, get_option( Releases::ACTIVE ), 'the stopped release is still the one to reverse' );
+		$this->assertSame( 'reversed', Recovery::run() );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $b ) )['state'] );
+		$this->assertSame( 0, (int) $this->db()->query( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_t_rel WHERE id = 3" )->fetch_row()[0] );
+		$this->assertSame( $before[1], $this->state()[1], 'A\'s files and code as before' );
+	}
 }

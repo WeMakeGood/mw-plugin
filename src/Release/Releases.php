@@ -476,16 +476,25 @@ final class Releases {
 				PrivateDir::remove_tree( "{$dir}/in" );
 				return self::report( $store, (array) $store->release( $id ) );
 			}
+			$lease  = Lease::wordpress();
+			$holder = Lease::holder( $id );
+			$lease->take( $holder, 'release.apply', Apply::LEASE, time() ); // busy, while anything else holds it; before the long checks
+			$other = get_option( self::ACTIVE );
+			if ( is_string( $other ) && $other !== $id && preg_match( self::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
+				$lease->release( $holder );
+				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).' );
+			}
 			foreach ( Manifest::units( $manifest ) as $u ) {
 				$name = Manifest::unit_name( $u['n'], $u['f'] ?? null );
 				[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
-				if ( ! $complete || $have !== $u['size'] || ! hash_equals( $u['sha256'], (string) hash_file( 'sha256', "{$dir}/in/{$name}" ) ) ) {
+				$whole = $complete && $have === $u['size'] && hash_equals( $u['sha256'], (string) ( Files::sum( "{$dir}/in/{$name}", null, static function () use ( $lease, $holder ): void {
+					$lease->extend( $holder, Apply::LEASE, time() );
+				} ) ?? array( '' ) )[0] );
+				if ( ! $whole ) {
+					$lease->release( $holder );
 					throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
 				}
 			}
-			$lease  = Lease::wordpress();
-			$holder = Lease::holder( $id );
-			$lease->take( $holder, 'release.apply', Apply::LEASE, time() ); // busy, while anything else holds it
 			do_action( 'mw_release_leased', $id );
 			$was = get_option( self::ACTIVE );
 			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
