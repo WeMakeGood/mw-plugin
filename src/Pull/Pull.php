@@ -235,12 +235,17 @@ final class Pull {
 	 * Where the stream answers, so a caller never has to guess where the plugin lives (Bedrock and others move it):
 	 * stream.php itself, and the fallback REST route as ?rest_route=, which works without pretty permalinks.
 	 *
+	 * Each takes the scheme the site's stored address gives (siteurl for stream.php, home for the route), never the
+	 * scheme of the request that asked: behind a proxy that ends TLS, is_ssl() is false and plugins_url() and home_url()
+	 * would answer http://, and the token would then travel in clear.
+	 *
 	 * @return array{direct: string, fallback: string}
 	 */
 	public static function stream_urls(): array {
+		$scheme = static fn( string $option ): string => 'https' === strtolower( (string) wp_parse_url( (string) get_option( $option ), PHP_URL_SCHEME ) ) ? 'https' : 'http';
 		return array(
-			'direct'   => plugins_url( 'stream.php', \ManagedWord\Plugin\Plugin::dir() . '/managedword.php' ),
-			'fallback' => add_query_arg( 'rest_route', '/managedword/v1/stream', home_url( '/' ) ),
+			'direct'   => set_url_scheme( plugins_url( 'stream.php', \ManagedWord\Plugin\Plugin::dir() . '/managedword.php' ), $scheme( 'siteurl' ) ),
+			'fallback' => add_query_arg( 'rest_route', '/managedword/v1/stream', home_url( '/', $scheme( 'home' ) ) ),
 		);
 	}
 

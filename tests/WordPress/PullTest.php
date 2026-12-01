@@ -516,6 +516,28 @@ final class PullTest extends \WP_UnitTestCase {
 		Pull::delete( $theirs['result']['pull'], $this->callers['staging']['key'] );
 	}
 
+	/** Behind a proxy that ends TLS, is_ssl() is false; the stream's addresses still take the site's https. */
+	public function test_the_stream_addresses_take_the_sites_scheme_not_the_requests(): void {
+		// wp-env defines WP_SITEURL and WP_HOME, which win over the options; filter what the site reads instead.
+		$https = static fn( $v ) => preg_replace( '#^http://#', 'https://', (string) $v );
+		add_filter( 'option_siteurl', $https, 99 );
+		add_filter( 'option_home', $https, 99 );
+		unset( $_SERVER['HTTPS'] );
+		$_SERVER['SERVER_PORT'] = '80';
+		try {
+			$this->assertFalse( is_ssl() );
+			$this->assertStringStartsWith( 'http://', plugins_url( 'stream.php', WP_PLUGIN_DIR . '/managedword/managedword.php' ), 'what the request alone would give' );
+			$urls = Pull::stream_urls();
+			$this->assertStringStartsWith( 'https://', $urls['direct'] );
+			$this->assertStringEndsWith( '/wp-content/plugins/managedword/stream.php', $urls['direct'] );
+			$this->assertSame( $https( get_option( 'home' ) ) . '/?rest_route=/managedword/v1/stream', $urls['fallback'] );
+			$this->assertStringStartsWith( 'https://', $urls['fallback'] );
+		} finally {
+			remove_filter( 'option_siteurl', $https, 99 );
+			remove_filter( 'option_home', $https, 99 );
+		}
+	}
+
 	public function test_the_keys_are_a_table_made_at_activation(): void {
 		global $wpdb;
 		$this->assertSame( $wpdb->prefix . 'mw_keys', $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'mw_keys' ) ) );
