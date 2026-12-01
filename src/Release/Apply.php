@@ -442,15 +442,16 @@ final class Apply {
 		if ( $now !== $after ) {
 			return $never ? null : "Change {$n}: the code folder changed on live since the release, so it was left as it is.";
 		}
+		if ( 'absent' !== $before && null === $kept ) {
+			// Found and checked first: without the folder it replaced, the live one is left as it is.
+			return "Change {$n}: the folder it replaced wasn't kept (or isn't as it was), so it can't be put back, and the live folder was left as it is.";
+		}
 		if ( 'absent' !== $now ) {
 			$gone = Files::set_aside( $abs, "{$this->dir}/gone-{$n}-" . bin2hex( random_bytes( 4 ) ), $n, $this->id );
 			PrivateDir::remove_tree( $gone );
 		}
 		if ( 'absent' !== $before ) {
-			if ( null === $kept ) {
-				return "Change {$n}: the folder it replaced wasn't kept, so it can't be put back.";
-			}
-			Files::move_in( $kept, $abs, $n );
+			Files::move_in( (string) $kept, $abs, $n );
 		} else {
 			Files::unmake( $root, is_array( $p['after'] ) ? (array) ( $p['after']['made'] ?? array() ) : array() ); // the folders an add made, when empty
 		}

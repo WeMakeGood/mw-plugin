@@ -1062,4 +1062,17 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$got = $this->ok( 'release.get', array( 'release' => $id ) );
 		$this->assertTrue( $got['changes'][0]['before']['kept'] );
 	}
+
+	/* ------------------------------------------------------------------------------------------ final review */
+
+	/** A code change whose kept folder is gone: the reversal touches nothing, and says so. */
+	public function test_reversing_a_code_change_whose_kept_folder_is_gone_touches_nothing(): void {
+		$id = $this->release( array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) ), self::code_bytes( 1, $this->acme_v2() ) );
+		$this->ok( 'release.apply', array( 'release' => $id ) );
+		$now = OwnCode::hash( $this->acme )['hash'];
+		PrivateDir::remove_tree( Releases::dir( $id, false ) . '/kept/1' );
+		$this->assertSame( array( 1 => 'changed_since' ), $this->undo( $id ) );
+		$this->assertSame( $now, OwnCode::hash( $this->acme )['hash'], 'the live folder left as it is' );
+		$this->assertStringContainsString( "wasn't kept", $this->ok( 'release.get', array( 'release' => $id ) )['changes'][0]['why'] );
+	}
 }
