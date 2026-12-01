@@ -594,7 +594,10 @@ final class PullTest extends \WP_UnitTestCase {
 	public function test_an_upgrade_that_didnt_take_is_retried_and_says_why(): void {
 		global $wpdb;
 		$schema = \ManagedWord\Plugin\Schema::class;
-		$wpdb->query( "ALTER TABLE {$wpdb->prefix}mw_pulls DROP COLUMN code" ); // phpcs:ignore
+		// Dropped by copying the table, not instantly: MariaDB keeps an instantly dropped column in the table's metadata
+		// until it's rebuilt, so dropping and adding it back on every run (wp-env's database persists) builds up until
+		// the drop is refused as "Row size too large".
+		$this->assertNotFalse( $wpdb->query( "ALTER TABLE {$wpdb->prefix}mw_pulls DROP COLUMN code, ALGORITHM=COPY" ), $wpdb->last_error ); // phpcs:ignore
 		add_filter( 'dbdelta_queries', '__return_empty_array' ); // as if the ALTER were refused
 		try {
 			update_option( $schema::OPTION, 4 );
