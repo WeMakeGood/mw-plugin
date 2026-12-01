@@ -16,7 +16,9 @@
  * pull.create is idempotent when the caller names the request (its own key for it, 16-64 characters): the same
  * request from the same caller's key within REQUEST_TTL answers with the pull it already made and that pull's state
  * (running, ready or failed), never a second pull and never busy for its own pull. A unique index on the caller's key
- * and the request key keeps two at once from both making one.
+ * and the request key keeps two at once from both making one. The key compares exactly (ascii_bin), and names the
+ * arguments it was first sent with (a hash of their canonical form): the same key with other arguments is refused as
+ * request_reused, never answered with a pull made for something else.
  *
  * A pull takes the site's lease (holder the pull's ID, op pull.create) before it starts and keeps it until its outputs
  * are written, so no release, update or restore changes the site mid-copy; a pull asked for while the lease is held is
@@ -97,8 +99,9 @@ final class Pull {
 			}
 		}
 		$request = isset( $args['request'] ) ? (string) $args['request'] : null;
+		$hash    = self::args_hash( $args );
 		if ( null !== $request ) {
-			$made = self::requested( $key, $request );
+			$made = self::requested( $key, $request, $hash );
 			if ( null !== $made ) {
 				return self::answer( $made ); // a retry: the pull this request already made
 			}
@@ -113,12 +116,12 @@ final class Pull {
 			// written yet. Only then is it worth waiting (a moment, for the record); anything else is busy at once.
 			for ( $n = 0; null !== $request && $n < 10 && self::record_pending( $lease ); $n++ ) {
 				usleep( 100000 );
-				$made = self::requested( $key, $request );
+				$made = self::requested( $key, $request, $hash );
 				if ( null !== $made ) {
 					return self::answer( $made );
 				}
 			}
-			$made = null === $request ? null : self::requested( $key, $request );
+			$made = null === $request ? null : self::requested( $key, $request, $hash );
 			if ( null !== $made ) {
 				return self::answer( $made );
 			}
@@ -135,9 +138,10 @@ final class Pull {
 				'root'        => Out::json( $roots ),
 				'change_mark' => $mark,
 				'request_key' => $request,
+				'request_hash' => null === $request ? null : $hash,
 			) );
 			if ( 1 !== $made ) {
-				$other = null === $request ? null : self::requested( $key, $request );
+				$other = null === $request ? null : self::requested( $key, $request, $hash );
 				if ( null !== $other ) { // the same request made its pull meanwhile: that one is the answer
 					$lease->release( $id );
 					return self::answer( $other );
@@ -178,7 +182,7 @@ final class Pull {
 	 * The pull a caller's key made for a request key within REQUEST_TTL, or null. A record that old or older keeps its
 	 * pull but lets go of the request key, so the key can name a new pull.
 	 */
-	private static function requested( string $key, string $request ): ?array {
+	private static function requested( string $key, string $request, string $hash ): ?array {
 		global $wpdb;
 		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Schema::pulls() . ' WHERE owner_key = %s AND request_key = %s', $key, $request ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( ! is_array( $row ) ) {
@@ -188,7 +192,34 @@ final class Pull {
 			$wpdb->update( Schema::pulls(), array( 'request_key' => null ), array( 'pull_id' => $row['pull_id'] ) );
 			return null;
 		}
+		if ( ! hash_equals( (string) $row['request_hash'], $hash ) ) {
+			throw new Refusal( 'request_reused', 'This request key already named a pull with other arguments: send a new key for a new pull.' );
+		}
 		return $row;
+	}
+
+	/**
+	 * A hash of pull.create's arguments (all but the request key) in a canonical form: objects by key, and lists of
+	 * names in order, since leave_out's tables, leave_out_files and own are sets. The same arguments sent in another
+	 * order are the same request.
+	 */
+	public static function args_hash( array $args ): string {
+		unset( $args['request'] );
+		$canon = static function ( $v ) use ( &$canon ) {
+			if ( ! is_array( $v ) ) {
+				return $v;
+			}
+			$v = array_map( $canon, $v );
+			if ( array_is_list( $v ) ) {
+				if ( ! array_filter( $v, 'is_array' ) ) {
+					sort( $v, SORT_STRING );
+				}
+				return $v;
+			}
+			ksort( $v, SORT_STRING );
+			return $v;
+		};
+		return hash( 'sha256', Out::json( $canon( $args ) ) );
 	}
 
 	/** Whether the lease is held by a pull being made whose record isn't written yet: the moment a retry may wait out. */

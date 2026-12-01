@@ -11,7 +11,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 5;
+	const VERSION = 6;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -24,7 +24,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true ),
 		),
 		'pulls' => array(
-			'columns' => array( 'pull_id', 'owner_key', 'level', 'state', 'created', 'finished', 'token_hash', 'root', 'change_mark', 'files', 'not_consistent', 'why', 'code', 'request_key' ),
+			'columns' => array( 'pull_id', 'owner_key', 'level', 'state', 'created', 'finished', 'token_hash', 'root', 'change_mark', 'files', 'not_consistent', 'why', 'code', 'request_key', 'request_hash' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 	);
@@ -92,11 +92,17 @@ final class Schema {
   not_consistent text NULL,
   why text NULL,
   code varchar(32) NULL,
-  request_key varchar(64) NULL,
+  request_key varchar(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  request_hash char(64) NULL,
   PRIMARY KEY  (pull_id),
   KEY created (created),
   UNIQUE KEY request (owner_key,request_key)
 ) {$charset};" );
+		// dbDelta changes a column's type, never its collation: a request key compares exactly (abc and ABC are two keys).
+		$col = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL COLUMNS FROM `' . self::pulls() . '` LIKE %s', 'request_key' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		if ( is_array( $col ) && 'ascii_bin' !== $col['Collation'] ) {
+			$wpdb->query( 'ALTER TABLE `' . self::pulls() . '` MODIFY request_key varchar(64) CHARACTER SET ascii COLLATE ascii_bin NULL' ); // phpcs:ignore WordPress.DB.PreparedSQL
+		}
 		$problem = self::problem();
 		if ( null !== $problem ) {
 			// Not marked done: the next boot tries again, and the admin page says why meanwhile.
@@ -131,6 +137,12 @@ final class Schema {
 			$indexes = array();
 			foreach ( (array) $wpdb->get_results( 'SHOW INDEX FROM `' . $table . '`', ARRAY_A ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL
 				$indexes[ $r['Key_name'] ] = '0' === (string) $r['Non_unique'];
+			}
+			if ( 'pulls' === $which ) {
+				$col = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL COLUMNS FROM `' . $table . '` LIKE %s', 'request_key' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+				if ( ! is_array( $col ) || 'ascii_bin' !== $col['Collation'] ) {
+					return "The table {$table}'s column request_key doesn't compare exactly (ascii_bin).";
+				}
 			}
 			foreach ( $want['indexes'] as $name => $unique ) {
 				if ( ! isset( $indexes[ $name ] ) || $indexes[ $name ] !== $unique ) {

@@ -480,7 +480,7 @@ final class PullTest extends \WP_UnitTestCase {
 		$count = static fn(): int => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_pulls" ); // phpcs:ignore
 		// While the first is still running (under FPM a retry can arrive mid-pull): the same pull, running, not busy.
 		$id = 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ';
-		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => $this->callers['backups']['key'], 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ), 'request_key' => 'retry-while-running-01' ) );
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => $this->callers['backups']['key'], 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ), 'request_key' => 'retry-while-running-01', 'request_hash' => Pull::args_hash( array( 'level' => 'backup' ) ) ) );
 		Lease::wordpress()->take( $id, 'pull.create', 300, time() );
 		$before = $count();
 		[ $status, $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'retry-while-running-01' ) );
@@ -604,6 +604,27 @@ final class PullTest extends \WP_UnitTestCase {
 			$this->assertSame( array( 409, 'busy' ), array( $status, $data['refused'] ), $what );
 			$this->assertLessThan( 0.3, microtime( true ) - $t, "{$what}: no wait" );
 			Lease::wordpress()->release( $holder );
+		}
+	}
+
+	public function test_a_request_key_names_its_arguments_and_compares_exactly(): void {
+		$this->link();
+		$args = array( 'level' => 'backup', 'leave_out_files' => array( 'wordpress:wp-config.php', 'content:cache/' ), 'request' => 'keyed-by-args-00001' );
+		[ , $first ] = $this->call( 'backups', 'pull.create', $args );
+		$this->assertSame( 'ready', $first['result']['state'] );
+		// The same arguments in another order: the same request.
+		[ , $same ] = $this->call( 'backups', 'pull.create', array( 'request' => 'keyed-by-args-00001', 'leave_out_files' => array( 'content:cache/', 'wordpress:wp-config.php' ), 'level' => 'backup' ) );
+		$this->assertSame( $first['result']['pull'], $same['result']['pull'] );
+		// The same key with other arguments: refused, never answered with the pull made for the first.
+		[ $status, $other ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'keyed-by-args-00001' ) );
+		$this->assertSame( array( 409, 'request_reused', false ), array( $status, $other['refused'], $other['passes'] ) );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/refusal', $other )['ok'] );
+		// A key that differs only by case is another key.
+		[ , $upper ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'KEYED-BY-ARGS-00001' ) );
+		$this->assertSame( 'ready', $upper['result']['state'] );
+		$this->assertNotSame( $first['result']['pull'], $upper['result']['pull'] );
+		foreach ( array( $first, $upper ) as $p ) {
+			Pull::delete( $p['result']['pull'], $this->callers['backups']['key'] );
 		}
 	}
 

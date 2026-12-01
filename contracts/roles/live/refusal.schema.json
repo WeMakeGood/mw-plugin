@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/refusal/v1",
 	"title": "refusal",
-	"description": "Why a request or operation was refused, and whether trying again later could pass (a clock out of step, a request seen before, the site busy). unknown_pull: no such pull here; bad_leave_out: a staging pull's leave_out names a table or column the site doesn't have, a generated column, or a column of a primary or unique key.",
+	"description": "Why a request or operation was refused, and whether trying again later could pass (a clock out of step, a request seen before, the site busy). unknown_pull: no such pull here; bad_leave_out: a staging pull's leave_out names a table or column the site doesn't have, a generated column, or a column of a primary or unique key. request_reused: a pull.create's request key already named a pull made with other arguments; it never passes: send a new key.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -28,7 +28,8 @@
 				"bad_code",
 				"home_changed",
 				"unknown_pull",
-				"bad_leave_out"
+				"bad_leave_out",
+				"request_reused"
 			]
 		},
 		"why": {
