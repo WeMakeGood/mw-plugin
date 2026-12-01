@@ -21,8 +21,13 @@
  *   update (and for each process that works on it); only its SHA-256 is written, compared with hash_equals; it never
  *   travels in a URL. They load the site whole.
  * - the plugin's stream.php (it defines MW_PLUGIN_STREAM before WordPress loads; it runs under SHORTINIT, so no plugin
- *   or theme loads) and the plugin's REST routes, POST /managedword/v1/request and /stream (by ?rest_route= or the site's
- *   REST path), so Staging's polling and the stream still work. These load WordPress with no plugin but this one and no
+ *   or theme loads), and POSTs to the plugin's REST routes, /managedword/v1/request and /stream, only through core's own
+ *   index.php (the running script's real path is ABSPATH's index.php: never wp-login.php, xmlrpc.php, admin-ajax.php or
+ *   any other entry with ?rest_route= added), by ?rest_route= or the site's REST path; and once WordPress has parsed the
+ *   request, one it doesn't take as REST to those two routes is answered 503 after all. So Staging's polling and the
+ *   stream still work. (A layout with its index.php outside WordPress's folder, as Bedrock's, isn't let through: its
+ *   polling waits for maintenance to end.) WordPress itself lets wp-activate.php and wp-admin/upgrade.php through any
+ *   .maintenance (wp_installing()); that's WordPress's own, and accepted: neither runs plugins. These load WordPress with no plugin but this one and no
  *   theme, so code swapped in but not yet migrated never runs, and never runs its own upgrade, outside the update's own
  *   requests (the lists of plugins and the theme are the site's own again once they've loaded, so site.get still
  *   answers truly). They're signed or carry a token, like always; anything else that reaches the route is refused.
@@ -30,7 +35,7 @@
  * maintenance is on to everything that asks after, so WordPress's fatal-error handler stands down (it does in
  * maintenance) and no recovery-mode email goes to the site's owner while an update is checked. Nor do they run WordPress's
  * cron (DISABLE_WP_CRON) or look for wordpress.org's updates on admin_init: an update's own requests make no side
- * trips. MW_MAINTENANCE says which: pass, ours or closed.
+ * trips. MW_MAINTENANCE says which: pass, stream, ours or closed.
  *
  * Another .maintenance (WordPress's own updater, another tool) is left alone: the update is refused as busy.
  */
@@ -163,8 +168,9 @@ final class Maintenance {
 			. "\t}\n"
 			. "\t\$mw_pass = \$_SERVER['HTTP_X_MW_PASS'] ?? '';\n"
 			. "\t\$mw_hash = trim( (string) @file_get_contents( __DIR__ . '/" . self::PASS . "' ) );\n"
+			. "\t\$mw_index = realpath( (string) ( \$_SERVER['SCRIPT_FILENAME'] ?? '' ) ) === realpath( __DIR__ . '/index.php' ); // core's front door, nothing else\n"
 			. "\tdefine( 'MW_MAINTENANCE', is_string( \$mw_pass ) && '' !== \$mw_pass && 64 === strlen( \$mw_hash ) && hash_equals( \$mw_hash, hash( 'sha256', \$mw_pass ) ) ? 'pass'\n"
-			. "\t\t: ( defined( 'MW_PLUGIN_STREAM' ) || ( \$mw_post && is_string( \$mw_route ) && in_array( rtrim( \$mw_route, '/' ), array( '/managedword/v1/request', '/managedword/v1/stream' ), true ) ) ? 'ours' : 'closed' ) );\n"
+			. "\t\t: ( defined( 'MW_PLUGIN_STREAM' ) ? 'stream' : ( \$mw_post && \$mw_index && is_string( \$mw_route ) && in_array( rtrim( \$mw_route, '/' ), array( '/managedword/v1/request', '/managedword/v1/stream' ), true ) ? 'ours' : 'closed' ) ) );\n"
 			. "\tif ( 'closed' !== MW_MAINTENANCE ) {\n"
 			. "\t\tdefined( 'DISABLE_WP_CRON' ) || define( 'DISABLE_WP_CRON', true ); // no cron runs from a request let through\n"
 			. "\t\tadd_action( 'admin_init', static function () { // nor are wordpress.org's updates looked for\n"
@@ -178,6 +184,14 @@ final class Maintenance {
 			. "\t\t\t\$first = false;\n"
 			. "\t\t\treturn \$was ? false : \$on;\n"
 			. "\t\t} );\n"
+			. "\t}\n"
+			. "\tif ( 'ours' === MW_MAINTENANCE ) { // only if WordPress, having parsed it, takes it as REST to one of the routes\n"
+			. "\t\tadd_action( 'parse_request', static function ( \$wp ) {\n"
+			. "\t\t\tif ( ! in_array( rtrim( (string) ( \$wp->query_vars['rest_route'] ?? '' ), '/' ), array( '/managedword/v1/request', '/managedword/v1/stream' ), true ) ) {\n"
+			. "\t\t\t\theader( 'Retry-After: 600' );\n"
+			. "\t\t\t\twp_die( 'Briefly unavailable for scheduled maintenance. Check back in a minute.', 'Maintenance', 503 );\n"
+			. "\t\t\t}\n"
+			. "\t\t}, PHP_INT_MIN );\n"
 			. "\t}\n"
 			. "\tif ( 'ours' === MW_MAINTENANCE ) { // this plugin alone and no theme loaded; then the site's own lists again\n"
 			. "\t\t\$mw_plugins = static fn( \$p ) => array_values( array_intersect( (array) \$p, array( " . var_export( $plugin, true ) . " ) ) );\n"
@@ -197,7 +211,7 @@ final class Maintenance {
 			. "\t\t}, PHP_INT_MIN );\n"
 			. "\t\tunset( \$mw_plugins, \$mw_network, \$mw_theme );\n"
 			. "\t}\n"
-			. "\tunset( \$mw_post, \$mw_route, \$mw_path, \$mw_pass, \$mw_hash );\n"
+			. "\tunset( \$mw_post, \$mw_route, \$mw_path, \$mw_pass, \$mw_hash, \$mw_index );\n"
 			. "}\n";
 	}
 

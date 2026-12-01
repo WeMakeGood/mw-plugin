@@ -433,6 +433,25 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertFileExists( Maintenance::path(), 'and never removed' );
 	}
 
+	public function test_maintenance_lets_the_plugins_routes_through_core_index_php_only(): void {
+		$id = \ManagedWord\Plugin\Ids::make( 'upd' );
+		update_option( Releases::ACTIVE, $id );
+		Lease::wordpress()->take( "{$id}:test", 'update.apply', 300, time() );
+		( new Maintenance( $id ) )->on();
+		$q = '?rest_route=/managedword/v1/request';
+		foreach ( array( 'wp-login.php', 'xmlrpc.php', 'wp-comments-post.php', 'wp-admin/admin-ajax.php', 'wp-admin/admin-post.php', 'wp-cron.php', 'wp-signup.php', 'wp-trackback.php', 'wp-links-opml.php', 'wp-mail.php', 'wp-admin/index.php', 'wp-blog-header.php' ) as $script ) {
+			[ $status ] = $this->get( "/{$script}{$q}", array( 'Content-Type' => 'application/json' ), 'POST', '{}' );
+			$this->assertSame( 503, $status, "{$script} with the plugin's route is still in maintenance" );
+		}
+		$this->assertSame( 503, $this->get( '/wp-json/managedword/v1/request', array( 'Content-Type' => 'application/json' ), 'POST', '{}' )[0], 'a path that WordPress doesn\'t parse as the route (no pretty permalinks here)' );
+		$this->assertSame( 503, $this->get( '/?rest_route=/managedword/v1/requestx', array(), 'POST', '{}' )[0] );
+		[ $status, $body ] = $this->get( "/{$q}", array( 'Content-Type' => 'application/json' ), 'POST', '{}' );
+		$this->assertNotSame( 503, $status, 'core\'s index.php with the route answers: ' . $body );
+		[ $status ] = $this->get( "/index.php{$q}", array( 'Content-Type' => 'application/json' ), 'POST', '{}' );
+		$this->assertNotSame( 503, $status );
+		Lease::wordpress()->release( "{$id}:test" );
+	}
+
 	public function test_a_restore_point_puts_every_table_back_exactly(): void {
 		global $wpdb;
 		$p = $wpdb->prefix;

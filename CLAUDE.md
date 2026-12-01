@@ -30,7 +30,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   (`Release\Manifest::update`: a plugin's or theme's folder replaced, WordPress itself as a set). `update.apply`
   (`Run`) applies it in maintenance (`Maintenance`: WordPress's own `.maintenance`, its code the same for every update,
   the pass's hash in `.mw-maintenance`, ending by itself ten minutes after it was last touched; `stream.php` defines
-  `MW_PLUGIN_STREAM` so it's let through), checks the site before anything changes (`Checks`), takes a restore point
+  `MW_PLUGIN_STREAM` so it's let through; the plugin's two REST routes only through core's `index.php`, and only when WordPress parses them as those routes; WordPress's own `wp_installing()` bypasses, `wp-activate.php` and `wp-admin/upgrade.php`, are accepted), checks the site before anything changes (`Checks`), takes a restore point
   (`RestorePoint`: the pull's export, read back by `Statements`), swaps the code, runs the migration in fresh requests
   (`Migrate`, as an administrator through a session of its own), checks again, and rolls back to the restore point if
   anything fails; `Recovery` rolls back one that stopped. The update's own requests go to the site's own address; the
