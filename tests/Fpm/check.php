@@ -2,11 +2,13 @@
 /**
  * Run by bin/check-fpm inside WordPress (WP-CLI), against the same site served by nginx and PHP-FPM: links the site,
  * asks for a pull over HTTP, and checks the answer came while the pull was still running, then that the pull finished
- * after it and streams. Exits non-zero on the first failure.
+ * after it and streams. Then a release: made, its file pushed through stream.php (SHORTINIT) and the fallback route,
+ * applied and reversed, all over HTTP. Exits non-zero on the first failure.
  */
 
 use ManagedWord\Plugin\Link;
 use ManagedWord\Plugin\Pull\Pull;
+use ManagedWord\Plugin\Stream\Push;
 use ManagedWord\Plugin\Stream\Stream;
 
 $base = 'http://mw-fpm-nginx';
@@ -36,9 +38,11 @@ $send = static function ( string $op, array $args, array $key, bool $with_site =
 
 $care    = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ' ) + $pair();
 $backups = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV' ) + $pair();
+$staging = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX' ) + $pair();
 $keys    = array(
 	array( 'key' => $care['key'], 'caller' => 'care', 'public' => $care['public'], 'ops' => array( 'site.link', 'site.get' ) ),
 	array( 'key' => $backups['key'], 'caller' => 'backups', 'public' => $backups['public'], 'ops' => array( 'pull.create', 'pull.get', 'pull.delete' ) ),
+	array( 'key' => $staging['key'], 'caller' => 'staging', 'public' => $staging['public'], 'ops' => array( 'release.create', 'release.get', 'release.apply', 'release.reverse' ) ),
 );
 $GLOBALS['wpdb']->query( 'DELETE FROM ' . $GLOBALS['wpdb']->prefix . 'mw_keys' ); // an earlier run's keys and link
 delete_option( Link::OPTION );
@@ -74,4 +78,32 @@ $manifest = substr( $answer, $start, $got['result']['files']['manifest.json']['s
 hash( 'sha256', $manifest ) === $got['result']['files']['manifest.json']['sha256'] || $fail( 'the streamed manifest differs' );
 echo "stream.php under PHP-FPM: manifest.json byte-identical\n";
 [ , $del ] = $send( 'pull.delete', array( 'pull' => $id ), $backups );
-echo 'pull.delete: ' . ( $del['result']['outcome'] ?? wp_json_encode( $del ) ) . "\nOK\n";
+echo 'pull.delete: ' . ( $del['result']['outcome'] ?? wp_json_encode( $del ) ) . "\n";
+
+// A release: one new upload, pushed in two requests (stream.php, then the fallback route), applied, reversed.
+$bytes = str_repeat( "a release's file\n", 4000 );
+$path  = 'mw-fpm-check/' . bin2hex( random_bytes( 4 ) ) . '.txt';
+$rel   = \ManagedWord\Plugin\Ids::make( 'rel' );
+[ $code, $made, , $raw ] = $send( 'release.create', array( 'release' => $rel, 'manifest' => array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => '0644' ) ) ) ), $staging );
+200 === $code || $fail( "release.create answered {$code}: {$raw}" );
+$push = static function ( string $url, int $offset, string $part ) use ( $post, $rel, $made ): array {
+	$body = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $rel ) ) ) . "\n" . wp_json_encode( array( 'part' => array( 'n' => 1, 'offset' => $offset, 'length' => strlen( $part ) ) ) ) . "\n" . $part . wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $part ) ) ) ) . "\n{\"end\":{}}\n";
+	[ $code, $answer ] = $post( $url, $body, array( "X-MW-Token: {$made['result']['token']}", 'Content-Type: ' . Stream::TYPE ) );
+	return array( $code, $answer );
+};
+$half = intdiv( strlen( $bytes ), 2 );
+[ $code, $answer ] = $push( "{$base}/wp-content/plugins/managedword/stream.php", 0, substr( $bytes, 0, $half ) );
+str_contains( $answer, '"have":{"n":1,"offset":' . $half . ',' ) || $fail( "a push to stream.php under PHP-FPM answered {$code}: " . substr( $answer, 0, 300 ) );
+[ $code, $answer ] = $push( "{$base}/?rest_route=/managedword/v1/stream", $half, substr( $bytes, $half ) );
+str_contains( $answer, '"complete":true' ) || $fail( "a push to the fallback route answered {$code}: " . substr( $answer, 0, 300 ) );
+echo "push through stream.php and the fallback route: complete\n";
+[ $code, $applied, , $raw ] = $send( 'release.apply', array( 'release' => $rel ), $staging );
+'applied' === ( $applied['result']['state'] ?? '' ) || $fail( "release.apply answered {$code}: {$raw}" );
+$file = wp_upload_dir( null, false )['basedir'] . '/' . $path;
+clearstatcache();
+is_file( $file ) && hash_file( 'sha256', $file ) === hash( 'sha256', $bytes ) || $fail( 'the released file is not in place, whole' );
+[ $code, $back, , $raw ] = $send( 'release.reverse', array( 'release' => $rel ), $staging );
+'reversed' === ( $back['result']['state'] ?? '' ) || $fail( "release.reverse answered {$code}: {$raw}" );
+clearstatcache();
+is_file( $file ) && $fail( 'the reversed file is still there' );
+echo "release.apply and release.reverse under PHP-FPM: applied, then reversed\nOK\n";

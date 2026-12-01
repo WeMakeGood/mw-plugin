@@ -1,0 +1,291 @@
+<?php
+namespace ManagedWord\Tests\Unit;
+
+use ManagedWord\Plugin\Contracts;
+use ManagedWord\Plugin\Pull\Export;
+use ManagedWord\Plugin\Pull\OwnCode;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Pull\Sql;
+use ManagedWord\Plugin\Release\Apply;
+use ManagedWord\Plugin\Release\Manifest;
+use ManagedWord\Plugin\Release\Rows;
+use ManagedWord\Plugin\Stream\Push;
+use PHPUnit\Framework\TestCase;
+
+/** A release's manifest checks, its values and keys, and the push's frames, without WordPress. */
+final class ReleaseTest extends TestCase {
+
+	private string $tmp = '';
+
+	protected function setUp(): void {
+		$this->tmp = realpath( sys_get_temp_dir() ) . '/mw-release-' . bin2hex( random_bytes( 4 ) );
+		mkdir( "{$this->tmp}/in", 0700, true );
+	}
+
+	protected function tearDown(): void {
+		PrivateDir::remove_tree( $this->tmp );
+	}
+
+	/** A site's tables as Rows::table describes them. */
+	private static function tables(): \Closure {
+		$col = static fn( string $type, bool $nullable = false, bool $generated = false ): array => array( 'type' => $type, 'nullable' => $nullable, 'generated' => $generated );
+		$t   = array(
+			'posts'     => array( 'name' => 'wp_posts', 'short' => 'posts', 'engine' => 'InnoDB', 'own' => false, 'auto' => 'ID', 'key' => array( 'ID' ), 'columns' => array( 'ID' => $col( 'bigint(20) unsigned' ), 'post_title' => $col( 'text' ), 'post_parent' => $col( 'bigint(20) unsigned' ), 'doubled' => $col( 'bigint', true, true ) ) ),
+			'rel'       => array( 'name' => 'wp_rel', 'short' => 'rel', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => array( 'a', 'b' ), 'columns' => array( 'a' => $col( 'int' ), 'b' => $col( 'varbinary(4)' ), 'v' => $col( 'varchar(9)', true ), 'flags' => $col( 'bit(8)', true ) ) ),
+			'myisam'    => array( 'name' => 'wp_myisam', 'short' => 'myisam', 'engine' => 'MyISAM', 'own' => false, 'auto' => null, 'key' => array( 'id' ), 'columns' => array( 'id' => $col( 'int' ) ) ),
+			'keyless'   => array( 'name' => 'wp_keyless', 'short' => 'keyless', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => null, 'columns' => array( 'v' => $col( 'text', true ) ) ),
+			'mw_pulls'  => array( 'name' => 'wp_mw_pulls', 'short' => 'mw_pulls', 'engine' => 'InnoDB', 'own' => true, 'auto' => null, 'key' => array( 'pull_id' ), 'columns' => array( 'pull_id' => $col( 'varchar(40)' ) ) ),
+		);
+		return static fn( string $short ): ?array => $t[ $short ] ?? null;
+	}
+
+	/** Each root as Layout::plan's manifest says it: wp-content inside WordPress's folder, uploads inside it. */
+	const ROOTS = array( 'wordpress' => array(), 'content' => array( 'within' => array( 'root' => 'wordpress', 'path' => 'wp-content/' ) ), 'uploads' => array( 'within' => array( 'root' => 'content', 'path' => 'uploads/' ) ) );
+
+	private static function problems( array $m, array $reserved = array() ): array {
+		return Manifest::problems( $m, self::tables(), $reserved, self::ROOTS, 'content:plugins/managedword' );
+	}
+
+	/** The problems' change numbers and codes, for comparing. */
+	private static function brief( array $problems ): array {
+		return array_map( static fn( $p ) => array( $p['n'] ?? null, $p['code'] ), $problems );
+	}
+
+	private static function fp(): string {
+		return str_repeat( 'a', 32 );
+	}
+
+	public function test_a_good_manifest_has_no_problems_and_its_changes_and_units_are_in_order(): void {
+		$files = array( 'a.php' => hash( 'sha256', 'a' ), 'inc/b.php' => hash( 'sha256', 'b' ) );
+		$m     = array(
+			'rows'  => array(
+				array( 'n' => 1, 'table' => 'posts', 'key' => '812', 'op' => 'update', 'expect' => self::fp(), 'values' => array( 'post_title' => 'x', 'ID' => '812' ) ),
+				array( 'n' => 2, 'table' => 'posts', 'key' => '813', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'ID' => '813', 'post_title' => 'y' ) ),
+				array( 'n' => 3, 'table' => 'rel', 'key' => '["5","0x00ff"]', 'op' => 'update', 'expect' => self::fp(), 'values' => array( 'v' => null, 'flags' => '255' ) ),
+			),
+			'files' => array( array( 'n' => 5, 'root' => 'uploads', 'path' => '2026/12/a.jpg', 'op' => 'put', 'expect' => 'absent', 'size' => 1, 'sha256' => hash( 'sha256', 'x' ), 'mode' => '0644' ) ),
+			'code'  => array( array( 'n' => 4, 'root' => 'content', 'path' => 'plugins/acme', 'op' => 'replace', 'expect' => str_repeat( 'b', 64 ), 'hash' => Manifest::hash( $files ), 'files' => array(
+				array( 'path' => 'inc/b.php', 'size' => 1, 'sha256' => $files['inc/b.php'], 'mode' => '0644' ),
+				array( 'path' => 'a.php', 'size' => 1, 'sha256' => $files['a.php'], 'mode' => '0644' ),
+			) ) ),
+		);
+		$this->assertSame( array(), self::problems( $m, array( 'posts' => array( 'start' => 813, 'count' => 1 ) ) ) );
+		$this->assertSame( array( 1, 2, 3, 4, 5 ), array_keys( Manifest::changes( $m ) ) );
+		$this->assertSame( array( 'row', 'row', 'row', 'code', 'file' ), array_column( Manifest::changes( $m ), 'kind' ) );
+		$this->assertSame( array( array( 4, 0 ), array( 4, 1 ), array( 5, null ) ), array_map( static fn( $u ) => array( $u['n'], $u['f'] ?? null ), Manifest::units( $m ) ) );
+		$this->assertSame( array( '4.0', '5' ), array( Manifest::unit_name( 4, 0 ), Manifest::unit_name( 5, null ) ) );
+	}
+
+	public function test_each_row_problem_is_named_with_its_change(): void {
+		$fp = self::fp();
+		$m  = array( 'rows' => array(
+			array( 'n' => 1, 'table' => 'nope', 'key' => '1', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 2, 'table' => 'mw_pulls', 'key' => 'x', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 3, 'table' => 'myisam', 'key' => '1', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 4, 'table' => 'keyless', 'key' => '1', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 5, 'table' => 'posts', 'key' => '81x', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 6, 'table' => 'rel', 'key' => '["5"]', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 7, 'table' => 'posts', 'key' => '9', 'op' => 'update', 'expect' => $fp, 'values' => array( 'nope' => '1' ) ),
+			array( 'n' => 8, 'table' => 'posts', 'key' => '10', 'op' => 'update', 'expect' => $fp, 'values' => array( 'doubled' => '2' ) ),
+			array( 'n' => 9, 'table' => 'rel', 'key' => '["5","0x01"]', 'op' => 'update', 'expect' => $fp, 'values' => array( 'flags' => 'ff' ) ),
+			array( 'n' => 10, 'table' => 'posts', 'key' => '11', 'op' => 'update', 'expect' => $fp, 'values' => array( 'post_title' => null ) ),
+			array( 'n' => 11, 'table' => 'posts', 'key' => '12', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'post_title' => 'no key' ) ),
+			array( 'n' => 12, 'table' => 'posts', 'key' => '13', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'ID' => '814' ) ),
+			array( 'n' => 13, 'table' => 'posts', 'key' => '900', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'ID' => '900' ) ),
+			array( 'n' => 14, 'table' => 'posts', 'key' => '15', 'op' => 'update', 'expect' => $fp, 'values' => array( 'ID' => '16' ) ),
+			array( 'n' => 15, 'table' => 'posts', 'key' => '15', 'op' => 'delete', 'expect' => $fp ),
+			array( 'n' => 15, 'table' => 'rel', 'key' => '["1","zz"]', 'op' => 'delete', 'expect' => $fp ),
+		) );
+		$got = self::problems( $m, array( 'posts' => array( 'start' => 813, 'count' => 2 ) ) );
+		$this->assertSame( array(
+			array( 15, 'bad_manifest' ), // its number twice
+			array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 3, 'not_transactional' ), array( 4, 'bad_manifest' ),
+			array( 5, 'bad_manifest' ), array( 6, 'bad_manifest' ), array( 7, 'bad_manifest' ), array( 8, 'bad_manifest' ),
+			array( 9, 'bad_manifest' ), array( 10, 'bad_manifest' ), array( 11, 'bad_manifest' ), array( 12, 'bad_manifest' ),
+			array( 13, 'outside_reservation' ), array( 14, 'bad_manifest' ), array( 15, 'bad_manifest' ), array( 15, 'bad_manifest' ),
+		), self::brief( $got ) );
+		$whys = array_column( $got, 'why' );
+		$this->assertStringContainsString( 'Change 3: myisam is MyISAM, not InnoDB', $whys[3] );
+		$this->assertStringContainsString( 'outside the IDs set aside for this release (813 to 814)', $whys[13] );
+		$this->assertStringContainsString( 'the same row is changed by change 14', $whys[15] );
+		$this->assertSame( array( array( null, 'bad_manifest' ) ), self::brief( self::problems( array( 'rows' => array() ) ) ), 'a release that changes nothing' );
+	}
+
+	public function test_each_file_and_code_problem_is_named_with_its_change(): void {
+		$sha  = str_repeat( 'c', 64 );
+		$put  = static fn( int $n, string $root, string $path ): array => array( 'n' => $n, 'root' => $root, 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' );
+		$one  = array( 'x.php' => $sha );
+		$code = static fn( int $n, string $path, array $extra = array() ): array => $extra + array( 'n' => $n, 'root' => 'content', 'path' => $path, 'op' => 'add', 'expect' => 'absent', 'hash' => Manifest::hash( $one ), 'files' => array( array( 'path' => 'x.php', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' ) ) );
+		$m    = array(
+			'files' => array(
+				$put( 1, 'wordpress', 'wp-content/uploads/a.jpg' ), // through a nested root
+				$put( 2, 'content', 'plugins/acme/readme.txt' ),     // inside a code change's folder
+				$put( 3, 'uploads', 'a.jpg' ),
+				$put( 4, 'uploads', 'a.jpg' ),                       // the same file twice
+				$put( 5, 'uploads', 'a//b.jpg' ),
+				$put( 6, 'uploads', 'mw-private-00ff/x' ),
+			),
+			'code'  => array(
+				$code( 10, 'plugins/acme' ),
+				$code( 11, 'plugins/acme/inner' ),                   // inside another code change
+				$code( 12, 'plugins/managedword' ),                  // the plugin itself
+				$code( 13, 'plugins' ),                              // holds the plugin
+				$code( 14, 'uploads' ),                              // is another root
+				$code( 15, 'themes/acme', array( 'hash' => $sha ) ), // the hash isn't its files'
+				$code( 16, 'themes/git', array( 'files' => array( array( 'path' => '.git/HEAD', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' ) ) ) ),
+			),
+		);
+		$this->assertSame( array(
+			array( 11, 'bad_manifest' ), array( 12, 'bad_manifest' ), array( 13, 'bad_manifest' ), array( 14, 'bad_manifest' ), array( 15, 'bad_manifest' ), array( 16, 'bad_manifest' ),
+			array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 4, 'bad_manifest' ), array( 5, 'bad_manifest' ), array( 6, 'bad_manifest' ),
+		), self::brief( self::problems( $m ) ) );
+		$refused = self::ROOTS;
+		$refused['uploads'] = array( 'refused' => "It holds WordPress's folder." );
+		$this->assertSame( array( array( 3, 'bad_manifest' ) ), self::brief( Manifest::problems( array( 'files' => array( $put( 3, 'uploads', 'a.jpg' ) ) ), self::tables(), array(), $refused, '' ) ), 'a refused root takes nothing' );
+	}
+
+	public function test_the_manifest_hash_is_the_own_code_hash_of_a_folder(): void {
+		mkdir( "{$this->tmp}/acme/inc/.git", 0755, true );
+		file_put_contents( "{$this->tmp}/acme/acme.php", 'a' );
+		file_put_contents( "{$this->tmp}/acme/inc/b.php", 'bb' );
+		file_put_contents( "{$this->tmp}/acme/inc/.git/HEAD", 'ref' );
+		$this->assertSame( OwnCode::hash( "{$this->tmp}/acme" )['hash'], Manifest::hash( array( 'inc/b.php' => hash( 'sha256', 'bb' ), 'acme.php' => hash( 'sha256', 'a' ) ) ) );
+	}
+
+	public function test_keys_and_values_are_read_as_fingerprints_json_and_the_dump_write_them(): void {
+		$cols = array( 'a' => array( 'type' => 'int' ), 'b' => array( 'type' => 'varbinary(4)' ), 's' => array( 'type' => 'varchar(9)' ) );
+		$this->assertSame( array( '5', "\x00\xff" ), Rows::key_values( '["5","0x00ff"]', array( 'a', 'b' ), $cols ) );
+		$this->assertSame( array( '-7' ), Rows::key_values( '-7', array( 'a' ), $cols ) );
+		$this->assertSame( array( '["x"]' ), Rows::key_values( '["x"]', array( 's' ), $cols ), 'a one-column key is its value, whatever it looks like' );
+		foreach ( array( '5', '["5"]', '[5,"0x00"]', '["5","00ff"]', '["5","0x0"]', '["5x","0x00"]', '{"a":"5"}', '["5",null]' ) as $bad ) {
+			$this->assertNull( Rows::key_values( $bad, array( 'a', 'b' ), $cols ), $bad );
+		}
+		$this->assertNull( Rows::key_values( '812 OR 1=1', array( 'a' ), $cols ), 'a number\'s key is a number' );
+		$this->assertSame( "\x89PNG", Rows::decode( '0x89504E47', 'blob' ) );
+		$this->assertSame( '', Rows::decode( '', 'varbinary(4)' ) );
+		$this->assertSame( '', Rows::decode( '0x', 'longblob' ) );
+		$this->assertNull( Rows::decode( 'plain', 'varbinary(4)' ) );
+		$this->assertNull( Rows::decode( 'b\'1\'', 'bit(1)' ) );
+		$this->assertSame( '0x', Rows::decode( '0x', 'varchar(9)' ), 'text that looks like hex is text' );
+		$this->assertSame( '0x0089', Rows::encode( "\x00\x89", 'geometry' ) );
+		$this->assertSame( '255', Rows::encode( '255', 'bit(8)' ) );
+		$this->assertNull( Rows::encode( null, 'blob' ) );
+		$this->assertSame( hash( Export::HASH, Sql::serial( array( '1', null, '' ) ) ), Rows::fingerprint( array( '1', null, '' ) ), 'the pull\'s fingerprint' );
+	}
+
+	public function test_a_files_state_is_what_is_there_now_never_through_a_link(): void {
+		mkdir( "{$this->tmp}/root/real", 0755, true );
+		file_put_contents( "{$this->tmp}/root/real/a.txt", 'abc' );
+		symlink( "{$this->tmp}/root/real", "{$this->tmp}/root/linked" );
+		symlink( "{$this->tmp}/root/real/a.txt", "{$this->tmp}/root/l.txt" );
+		file_put_contents( "{$this->tmp}/root/file", 'x' );
+		$root = "{$this->tmp}/root";
+		$this->assertSame( array( 'size' => 3, 'sha256' => hash( 'sha256', 'abc' ) ), \ManagedWord\Plugin\Release\Files::state( $root, 'real/a.txt' ) );
+		$this->assertSame( 'absent', \ManagedWord\Plugin\Release\Files::state( $root, 'real/none.txt' ) );
+		$this->assertSame( 'absent', \ManagedWord\Plugin\Release\Files::state( $root, 'none/none.txt' ) );
+		$this->assertNull( \ManagedWord\Plugin\Release\Files::state( $root, 'linked/a.txt' ), 'a link on the way' );
+		$this->assertNull( \ManagedWord\Plugin\Release\Files::state( $root, 'l.txt' ), 'a link' );
+		$this->assertNull( \ManagedWord\Plugin\Release\Files::state( $root, 'real' ), 'a folder' );
+		$this->assertNull( \ManagedWord\Plugin\Release\Files::state( $root, 'file/x.txt' ), 'a file where a folder should be' );
+		$this->assertTrue( Apply::is( array( 'size' => 3, 'sha256' => hash( 'sha256', 'abc' ) ), array( 'size' => 3, 'sha256' => hash( 'sha256', 'abc' ) ) ) );
+		$this->assertFalse( Apply::is( null, 'absent' ) );
+		$this->assertFalse( Apply::is( 'absent', array( 'size' => 0, 'sha256' => hash( 'sha256', '' ) ) ) );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the push */
+
+	const UNITS = array( array( 'n' => 1, 'size' => 10 ), array( 'n' => 2, 'f' => 0, 'size' => 3 ) );
+
+	private function units(): array {
+		return array(
+			array( 'n' => 1, 'size' => 10, 'sha256' => hash( 'sha256', '0123456789' ) ),
+			array( 'n' => 2, 'f' => 0, 'size' => 3, 'sha256' => hash( 'sha256', 'abc' ) ),
+		);
+	}
+
+	private static function part( int $n, ?int $f, int $offset, string $bytes, ?string $crc = null ): string {
+		$frame = array( 'part' => array( 'n' => $n ) + ( null === $f ? array() : array( 'f' => $f ) ) + array( 'offset' => $offset, 'length' => strlen( $bytes ) ) );
+		return json_encode( $frame ) . "\n" . $bytes . json_encode( array( 'sum' => array( 'crc32' => $crc ?? hash( 'crc32b', $bytes ) ) ) ) . "\n";
+	}
+
+	/** Pushes a body's parts (after its push frame) into the test's folder; returns the answer's frames, each checked. */
+	private function push( string $parts ): array {
+		$out  = '';
+		$push = new Push( static function ( int $s ): void {}, static function ( string $b ) use ( &$out ): void {
+			$out .= $b;
+		} );
+		$body = Push::MAGIC . "{\"push\":{\"release\":\"rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ\"}}\n";
+		foreach ( preg_split( '/(?<=\n)/', $body . $parts ) as $line ) {
+			$d = json_decode( trim( $line ) );
+			if ( is_object( $d ) ) {
+				$this->assertTrue( Contracts::get()->check( 'roles/live/stream.push.frame', $d )['ok'], $line );
+			}
+		}
+		$push->receive( $body . $parts, strlen( $body ), "{$this->tmp}/in", $this->units() );
+		$this->assertStringStartsWith( Push::MAGIC, $out );
+		$frames = array();
+		foreach ( array_filter( explode( "\n", substr( $out, strlen( Push::MAGIC ) ) ) ) as $line ) {
+			$this->assertTrue( Contracts::get()->check( 'roles/live/stream.push.answer', json_decode( $line ) )['ok'], $line );
+			$frames[] = json_decode( $line, true );
+		}
+		$this->assertSame( array( 'end' => array() ), end( $frames ), 'every answer ends' );
+		return $frames;
+	}
+
+	public function test_parts_are_kept_only_whole_in_order_and_a_unit_is_kept_only_when_its_sha256_matches(): void {
+		$f = $this->push( self::part( 1, null, 0, '01234', '00000000' ) );
+		$this->assertSame( array( array( 'rejected' => array( 'n' => 1, 'offset' => 0, 'why' => 'crc' ) ), array( 'have' => array( 'n' => 1, 'offset' => 0, 'size' => 10, 'complete' => false ) ) ), array_slice( $f, 0, 2 ) );
+		$f = $this->push( self::part( 1, null, 0, '01234' ) . self::part( 1, null, 7, '789' ) . self::part( 2, 0, 0, 'abc' ) . self::part( 9, null, 0, 'x' ) );
+		$this->assertSame( array(
+			array( 'rejected' => array( 'n' => 1, 'offset' => 7, 'why' => 'gap' ) ),
+			array( 'rejected' => array( 'n' => 9, 'offset' => 0, 'why' => 'unknown' ) ),
+			array( 'have' => array( 'n' => 1, 'offset' => 5, 'size' => 10, 'complete' => false ) ),
+			array( 'have' => array( 'n' => 2, 'f' => 0, 'offset' => 3, 'size' => 3, 'complete' => true ) ),
+			array( 'end' => array() ),
+		), $f );
+		$this->assertSame( 'abc', file_get_contents( "{$this->tmp}/in/2.0" ), 'a complete unit is kept under its numbers' );
+		$f = $this->push( self::part( 1, null, 3, '34567890' ) );
+		$this->assertSame( 'too_long', $f[0]['rejected']['why'] );
+		$f = $this->push( self::part( 1, null, 3, '34' ) . self::part( 1, null, 5, '56789' ) );
+		$this->assertSame( array( 'have' => array( 'n' => 1, 'offset' => 10, 'size' => 10, 'complete' => true ) ), $f[0], 'a part held already is taken again in place' );
+		$this->assertSame( '0123456789', file_get_contents( "{$this->tmp}/in/1" ) );
+		$this->assertFileDoesNotExist( "{$this->tmp}/in/1.part" );
+		$f = $this->push( self::part( 1, null, 0, 'xxxxxxxxxx' ) );
+		$this->assertSame( array( 'n' => 1, 'offset' => 10, 'size' => 10, 'complete' => true ), $f[0]['have'], 'a complete unit is never written again' );
+		$this->assertSame( '0123456789', file_get_contents( "{$this->tmp}/in/1" ) );
+	}
+
+	public function test_a_unit_whose_bytes_are_not_the_file_named_is_thrown_away_whole(): void {
+		$f = $this->push( self::part( 2, 0, 0, 'abd' ) );
+		$this->assertSame( array( 'rejected' => array( 'n' => 2, 'f' => 0, 'offset' => 0, 'why' => 'sha256' ) ), $f[0] );
+		$this->assertSame( array( 'have' => array( 'n' => 2, 'f' => 0, 'offset' => 0, 'size' => 3, 'complete' => false ) ), $f[1] );
+		$this->assertSame( array(), array_values( array_diff( scandir( "{$this->tmp}/in" ), array( '.', '..' ) ) ) );
+	}
+
+	public function test_a_body_cut_off_or_unreadable_stops_where_it_breaks(): void {
+		$part = self::part( 1, null, 0, '0123456789' );
+		$f    = $this->push( self::part( 2, 0, 0, 'abc' ) . substr( $part, 0, -20 ) );
+		$this->assertSame( array( 'rejected' => array( 'n' => 1, 'offset' => 0, 'why' => 'cut_off' ) ), $f[0] );
+		$this->assertTrue( $f[1]['have']['complete'], 'what came before it is kept' );
+		$f = $this->push( "not json\n" . $part );
+		$this->assertSame( array( array( 'rejected' => array( 'why' => 'malformed' ) ), array( 'end' => array() ) ), $f, 'nothing after a frame that can\'t be read' );
+	}
+
+	public function test_a_part_is_never_written_through_a_link_in_its_place(): void {
+		file_put_contents( "{$this->tmp}/target", 'keep' );
+		symlink( "{$this->tmp}/target", "{$this->tmp}/in/1.part" );
+		$f = $this->push( self::part( 1, null, 0, '01234' ) );
+		$this->assertSame( 'write_failed', $f[0]['rejected']['why'] );
+		$this->assertSame( 'keep', file_get_contents( "{$this->tmp}/target" ) );
+	}
+
+	public function test_the_push_limit_follows_the_hosts_and_is_never_less_than_a_part(): void {
+		$this->assertSame( 8 * 1048576 - Push::OVERHEAD, Push::limit( '8M', '256M' ) );
+		$this->assertSame( 32 * 1048576 - Push::OVERHEAD, Push::limit( '0', '128M' ), 'no post limit: a quarter of memory' );
+		$this->assertSame( Push::CAP - Push::OVERHEAD, Push::limit( '2G', '-1' ) );
+		$this->assertSame( Push::OVERHEAD, Push::limit( '1K', '-1' ) );
+		$this->assertSame( 1073741824, Push::bytes( '1g' ) );
+		$this->assertTrue( Push::is_push( "MWSTREAM 1\n{}" ) );
+		$this->assertFalse( Push::is_push( '{"pull":"x"}' ) );
+	}
+}

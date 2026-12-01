@@ -1,0 +1,595 @@
+<?php
+namespace ManagedWord\Tests\WordPress;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Contracts;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Pull\Export;
+use ManagedWord\Plugin\Pull\Layout;
+use ManagedWord\Plugin\Pull\OwnCode;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Pull\Pull;
+use ManagedWord\Plugin\Release\Apply;
+use ManagedWord\Plugin\Release\Db;
+use ManagedWord\Plugin\Release\Manifest;
+use ManagedWord\Plugin\Release\Recovery;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Release\Rows;
+use ManagedWord\Plugin\Release\Store;
+use ManagedWord\Plugin\Stream\Push;
+
+/**
+ * Real releases against the test site: rows, uploads and an own-code plugin folder, applied, checked, reversed and
+ * checked identical to before. What a release touches is committed (it works on a connection of its own, which can't see
+ * the test's open transaction), so the test's own rows and files are removed by hand afterwards.
+ */
+final class ReleaseTest extends \WP_UnitTestCase {
+
+	use Signing;
+
+	const ACME = 'mw-test-acme';
+
+	private int $first = 0;
+	private int $post  = 0;
+	private int $meta  = 0;
+	private string $uploads = '';
+	private string $acme    = '';
+
+	/** @var array<int, int> the ID counter of posts and postmeta before the test, to remove everything after it */
+	private array $was = array();
+
+	public function set_up(): void {
+		global $wpdb;
+		parent::set_up();
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		$p = $wpdb->prefix;
+		$this->clean();
+		$wpdb->query( "CREATE TABLE {$p}mw_t_rel ( id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v varchar(40) NOT NULL, b varbinary(16) NULL, fl float NULL, flags bit(8) NULL ) ENGINE=InnoDB" ); // phpcs:ignore
+		$wpdb->query( "INSERT INTO {$p}mw_t_rel VALUES (1, 'one', 0x0001, 1.2345678, b'101'), (2, 'two', NULL, NULL, NULL), (3, 'three', '', 16777217, b'0')" ); // phpcs:ignore
+		$wpdb->query( "CREATE TABLE {$p}mw_t_rel_myisam ( id int NOT NULL PRIMARY KEY, v varchar(10) ) ENGINE=MyISAM" ); // phpcs:ignore
+		$wpdb->query( "INSERT INTO {$p}mw_t_rel_myisam VALUES (1, 'm')" ); // phpcs:ignore
+		$this->first = (int) $wpdb->get_var( "SELECT COALESCE(MAX(ID), 0) + 1 FROM {$p}posts" ); // phpcs:ignore
+		$this->post  = (int) wp_insert_post( array( 'post_title' => 'Our hours', 'post_content' => 'Open nine to five.', 'post_status' => 'publish' ) );
+		$this->meta  = (int) add_post_meta( $this->post, 'hours_note', 'weekdays' );
+		$this->was   = array( 'meta' => (int) $wpdb->get_var( "SELECT COALESCE(MAX(meta_id), 0) + 1 FROM {$p}postmeta" ) ); // phpcs:ignore
+		$wpdb->query( 'COMMIT' ); // the release's connection must see them, and nothing of the test's may hold a row it locks
+		$this->uploads = wp_upload_dir( null, false )['basedir'] . '/mw-release-test';
+		$this->acme    = WP_CONTENT_DIR . '/plugins/' . self::ACME;
+		wp_mkdir_p( $this->uploads );
+		file_put_contents( "{$this->uploads}/keep.txt", "the old flyer\n" );
+		file_put_contents( "{$this->uploads}/old.txt", "last year's menu\n" );
+		chmod( "{$this->uploads}/old.txt", 0640 );
+		wp_mkdir_p( "{$this->acme}/inc" );
+		file_put_contents( "{$this->acme}/acme.php", "<?php\n// Plugin Name: Acme (test)\n// v1\n" );
+		file_put_contents( "{$this->acme}/inc/a.php", "<?php // a\n" );
+		$this->link();
+	}
+
+	public function tear_down(): void {
+		global $wpdb;
+		$wpdb->query( 'ROLLBACK' );
+		$this->clean();
+		parent::tear_down();
+	}
+
+	/** Everything the test committed, removed: its rows, its tables, the release records, its files. */
+	private function clean(): void {
+		global $wpdb;
+		$p = $wpdb->prefix;
+		remove_all_actions( 'mw_release_checked' );
+		remove_all_actions( 'mw_release_committed' );
+		$c = $this->db();
+		if ( $this->first > 0 ) {
+			$c->query( "DELETE FROM {$p}postmeta WHERE post_id >= {$this->first}" );
+			$c->query( "DELETE FROM {$p}posts WHERE ID >= {$this->first}" );
+		}
+		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations' ) as $t ) {
+			$c->query( "DELETE FROM {$p}{$t}" );
+		}
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_rel, {$p}mw_t_rel_myisam" );
+		// What the test's calls committed (each op commits the test's transaction): the link, its keys, used one-use values.
+		$c->query( "DELETE FROM {$p}mw_keys" );
+		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw\\_nonce\\_%' ) );
+		wp_cache_flush();
+		$c->close();
+		foreach ( array( wp_upload_dir( null, false )['basedir'] . '/mw-release-test', WP_CONTENT_DIR . '/plugins/' . self::ACME ) as $d ) {
+			exec( 'rm -rf ' . escapeshellarg( $d ) );
+		}
+		foreach ( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ) ?: array() as $d ) {
+			exec( 'rm -rf ' . escapeshellarg( $d ) );
+		}
+		$base = PrivateDir::path( false );
+		foreach ( '' === $base ? array() : ( glob( "{$base}/release-*" ) ?: array() ) as $d ) {
+			PrivateDir::remove_tree( $d );
+		}
+	}
+
+	private function db(): \mysqli {
+		$c = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		Export::prepare( $c );
+		return $c;
+	}
+
+	/** A write on live, committed at once, as another request would make it. */
+	private function live( string $sql ): void {
+		$c = $this->db();
+		$this->assertTrue( $c->query( $sql ), $c->error );
+		$c->close();
+	}
+
+	/** What the test's rows and files hold now: compared before a release and after it's reversed. */
+	private function state(): array {
+		global $wpdb;
+		$p    = $wpdb->prefix;
+		$c    = $this->db();
+		$rows = array();
+		foreach ( array(
+			"SELECT * FROM {$p}posts WHERE ID >= {$this->first} ORDER BY ID",
+			"SELECT * FROM {$p}postmeta WHERE post_id >= {$this->first} ORDER BY meta_id",
+			"SELECT id, v, HEX(b), fl + 0e0, flags + 0 FROM {$p}mw_t_rel ORDER BY id",
+		) as $q ) {
+			$rows[] = $c->query( $q )->fetch_all( MYSQLI_ASSOC );
+		}
+		$c->close();
+		$files = array();
+		clearstatcache();
+		foreach ( array( 'uploads' => $this->uploads, 'acme' => $this->acme ) as $label => $d ) {
+			if ( ! is_dir( $d ) ) {
+				continue;
+			}
+			foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $d, \FilesystemIterator::SKIP_DOTS ), \RecursiveIteratorIterator::SELF_FIRST ) as $f ) {
+				$files[ $label . substr( (string) $f, strlen( $d ) ) ] = ( $f->isDir() ? 'folder' : hash_file( 'sha256', (string) $f ) ) . ' ' . sprintf( '%o', fileperms( (string) $f ) & 0777 );
+			}
+		}
+		ksort( $files );
+		return array( $rows, $files );
+	}
+
+	private function counter( string $table ): int {
+		$c      = $this->db();
+		$create = $c->query( 'SHOW CREATE TABLE `' . $GLOBALS['wpdb']->prefix . $table . '`' )->fetch_row()[1];
+		$c->close();
+		return preg_match( '/AUTO_INCREMENT=(\d+)/', $create, $m ) ? (int) $m[1] : 1;
+	}
+
+	/** Calls an operation as Staging, its answer checked against its contract; returns [ status, result or refusal ]. */
+	private function op( string $op, array $args ): array {
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // nothing of the test's transaction may hold what the release's connection needs
+		$r      = $this->send( $op, $args, $this->callers['staging']['key'], $this->callers['staging']['secret'] );
+		$json   = (string) wp_json_encode( $r->get_data() ); // as the REST server sends it: an empty object stays one
+		$status = $r->get_status();
+		$data   = json_decode( $json, true );
+		if ( 200 === $status ) {
+			$check = Contracts::get()->check( "roles/live/{$op}.response", json_decode( $json )->result );
+			$this->assertTrue( $check['ok'], "{$op}: " . $check['errors'] . ' ' . wp_json_encode( $data['result'] ) );
+			return array( 200, $data['result'] );
+		}
+		$this->assertTrue( Contracts::get()->check( 'roles/live/refusal', $data )['ok'], wp_json_encode( $data ) );
+		return array( $status, $data );
+	}
+
+	private function ok( string $op, array $args ): array {
+		[ $status, $data ] = $this->op( $op, $args );
+		$this->assertSame( 200, $status, "{$op}: " . wp_json_encode( $data ) );
+		return $data;
+	}
+
+	/** A row as live holds it now (drift.get). */
+	private function row( string $table, string $key ): array {
+		return $this->ok( 'drift.get', array( 'rows' => array( array( 'table' => $table, 'key' => $key ) ) ) )['rows'][0];
+	}
+
+	private function id(): string {
+		return \ManagedWord\Plugin\Ids::make( 'rel' );
+	}
+
+	/** Pushes units ([ n, f, bytes ]) as one push; returns the answer's frames. */
+	private function push( string $id, string $token, array $units, ?\Closure $crc = null, int $offset = 0 ): array {
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // Push reads the release through wpdb, as stream.php does
+		$body = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $id ) ) ) . "\n";
+		foreach ( $units as [ $n, $f, $bytes ] ) {
+			$body .= wp_json_encode( array( 'part' => array( 'n' => $n ) + ( null === $f ? array() : array( 'f' => $f ) ) + array( 'offset' => $offset, 'length' => strlen( $bytes ) ) ) ) . "\n" . $bytes
+				. wp_json_encode( array( 'sum' => array( 'crc32' => null === $crc ? hash( 'crc32b', $bytes ) : $crc( $bytes ) ) ) ) . "\n";
+		}
+		$body  .= "{\"end\":{}}\n";
+		$out    = '';
+		$status = 0;
+		( new Push( static function ( int $s ) use ( &$status ): void {
+			$status = $s;
+		}, static function ( string $b ) use ( &$out ): void {
+			$out .= $b;
+		} ) )->serve( $body, $token );
+		$this->assertStringStartsWith( Push::MAGIC, $out );
+		$frames = array();
+		foreach ( array_filter( explode( "\n", substr( $out, strlen( Push::MAGIC ) ) ) ) as $line ) {
+			$this->assertTrue( Contracts::get()->check( 'roles/live/stream.push.answer', json_decode( $line ) )['ok'], $line );
+			$frames[] = json_decode( $line, true );
+		}
+		return array( $status, $frames );
+	}
+
+	/** Makes a release and pushes its files; returns its ID. @param array<string, string> $bytes unit name => bytes */
+	private function release( array $manifest, array $bytes, ?string $id = null ): string {
+		$id      = $id ?? $this->id();
+		$made    = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => $manifest ) );
+		$this->assertSame( 'created', $made['state'] );
+		$units   = array();
+		foreach ( $made['units'] as $u ) {
+			$units[] = array( $u['n'], $u['f'] ?? null, $bytes[ Manifest::unit_name( $u['n'], $u['f'] ?? null ) ] );
+		}
+		if ( $units ) {
+			[ $status, $frames ] = $this->push( $id, $made['token'], $units );
+			$this->assertSame( 200, $status );
+			foreach ( array_filter( $frames, static fn( $f ) => isset( $f['have'] ) ) as $f ) {
+				$this->assertTrue( $f['have']['complete'], wp_json_encode( $frames ) );
+			}
+		}
+		return $id;
+	}
+
+	private static function file( string $bytes, string $mode = '0644' ): array {
+		return array( 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => $mode );
+	}
+
+	/** The new version of the Acme folder: its files (path => bytes). */
+	private function acme_v2(): array {
+		return array( 'acme.php' => "<?php\n// Plugin Name: Acme (test)\n// v2\n", 'inc/a.php' => "<?php // a\n", 'inc/b.php' => "<?php // b, new in v2\n" );
+	}
+
+	private function code_change( int $n, array $files ): array {
+		$list = array();
+		$sums = array();
+		foreach ( $files as $path => $bytes ) {
+			$list[]        = array( 'path' => $path ) + self::file( $bytes );
+			$sums[ $path ] = hash( 'sha256', $bytes );
+		}
+		return array( 'n' => $n, 'root' => 'content', 'path' => 'plugins/' . self::ACME, 'op' => 'replace', 'expect' => OwnCode::hash( $this->acme )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list );
+	}
+
+	/**
+	 * The whole release: an update to a post, a new post and its meta at reserved IDs, a row deleted, a binary row
+	 * changed, a new upload in a new folder, an upload replaced, one deleted, and an own-code plugin folder replaced.
+	 *
+	 * @return array{0: array, 1: array<string,string>, 2: array} the manifest, the units' bytes, the reservation
+	 */
+	private function whole_release( string $id ): array {
+		$reserved = $this->ok( 'reservation.create', array( 'release' => $id, 'counters' => array( 'posts' => 1, 'postmeta' => 1 ) ) );
+		$new_post = (string) $reserved['posts']['start'];
+		$new_meta = (string) $reserved['postmeta']['start'];
+		$now      = gmdate( 'Y-m-d H:i:s' );
+		$new      = "a new flyer\n";
+		$flyer    = "the new flyer, larger\n";
+		$code     = $this->acme_v2();
+		$manifest = array(
+			'rows'  => array(
+				array( 'n' => 1, 'table' => 'posts', 'key' => (string) $this->post, 'op' => 'update', 'expect' => $this->row( 'posts', (string) $this->post )['fingerprint'], 'values' => array( 'post_title' => 'Our winter hours', 'post_content' => 'Open ten to four.' ) ),
+				array( 'n' => 2, 'table' => 'posts', 'key' => $new_post, 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'ID' => $new_post, 'post_author' => '0', 'post_date' => $now, 'post_date_gmt' => $now, 'post_modified' => $now, 'post_modified_gmt' => $now, 'post_title' => 'Holiday closures', 'post_name' => 'holiday-closures', 'post_status' => 'publish', 'post_type' => 'post', 'post_content' => 'Closed the 25th.', 'post_excerpt' => '', 'to_ping' => '', 'pinged' => '', 'post_content_filtered' => '' ) ),
+				array( 'n' => 3, 'table' => 'postmeta', 'key' => $new_meta, 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'meta_id' => $new_meta, 'post_id' => $new_post, 'meta_key' => 'hours_note', 'meta_value' => 'holidays' ) ),
+				array( 'n' => 4, 'table' => 'mw_t_rel', 'key' => '2', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '2' )['fingerprint'] ),
+				array( 'n' => 5, 'table' => 'mw_t_rel', 'key' => '1', 'op' => 'update', 'expect' => $this->row( 'mw_t_rel', '1' )['fingerprint'], 'values' => array( 'b' => '0x00ff10', 'fl' => '2.5', 'flags' => '255', 'v' => "it's \"one\"\\" ) ),
+			),
+			'files' => array(
+				array( 'n' => 6, 'root' => 'uploads', 'path' => 'mw-release-test/2026/12/new.txt', 'op' => 'put', 'expect' => 'absent' ) + self::file( $new ),
+				array( 'n' => 7, 'root' => 'uploads', 'path' => 'mw-release-test/keep.txt', 'op' => 'put', 'expect' => array( 'size' => 14, 'sha256' => hash_file( 'sha256', "{$this->uploads}/keep.txt" ) ) ) + self::file( $flyer, '0664' ),
+				array( 'n' => 8, 'root' => 'uploads', 'path' => 'mw-release-test/old.txt', 'op' => 'delete', 'expect' => array( 'size' => 17, 'sha256' => hash_file( 'sha256', "{$this->uploads}/old.txt" ) ) ),
+			),
+			'code'  => array( $this->code_change( 9, $code ) ),
+			'after' => array( array( 'action' => 'flush_rewrite' ), array( 'action' => 'delete_transients', 'names' => array( 'mw_test_cached' ) ) ),
+		);
+		$bytes = array( '6' => $new, '7' => $flyer, '9.0' => $code['acme.php'], '9.1' => $code['inc/a.php'], '9.2' => $code['inc/b.php'] );
+		return array( $manifest, $bytes, $reserved );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the tests */
+
+	public function test_a_whole_release_is_applied_then_reversed_to_exactly_what_was_there(): void {
+		global $wpdb;
+		$before = $this->state();
+		$mark   = Changes::mark();
+		$id     = $this->id();
+		[ $manifest, $bytes, $reserved ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		set_transient( 'mw_test_cached', 'stale' );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+		$this->assertSame( array_fill( 0, 9, 'applied' ), array_column( $got['changes'], 'state' ) );
+		$this->assertSame( "{$wpdb->prefix}posts:{$this->post}", $got['changes'][0]['target'] );
+
+		$c    = $this->db();
+		$post = $c->query( "SELECT post_title, post_content FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_assoc();
+		$this->assertSame( array( 'post_title' => 'Our winter hours', 'post_content' => 'Open ten to four.' ), $post );
+		$new = (int) $reserved['posts']['start'];
+		$this->assertSame( 'Holiday closures', $c->query( "SELECT post_title FROM {$wpdb->prefix}posts WHERE ID = {$new}" )->fetch_row()[0], 'the new post at its reserved ID' );
+		$this->assertSame( 'holidays', $c->query( "SELECT meta_value FROM {$wpdb->prefix}postmeta WHERE meta_id = {$reserved['postmeta']['start']} AND post_id = {$new}" )->fetch_row()[0] );
+		$this->assertSame( '0', $c->query( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_t_rel WHERE id = 2" )->fetch_row()[0], 'the row deleted' );
+		$this->assertSame( array( '00FF10', '2.5', '255', "it's \"one\"\\" ), $c->query( "SELECT HEX(b), fl + 0e0, flags + 0, v FROM {$wpdb->prefix}mw_t_rel WHERE id = 1" )->fetch_row(), 'binary, float, bit and quoted text, exactly' );
+		$c->close();
+		$this->assertSame( "a new flyer\n", file_get_contents( "{$this->uploads}/2026/12/new.txt" ) );
+		$this->assertSame( "the new flyer, larger\n", file_get_contents( "{$this->uploads}/keep.txt" ) );
+		$this->assertSame( '0664', sprintf( '%04o', fileperms( "{$this->uploads}/keep.txt" ) & 0777 ) );
+		$this->assertFileDoesNotExist( "{$this->uploads}/old.txt" );
+		$this->assertSame( $manifest['code'][0]['hash'], OwnCode::hash( $this->acme )['hash'], 'the plugin folder is the new one' );
+		$this->assertSame( "<?php // b, new in v2\n", file_get_contents( "{$this->acme}/inc/b.php" ) );
+		$this->assertEmpty( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ), 'no half-made or old folder left among the plugins' );
+		$this->assertNotSame( $mark, Changes::mark(), 'the change mark moved' );
+		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease is given back' );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		$this->assertFalse( get_transient( 'mw_test_cached' ), 'the after actions ran' );
+		$this->assertDirectoryDoesNotExist( Releases::dir( $id, false ) . '/in', 'what was pushed is gone once it is in place' );
+		$again = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'applied', $again['state'], 'applying again answers as it stands' );
+
+		$mark = Changes::mark();
+		$back = $this->ok( 'release.reverse', array( 'release' => $id ) );
+		$this->assertSame( 'reversed', $back['state'], wp_json_encode( $back ) );
+		$this->assertSame( array_fill( 0, 9, 'reversed' ), array_column( $back['changes'], 'state' ) );
+		$this->assertSame( $before, $this->state(), 'rows, files, modes and the plugin folder exactly as before' );
+		$this->assertNotSame( $mark, Changes::mark() );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+		[ $status, $no ] = $this->op( 'release.reverse', array( 'release' => $id ) );
+		$this->assertSame( array( 409, 'release_state' ), array( $status, $no['refused'] ) );
+	}
+
+	public function test_a_write_on_live_to_a_row_the_release_holds_waits_and_lands_after_it(): void {
+		global $wpdb;
+		$id = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'posts', 'key' => (string) $this->post, 'op' => 'update', 'expect' => $this->row( 'posts', (string) $this->post )['fingerprint'], 'values' => array( 'post_title' => 'From the release' ) ) ) ), array() );
+		$other   = $this->db();
+		$waited  = null;
+		add_action( 'mw_release_checked', function () use ( $other, $wpdb, &$waited ): void {
+			$other->query( "UPDATE {$wpdb->prefix}posts SET post_excerpt = 'from live' WHERE ID = {$this->post}", MYSQLI_ASYNC );
+			usleep( 500000 );
+			$read = array( $other );
+			$err  = array();
+			$rej  = array();
+			$waited = 0 === mysqli_poll( $read, $err, $rej, 0, 0 ); // still waiting on the release's lock
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'applied', $got['state'] );
+		$this->assertTrue( $waited, 'the write on live waited for the release' );
+		$this->assertNotFalse( $other->reap_async_query(), $other->error );
+		$other->close();
+		$c = $this->db();
+		$this->assertSame( array( 'From the release', 'from live' ), $c->query( "SELECT post_title, post_excerpt FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row(), 'both stand: the live write landed after the release, not under it' );
+		$c->close();
+		$back = $this->ok( 'release.reverse', array( 'release' => $id ) );
+		$this->assertSame( array( 'partly_reversed', 'changed_since' ), array( $back['state'], $back['changes'][0]['state'] ), 'the row live changed after the release is left' );
+	}
+
+	public function test_a_row_changed_since_the_rebase_refuses_the_whole_release_and_nothing_changes(): void {
+		global $wpdb;
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$this->live( "UPDATE {$wpdb->prefix}mw_t_rel SET v = 'edited on live' WHERE id = 1" );
+		$before = $this->state();
+		$got    = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'refused', false ), array( $got['state'], $got['code'], $got['passes'] ) );
+		$this->assertSame( array( array( 'n' => 5, 'code' => 'changed' ) ), array_map( static fn( $r ) => array( 'n' => $r['n'], 'code' => $r['code'] ), $got['refusals'] ) );
+		$this->assertStringContainsString( 'Change 5', $got['why'] );
+		$this->assertSame( array(), $got['changes'], 'nothing planned, nothing applied' );
+		$this->assertSame( $before, $this->state(), 'no row written and no file moved' );
+		$this->assertDirectoryDoesNotExist( Releases::dir( $id, false ) . '/in', 'a refused release leaves nothing it pushed' );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 409, 'release_state' ), array( $status, $no['refused'] ), 'Staging rebases and makes a new release' );
+	}
+
+	public function test_an_insert_at_an_id_taken_on_live_refuses(): void {
+		global $wpdb;
+		$id       = $this->id();
+		$reserved = $this->ok( 'reservation.create', array( 'release' => $id, 'counters' => array( 'mw_t_rel' => 1 ) ) );
+		$this->assertSame( 4, $reserved['mw_t_rel']['start'] );
+		$this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '4', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '4', 'v' => 'four' ) ) ) ), array(), $id );
+		$this->live( "INSERT INTO {$wpdb->prefix}mw_t_rel (id, v) VALUES (4, 'an import took it')" ); // an import that ignores the counter
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'key_taken' ), array( $got['state'], $got['refusals'][0]['code'] ) );
+		$c = $this->db();
+		$this->assertSame( 'an import took it', $c->query( "SELECT v FROM {$wpdb->prefix}mw_t_rel WHERE id = 4" )->fetch_row()[0] );
+		$c->close();
+		// Outside the range set aside: refused when the release is made.
+		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id = $this->id(), 'manifest' => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '9', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '9', 'v' => 'x' ) ) ) ) ) );
+		$this->assertSame( 200, $status, 'no reservation for this release: any free ID' );
+		$rid = $this->id();
+		$this->ok( 'reservation.create', array( 'release' => $rid, 'counters' => array( 'mw_t_rel' => 1 ) ) );
+		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $rid, 'manifest' => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '9', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '9', 'v' => 'x' ) ) ) ) ) );
+		$this->assertSame( array( 409, 'outside_reservation' ), array( $status, $no['refused'] ) );
+	}
+
+	public function test_a_reservation_is_made_once_and_a_preview_writes_nothing(): void {
+		global $wpdb;
+		$id    = $this->id();
+		$first = $this->ok( 'reservation.create', array( 'release' => $id, 'counters' => array( 'posts' => 2, 'mw_t_rel' => 3 ) ) );
+		$this->assertSame( array( 'start' => 4, 'count' => 3 ), $first['mw_t_rel'] );
+		$this->assertSame( 7, $this->counter( 'mw_t_rel' ) );
+		$posts = $this->counter( 'posts' );
+		$this->assertSame( $first['posts']['start'] + 2, $posts );
+		$again = $this->ok( 'reservation.create', array( 'release' => $id, 'counters' => array( 'mw_t_rel' => 3, 'posts' => 2 ) ) );
+		$this->assertSame( $first, $again, 'the same ranges' );
+		$this->assertSame( array( 7, $posts ), array( $this->counter( 'mw_t_rel' ), $this->counter( 'posts' ) ), 'and no counter moved again' );
+		[ $status, $no ] = $this->op( 'reservation.create', array( 'release' => $id, 'counters' => array( 'mw_t_rel' => 4, 'posts' => 2 ) ) );
+		$this->assertSame( array( 409, 'request_reused' ), array( $status, $no['refused'] ) );
+
+		$c     = $this->db();
+		$count = static fn() => (int) $c->query( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_reservations" )->fetch_row()[0];
+		$had   = $count();
+		$other = $this->id();
+		$peek  = $this->ok( 'reservation.create', array( 'release' => $other, 'counters' => array( 'mw_t_rel' => 5 ), 'preview' => true ) );
+		$this->assertSame( array( 'mw_t_rel' => array( 'start' => 7, 'count' => 5 ) ), $peek );
+		$this->assertSame( 7, $this->counter( 'mw_t_rel' ), 'a preview moves no counter' );
+		$this->assertSame( $had, $count(), 'and records nothing' );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+		$c->close();
+		[ $status, $no ] = $this->op( 'reservation.create', array( 'release' => $other, 'counters' => array( 'mw_t_rel_myisam' => 1 ) ) );
+		$this->assertSame( array( 409, 'bad_reservation' ), array( $status, $no['refused'] ), 'a table without a counter' );
+	}
+
+	public function test_a_failure_after_the_rows_are_in_reverses_everything(): void {
+		global $wpdb;
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$before = $this->state();
+		// Between the commit and the files: something on live puts a file where the new upload's folder should be.
+		add_action( 'mw_release_committed', function (): void {
+			file_put_contents( "{$this->uploads}/2026", 'a file where a folder goes' );
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'changed' ), array( $got['state'], $got['code'] ), wp_json_encode( $got ) );
+		$this->assertStringContainsString( 'reversed', $got['why'] );
+		$this->assertSame( array( 'reversed', 'reversed', 'reversed', 'reversed', 'reversed', 'planned', 'planned', 'planned', 'planned' ), array_column( $got['changes'], 'state' ), 'the rows reversed; the files and code never made' );
+		unlink( "{$this->uploads}/2026" );
+		$this->assertSame( $before, $this->state(), 'every row back as it was, and no file or folder moved' );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		$this->assertStringNotContainsString( ABSPATH, (string) $got['why'], 'no path in the reason' );
+		$this->assertStringNotContainsString( WP_CONTENT_DIR, (string) $got['why'] );
+	}
+
+	public function test_an_apply_that_stops_part_way_is_reversed_on_the_next_boot(): void {
+		global $wpdb;
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$before = $this->state();
+		// release.apply as far as its rows and its files, then its process dies: the lease runs out, the flag stays.
+		$lease = Lease::wordpress();
+		$lease->take( $id, 'release.apply', Apply::LEASE, time() );
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$this->assertTrue( $store->set( $id, array( 'state' => 'applying' ), array( 'created' ) ) );
+		update_option( Releases::ACTIVE, $id, true );
+		$private = array( PrivateDir::path( false ) );
+		$apply   = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), $private, $lease );
+		$this->assertSame( array(), $apply->rows() );
+		$apply->files();
+		$db->close();
+		$this->assertSame( 'Our winter hours', $this->db()->query( "SELECT post_title FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row()[0], 'part-way: the rows are in' );
+		$this->assertSame( '', Recovery::run(), 'nothing while the release still holds its lease' );
+		$lease->take( $id, 'release.apply', 1, time() - 100 ); // it ran out
+		$this->assertSame( 'reversed', Recovery::run() );
+		$this->assertSame( $before, $this->state(), 'every row and file back as it was' );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		$this->assertSame( array( 'reversed', 'stopped', true ), array( $got['state'], $got['code'], $got['passes'] ) );
+		$this->assertSame( '', Recovery::run(), 'and once only' );
+	}
+
+	public function test_reversing_leaves_what_live_changed_since_and_says_so(): void {
+		global $wpdb;
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
+		$this->live( "UPDATE {$wpdb->prefix}posts SET post_title = 'Edited on live after' WHERE ID = {$this->post}" );
+		file_put_contents( "{$this->uploads}/keep.txt", "replaced on live after\n" );
+		$back = $this->ok( 'release.reverse', array( 'release' => $id ) );
+		$this->assertSame( 'partly_reversed', $back['state'] );
+		$states = array_column( $back['changes'], 'state', 'n' );
+		$this->assertSame( array( 1 => 'changed_since', 2 => 'reversed', 3 => 'reversed', 4 => 'reversed', 5 => 'reversed', 6 => 'reversed', 7 => 'changed_since', 8 => 'reversed', 9 => 'reversed' ), $states );
+		$this->assertStringContainsString( 'changed on live since the release', $back['changes'][0]['why'] );
+		$c = $this->db();
+		$this->assertSame( 'Edited on live after', $c->query( "SELECT post_title FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row()[0], 'live\'s later edit stands' );
+		$c->close();
+		$this->assertSame( "replaced on live after\n", file_get_contents( "{$this->uploads}/keep.txt" ) );
+		$this->assertSame( "last year's menu\n", file_get_contents( "{$this->uploads}/old.txt" ), 'the rest put back' );
+	}
+
+	public function test_a_part_with_a_bad_crc_is_refused_and_sent_again(): void {
+		$bytes = str_repeat( 'flyer ', 100000 );
+		$id    = $this->id();
+		$made  = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => 'mw-release-test/big.txt', 'op' => 'put', 'expect' => 'absent' ) + self::file( $bytes ) ) ) ) );
+		$this->assertGreaterThanOrEqual( 65536, $made['push_max'] );
+		$first = substr( $bytes, 0, 250000 );
+		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, $first ) ), static fn( $b ) => '00000000' );
+		$this->assertSame( array( array( 'rejected' => array( 'n' => 1, 'offset' => 0, 'why' => 'crc' ) ), array( 'have' => array( 'n' => 1, 'offset' => 0, 'size' => strlen( $bytes ), 'complete' => false ) ), array( 'end' => array() ) ), $frames );
+		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, $first ) ) );
+		$this->assertSame( array( 'n' => 1, 'offset' => 250000, 'size' => strlen( $bytes ), 'complete' => false ), $frames[0]['have'] );
+		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, 'x' ) ), null, 300000 );
+		$this->assertSame( 'gap', $frames[0]['rejected']['why'], 'a part past what is held' );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		$this->assertSame( array( 'complete' => false, 'units' => array( array( 'n' => 1, 'size' => strlen( $bytes ), 'have' => 250000, 'complete' => false ) ) ), $got['push'] );
+		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 409, 'push_incomplete' ), array( $status, $no['refused'] ) );
+		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, substr( $bytes, 250000 ) ) ), null, 250000 );
+		$this->assertTrue( $frames[0]['have']['complete'] );
+		[ , $frames ] = $this->push( $id, str_repeat( '0', 64 ), array( array( 1, null, 'x' ) ) );
+		$this->assertSame( 'bad_token', $frames[0]['refused']['refused'] );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
+		$this->assertSame( $bytes, file_get_contents( "{$this->uploads}/big.txt" ) );
+		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, 'x' ) ) );
+		$this->assertSame( 'bad_token', $frames[0]['refused']['refused'], 'an applied release takes no more pushes: its token is gone' );
+	}
+
+	public function test_drift_fingerprints_are_the_pulls(): void {
+		global $wpdb;
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		[ , $made ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup' ) );
+		$this->assertSame( 'ready', $made['result']['state'] );
+		$fp   = json_decode( (string) file_get_contents( Pull::dir( $made['result']['pull'], false ) . '/fingerprints.json' ), true );
+		$keys = array( array( 'posts', (string) $this->post ), array( 'postmeta', (string) $this->meta ), array( 'mw_t_rel', '1' ), array( 'mw_t_rel', '2' ), array( 'mw_t_rel', '3' ) );
+		$got  = $this->ok( 'drift.get', array( 'rows' => array_map( static fn( $k ) => array( 'table' => $k[0], 'key' => $k[1] ), $keys ), 'files' => array( array( 'root' => 'uploads', 'path' => 'mw-release-test/keep.txt' ), array( 'root' => 'uploads', 'path' => 'mw-release-test/none.txt' ) ), 'own' => array( 'content:plugins/' . self::ACME ) ) );
+		foreach ( $keys as $i => [ $table, $key ] ) {
+			$this->assertSame( $fp['tables'][ $wpdb->prefix . $table ]['rows'][ $key ], $got['rows'][ $i ]['fingerprint'], "{$table} {$key}" );
+		}
+		$this->assertSame( array( 'id' => '1', 'v' => 'one', 'b' => '0x0001', 'fl' => '1.2345677614212036', 'flags' => '5' ), $got['rows'][2]['values'] );
+		$this->assertSame( '0x', $got['rows'][4]['values']['b'], 'an empty binary value' );
+		$this->assertSame( hash( 'sha256', "the old flyer\n" ), $got['files'][0]['sha256'] );
+		$this->assertTrue( $got['files'][1]['absent'] );
+		$this->assertSame( OwnCode::hash( $this->acme ), $got['own'][ 'content:plugins/' . self::ACME ] );
+		$miss = $this->ok( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => '999999999' ), array( 'table' => 'no_such', 'key' => '1' ), array( 'table' => 'mw_keys', 'key' => 'x' ), array( 'table' => 'posts', 'key' => 'x' ) ) ) );
+		$this->assertSame( array( array( 'absent' => true ), array( 'refused' => 'no_table' ), array( 'refused' => 'own_table' ), array( 'refused' => 'bad_key' ) ), array_map( static fn( $r ) => array_diff_key( $r, array( 'table' => 1, 'key' => 1 ) ), $miss['rows'] ) );
+		Pull::delete( $made['result']['pull'], $this->callers['backups']['key'] );
+	}
+
+	public function test_releases_are_kept_90_days_and_one_never_applied_loses_its_files_after_7(): void {
+		global $wpdb;
+		$file   = array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => 'mw-release-test/x.txt', 'op' => 'put', 'expect' => 'absent' ) + self::file( 'x' ) ) );
+		$unused = $this->release( $file, array( '1' => 'x' ) );
+		$old    = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $old ) )['state'] );
+		$busy = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '2', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '2' )['fingerprint'] ) ) ), array() );
+		$this->live( "UPDATE {$wpdb->prefix}mw_release_list SET state = 'applying' WHERE release_id = '{$busy}'" );
+		$this->live( "UPDATE {$wpdb->prefix}mw_release_list SET created = UTC_TIMESTAMP() - INTERVAL 8 DAY WHERE release_id = '{$unused}'" );
+		$this->live( "UPDATE {$wpdb->prefix}mw_release_list SET created = UTC_TIMESTAMP() - INTERVAL 91 DAY WHERE release_id IN ('{$old}', '{$busy}')" );
+		$this->assertDirectoryExists( Releases::dir( $old, false ) );
+		$this->assertSame( 1, Releases::cleanup() );
+		[ $status, $gone ] = $this->op( 'release.get', array( 'release' => $old ) );
+		$this->assertSame( array( 409, 'unknown_release' ), array( $status, $gone['refused'] ) );
+		$this->assertDirectoryDoesNotExist( Releases::dir( $old, false ), 'its folder, and what it kept, removed' );
+		$got = $this->ok( 'release.get', array( 'release' => $unused ) );
+		$this->assertSame( array( 'failed', 'expired' ), array( $got['state'], $got['code'] ) );
+		$this->assertDirectoryDoesNotExist( Releases::dir( $unused, false ) . '/in' );
+		$this->assertSame( 'applying', $this->ok( 'release.get', array( 'release' => $busy ) )['state'], 'never while it applies' );
+	}
+
+	public function test_what_a_release_may_change_is_checked_when_it_is_made(): void {
+		$id = $this->id();
+		$bad = array(
+			'not_transactional' => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel_myisam', 'key' => '1', 'op' => 'delete', 'expect' => str_repeat( 'a', 32 ) ) ) ),
+			'bad_manifest'      => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '1', 'op' => 'update', 'expect' => str_repeat( 'a', 32 ), 'values' => array( 'nope' => 'x' ) ) ) ),
+		);
+		foreach ( $bad as $code => $manifest ) {
+			[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $manifest ) );
+			$this->assertSame( array( 409, $code ), array( $status, $no['refused'] ), wp_json_encode( $no ) );
+		}
+		$own = array( 'code' => array( array( 'n' => 1, 'root' => 'content', 'path' => 'plugins/managedword', 'op' => 'remove', 'expect' => str_repeat( 'a', 64 ) ) ) );
+		[ , $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $own ) );
+		$this->assertSame( 'bad_manifest', $no['refused'] );
+		$this->assertStringContainsString( "Managed Word plugin's own folder", $no['why'] );
+		$keys = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_keys', 'key' => 'key_x', 'op' => 'delete', 'expect' => str_repeat( 'a', 32 ) ) ) );
+		[ , $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $keys ) );
+		$this->assertStringContainsString( "plugin's own table", $no['why'] );
+		// The same ID with the same manifest is the same release; with another, refused.
+		$m     = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) );
+		$first = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => $m ) );
+		$again = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => $m ) );
+		$this->assertNotSame( $first['token'], $again['token'], 'a new token, the old one replaced' );
+		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => array( 'rows' => array( $m['rows'][0], array( 'n' => 2, 'table' => 'mw_t_rel', 'key' => '2', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '2' )['fingerprint'] ) ) ) ) );
+		$this->assertSame( array( 409, 'request_reused' ), array( $status, $no['refused'] ) );
+		[ $status, $no ] = $this->call( 'care', 'release.get', array( 'release' => $id ) );
+		$this->assertSame( 'not_allowed', $no['refused'], 'only Staging is ever allowed a release' );
+	}
+}

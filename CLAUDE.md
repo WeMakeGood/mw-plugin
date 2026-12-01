@@ -13,13 +13,18 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   valid and invalid examples beside it; a contract's title is its file name. Operations are a resource and a standard
   method (`pull.create`), a custom verb only where none fits (`release.apply`).
 - `contracts/files/`: the pull's outputs (`manifest.json`, `files.json`, `fingerprints.json`), each a contract too.
-- The plugin's own tables (`{prefix}mw_keys`, `{prefix}mw_pulls`) are made by `src/Schema.php`; raise `Schema::VERSION`
-  when they change. `stream.php` runs under `SHORTINIT` and loads its classes by path, so `src/Stream/Stream.php` and
-  what it uses (`Schema`, `Changes`, `Pull\Out`, `Pull\FileList`, `Pull\FilesIndex`, `Pull\Layout`, `Pull\PrivateDir`,
-  `Pull\Pull`'s constants) must work
-  with only `$wpdb` and `get_option`.
+- The plugin's own tables (`{prefix}mw_keys`, `{prefix}mw_pulls`, and a release's `{prefix}mw_release_list`,
+  `{prefix}mw_releases`, `{prefix}mw_reservations`, always InnoDB) are made by `src/Schema.php`; raise
+  `Schema::VERSION` when they change. `stream.php` runs under `SHORTINIT` and loads its classes by path, so
+  `src/Stream/Stream.php`, `src/Stream/Push.php` (a release's files pushed in) and what they use (`Schema`, `Changes`,
+  `Pull\Out`, `Pull\FileList`, `Pull\FilesIndex`, `Pull\Layout`, `Pull\PrivateDir`, `Pull\Pull`'s constants,
+  `Release\Manifest::unit_name`) must work with only `$wpdb` and `get_option`.
+- Releases (`src/Release/`): their rows are read, locked and written on a connection of their own (`Release\Db`), never
+  through `$wpdb`, so their fingerprints are the pull's and their transaction is theirs alone. The WordPress tests
+  commit what a release touches and remove it by hand (`tests/WordPress/ReleaseTest.php`).
 - `bin/check-fpm`: a pull under real PHP-FPM (nginx and the official WordPress FPM image on wp-env's network), which
-  shows `pull.create` answering before the pull finishes; wp-env's own Apache (mod_php) and the CLI can't.
+  shows `pull.create` answering before the pull finishes; wp-env's own Apache (mod_php) and the CLI can't. It also
+  pushes a release's file through `stream.php` and the fallback route, and applies and reverses it, over HTTP.
 - `vendor/bin/phpunit`: the unit tests, no WordPress. `bin/check-wordpress`: WordPress's own suite under wp-env
   (needs Docker; `npm install` first).
 - Each piece of work is a branch off `main`, merged back fast-forward when tagged, then deleted.
