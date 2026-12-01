@@ -17,7 +17,8 @@
  * commit, is reversed (reverse()); an apply that stops (its process dies, or its lease is lost) is reversed the next time
  * the plugin runs (Recovery).
  *
- * reverse(): code, then files, then rows (one transaction), each in reverse n order. A change is undone only while its
+ * reverse(): code, then files, then rows (one transaction), each in reverse n order; an update's files (WordPress's
+ * own at its top), which went in after its folders, come out before them. A change is undone only while its
  * target is still what the change left (a row's fingerprint, a file's SHA-256 or absence, a folder's hash); one that is
  * already as it was before is reversed already; anything else live changed since is left as it is, and reported
  * changed_since. So nothing live changed after the release is overwritten. A change still planned (the apply stopped
@@ -354,18 +355,31 @@ final class Apply {
 	 */
 	public function reverse(): array {
 		$count = array( 'reversed' => 0, 'changed_since' => 0 );
-		$code  = false;
-		foreach ( $this->plan( 'code' ) as $n => $p ) {
-			$this->tick( true );
-			$this->count( $count, $n, $this->undo_code( $n, $p ) );
-			$code = true;
-		}
-		if ( $code ) {
-			Files::opcache();
-		}
-		foreach ( $this->plan( 'file' ) as $n => $p ) {
-			$this->tick( true );
-			$this->count( $count, $n, $this->undo_file( $n, $p ) );
+		$code  = function () use ( &$count ): void {
+			$any = false;
+			foreach ( $this->plan( 'code' ) as $n => $p ) {
+				$this->tick( true );
+				do_action( 'mw_release_reversing', $this->id, 'code', $n );
+				$this->count( $count, $n, $this->undo_code( $n, $p ) );
+				$any = true;
+			}
+			if ( $any ) {
+				Files::opcache();
+			}
+		};
+		$files = function () use ( &$count ): void {
+			foreach ( $this->plan( 'file' ) as $n => $p ) {
+				$this->tick( true );
+				do_action( 'mw_release_reversing', $this->id, 'file', $n );
+				$this->count( $count, $n, $this->undo_file( $n, $p ) );
+			}
+		};
+		if ( $this->update ) { // an update's files (WordPress's own at its top) went in after its folders: out first
+			$files();
+			$code();
+		} else {
+			$code();
+			$files();
 		}
 		$this->db->begin();
 		try {

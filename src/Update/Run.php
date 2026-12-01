@@ -8,7 +8,8 @@
  *   3. the checks, before anything changes (Checks): a site that doesn't pass them now can't show whether the update
  *      broke it, so nothing is changed (check_failed); they also prove the update's requests reach the site;
  *   4. the restore point (RestorePoint), the whole database, taken in maintenance;
- *   5. the swap: files, then code folders (Release\Apply), each old one kept; PHP's compiled code reset;
+ *   5. the swap: code folders, then WordPress's own top files, which load them (Release\Apply), each old one kept;
+ *      PHP's compiled code reset; a rollback takes the top files out first;
  *   6. the migration (Migrate), in fresh requests;
  *   7. the checks again; then the after actions, the change mark raised, and the record written applied while
  *      maintenance is still on (only while the update is still this process's); then maintenance off. Once recorded
@@ -172,8 +173,8 @@ final class Run {
 			$this->admin = Loopback::admin();
 			do_action( 'mw_update_restore_point', $this->id );
 			$this->set( array( 'step' => 'swapping' ) );
-			$this->apply->files();
-			$this->apply->code();
+			$this->apply->code(); // wp-admin and wp-includes (and plugins, themes) first:
+			$this->apply->files(); // WordPress's own top files, which load them, last
 			Files::opcache();
 			do_action( 'mw_update_swapped', $this->id );
 			$this->set( array( 'step' => 'migrating' ) );

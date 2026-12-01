@@ -862,6 +862,41 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c->close();
 	}
 
+	public function test_wordpress_own_top_files_go_in_after_its_folders_and_come_out_first(): void {
+		$root = rtrim( ABSPATH, '/' );
+		$pkg  = '/tmp/mw-core/same/wordpress';
+		exec( 'rm -rf /tmp/mw-core/same && mkdir -p ' . escapeshellarg( $pkg ) . ' && cp -a ' . escapeshellarg( "{$root}/wp-admin" ) . ' ' . escapeshellarg( "{$root}/wp-includes" ) . ' ' . escapeshellarg( $pkg ) );
+		foreach ( self::top( $root ) as $f ) {
+			copy( "{$root}/{$f}", "{$pkg}/{$f}" );
+		}
+		file_put_contents( "{$pkg}/readme.html", "\n<!-- changed by the test -->\n", FILE_APPEND );
+		$core    = self::core_now();
+		$readme  = hash_file( 'sha256', "{$root}/readme.html" );
+		$order   = array();
+		$breaker = WPMU_PLUGIN_DIR . '/mw-test-break.php';
+		add_action( 'mw_release_assembled', static function () use ( $root, $readme, &$order ): void {
+			$order[] = hash_file( 'sha256', "{$root}/readme.html" ) === $readme ? 'folder, top files not yet' : 'folder, after the top files';
+		} );
+		add_action( 'mw_release_reversing', static function ( $id, string $kind ) use ( &$order ): void {
+			$order[] = "reversing {$kind}";
+		}, 10, 2 );
+		add_action( 'mw_update_migrated', static function () use ( $breaker ): void {
+			wp_mkdir_p( WPMU_PLUGIN_DIR );
+			file_put_contents( $breaker, "<?php\nif ( ! is_admin() && ! str_contains( (string) ( \$_SERVER['REQUEST_URI'] ?? '' ), 'wp-login.php' ) ) {\n\tmw_test_break_no_such_function();\n}\n" );
+		} );
+		add_action( 'mw_update_reversed', static fn() => @unlink( $breaker ), 9 );
+		try {
+			$id  = $this->core_update( $pkg, (string) get_bloginfo( 'version' ) );
+			$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		} finally {
+			@unlink( $breaker );
+		}
+		$this->assertSame( array( 'failed', 'rolled_back' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( array( 'folder, top files not yet', 'folder, top files not yet', 'reversing file', 'reversing code', 'reversing code' ), $order );
+		$this->assertSame( $core, self::core_now() );
+		exec( 'rm -rf /tmp/mw-core/same' );
+	}
+
 	public function test_what_an_update_may_change_is_checked_when_it_is_made(): void {
 		$item  = array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '1', 'to' => '2' );
 		$files = self::v( 2 );
