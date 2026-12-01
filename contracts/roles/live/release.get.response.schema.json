@@ -1,0 +1,199 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/release.get.response/v1",
+	"title": "release.get.response",
+	"description": "A release as it stands. state: created (made; its files are pushed while it's created), applying, applied, failed (refused before anything changed, or failed after and reversed), reversing, reversed, partly_reversed (reversed but for changes live made since). code says why it failed or stopped, with passes (whether trying again later could pass): refused (one or more changes no longer matched live, each in refusals with its n, why and code: changed, key_taken, outside_reservation, bad_manifest; Staging rebases and makes a new release), changed (a target changed on live after the release was checked, so what it had applied was reversed), key_taken (a row with the same unique key is there), lock_timeout (a row it needed was held too long; passes), lease_lost (it lost the site's lease; passes), write_failed, database, internal, stopped (it stopped part-way, and was reversed the next time the plugin ran; passes), expired (never applied within 7 days; what was pushed for it was removed). why says it in words, and is also given for an applied release whose after actions failed. changes: each change's target (a row as its table and key, a file or code folder as root:path) and state: planned, applied, reversed, or changed_since (live changed it after the release, so a reversal left it, with why). push, while it's created: each unit's size, the bytes held, and whether it's complete (all there and its SHA-256 checked).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"release",
+		"state",
+		"created",
+		"changes"
+	],
+	"properties": {
+		"release": {
+			"type": "string",
+			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"state": {
+			"enum": [
+				"created",
+				"applying",
+				"applied",
+				"failed",
+				"reversing",
+				"reversed",
+				"partly_reversed"
+			]
+		},
+		"created": {
+			"type": "string",
+			"format": "date-time"
+		},
+		"finished": {
+			"type": "string",
+			"format": "date-time"
+		},
+		"code": {
+			"enum": [
+				"refused",
+				"changed",
+				"key_taken",
+				"outside_reservation",
+				"bad_manifest",
+				"lock_timeout",
+				"lease_lost",
+				"write_failed",
+				"database",
+				"internal",
+				"stopped",
+				"expired"
+			]
+		},
+		"why": {
+			"type": "string",
+			"maxLength": 1000
+		},
+		"passes": {
+			"type": "boolean"
+		},
+		"refusals": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 50,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"why",
+					"code"
+				],
+				"properties": {
+					"n": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 1000000
+					},
+					"why": {
+						"type": "string",
+						"maxLength": 1000
+					},
+					"code": {
+						"enum": [
+							"changed",
+							"key_taken",
+							"outside_reservation",
+							"bad_manifest",
+							"lock_timeout",
+							"lease_lost",
+							"write_failed",
+							"database",
+							"internal"
+						]
+					}
+				}
+			}
+		},
+		"changes": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"n",
+					"kind",
+					"target",
+					"state"
+				],
+				"properties": {
+					"n": {
+						"type": "integer",
+						"minimum": 1,
+						"maximum": 1000000
+					},
+					"kind": {
+						"enum": [
+							"row",
+							"file",
+							"code"
+						]
+					},
+					"target": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 5000
+					},
+					"state": {
+						"enum": [
+							"planned",
+							"applied",
+							"reversed",
+							"changed_since"
+						]
+					},
+					"why": {
+						"type": "string",
+						"maxLength": 1000
+					}
+				}
+			}
+		},
+		"push": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"complete",
+				"units"
+			],
+			"properties": {
+				"complete": {
+					"type": "boolean"
+				},
+				"units": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"n",
+							"size",
+							"have",
+							"complete"
+						],
+						"properties": {
+							"n": {
+								"type": "integer",
+								"minimum": 1,
+								"maximum": 1000000
+							},
+							"f": {
+								"type": "integer",
+								"minimum": 0
+							},
+							"size": {
+								"type": "integer",
+								"minimum": 0
+							},
+							"have": {
+								"type": "integer",
+								"minimum": 0
+							},
+							"complete": {
+								"type": "boolean"
+							}
+						}
+					}
+				}
+			}
+		}
+	},
+	"dependentRequired": {
+		"code": [
+			"passes"
+		],
+		"passes": [
+			"code"
+		]
+	}
+}

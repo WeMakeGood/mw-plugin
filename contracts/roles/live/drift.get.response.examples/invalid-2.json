@@ -1,0 +1,12 @@
+{
+	"rows": [
+		{
+			"table": "posts",
+			"key": "812",
+			"absent": true,
+			"fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		}
+	],
+	"files": [],
+	"own": {}
+}

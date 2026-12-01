@@ -1,0 +1,50 @@
+{
+	"rows": [
+		{
+			"table": "posts",
+			"key": "812",
+			"fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"values": {
+				"ID": "812",
+				"post_title": "Hello",
+				"post_password": "",
+				"post_parent": "0"
+			}
+		},
+		{
+			"table": "posts",
+			"key": "813",
+			"absent": true
+		},
+		{
+			"table": "mw_keys",
+			"key": "x",
+			"refused": "own_table"
+		}
+	],
+	"files": [
+		{
+			"root": "uploads",
+			"path": "2026/12/hero.jpg",
+			"size": 120443,
+			"mtime": 1764547200,
+			"ctime": 1764547200,
+			"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		},
+		{
+			"root": "uploads",
+			"path": "2026/12/new.jpg",
+			"absent": true
+		}
+	],
+	"own": {
+		"content:plugins/acme": {
+			"hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			"files": 12,
+			"bytes": 40321
+		},
+		"content:themes/gone": {
+			"missing": true
+		}
+	}
+}

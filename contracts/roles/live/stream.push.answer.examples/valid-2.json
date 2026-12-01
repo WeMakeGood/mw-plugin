@@ -1,0 +1,7 @@
+{
+	"rejected": {
+		"n": 6,
+		"offset": 1048576,
+		"why": "crc"
+	}
+}

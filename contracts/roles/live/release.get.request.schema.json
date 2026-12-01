@@ -1,0 +1,17 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/release.get.request/v1",
+	"title": "release.get.request",
+	"description": "Reads a release: its state, each change's, why it failed or was refused, and (while it's created) how far its push got. Only the key that made the release may; any other is told there is no such release (unknown_release).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"release"
+	],
+	"properties": {
+		"release": {
+			"type": "string",
+			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		}
+	}
+}

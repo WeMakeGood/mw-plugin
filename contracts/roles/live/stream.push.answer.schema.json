@@ -1,0 +1,119 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/stream.push.answer/v1",
+	"title": "stream.push.answer",
+	"description": "One frame of a push's answer, a line of JSON after the first line \"MWSTREAM 1\". have: how far a unit the push touched got (offset: the bytes held; complete: all there and its SHA-256 checked), one per unit, after everything was read. rejected: a part not kept, and why: crc (its CRC-32 didn't match: send it again), gap (its offset is past the bytes held: send from the offset have gives), too_long (it runs past the unit's size), unknown (no such unit in the release), cut_off (the body ended inside it), sha256 (the unit was all there but not the file named: it was thrown away, send it again from 0), write_failed (it couldn't be written), malformed (a frame couldn't be read; nothing after it was taken). end: the answer is whole. refused or unavailable come alone, in place of everything else: malformed, bad_token (a token that isn't a release's, and a release that isn't there, are refused alike), release_state (the release isn't created: it's applied, applying or done), too_large (the body is larger than push_max). unavailable means the endpoint couldn't start WordPress's database layer, so the fallback route may answer.",
+	"type": "object",
+	"minProperties": 1,
+	"maxProperties": 1,
+	"properties": {
+		"have": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"n",
+				"offset",
+				"size",
+				"complete"
+			],
+			"properties": {
+				"n": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 1000000
+				},
+				"f": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"offset": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"size": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"complete": {
+					"type": "boolean"
+				}
+			}
+		},
+		"rejected": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"why"
+			],
+			"properties": {
+				"n": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 1000000
+				},
+				"f": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"offset": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"why": {
+					"enum": [
+						"crc",
+						"gap",
+						"too_long",
+						"unknown",
+						"cut_off",
+						"sha256",
+						"write_failed",
+						"malformed"
+					]
+				}
+			}
+		},
+		"end": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [],
+			"properties": {}
+		},
+		"refused": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"refused",
+				"why"
+			],
+			"properties": {
+				"refused": {
+					"enum": [
+						"malformed",
+						"bad_token",
+						"release_state",
+						"too_large"
+					]
+				},
+				"why": {
+					"type": "string",
+					"maxLength": 1000
+				}
+			}
+		},
+		"unavailable": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"why"
+			],
+			"properties": {
+				"why": {
+					"type": "string",
+					"maxLength": 1000
+				}
+			}
+		}
+	},
+	"additionalProperties": false
+}

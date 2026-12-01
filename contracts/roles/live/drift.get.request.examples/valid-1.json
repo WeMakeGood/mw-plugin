@@ -1,0 +1,21 @@
+{
+	"rows": [
+		{
+			"table": "posts",
+			"key": "812"
+		},
+		{
+			"table": "term_relationships",
+			"key": "[\"812\",\"41\"]"
+		}
+	],
+	"files": [
+		{
+			"root": "uploads",
+			"path": "2026/12/hero.jpg"
+		}
+	],
+	"own": [
+		"content:plugins/acme"
+	]
+}

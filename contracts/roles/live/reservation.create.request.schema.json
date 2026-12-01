@@ -1,0 +1,35 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/reservation.create.request/v1",
+	"title": "reservation.create.request",
+	"description": "Sets aside exactly the IDs a release's new rows need: counters names each table (without the site's prefix) that has an AUTO_INCREMENT column, with how many IDs. Under a table lock, each range starts at the larger of the table's counter and its highest ID plus one, and the counter is moved past it. Once per release: asking again answers the same ranges and never moves a counter again; asking again with other counts is refused as request_reused; a release already made can't reserve more (release_state). A table without a counter is refused as bad_reservation. preview answers the ranges it would take now and writes nothing at all (no lock, no record, no counter moved): rows live makes meanwhile may take them.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"release",
+		"counters"
+	],
+	"properties": {
+		"release": {
+			"type": "string",
+			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"counters": {
+			"type": "object",
+			"minProperties": 1,
+			"maxProperties": 50,
+			"propertyNames": {
+				"type": "string",
+				"pattern": "^[A-Za-z0-9_$]{1,64}$"
+			},
+			"additionalProperties": {
+				"type": "integer",
+				"minimum": 1,
+				"maximum": 1000000
+			}
+		},
+		"preview": {
+			"type": "boolean"
+		}
+	}
+}

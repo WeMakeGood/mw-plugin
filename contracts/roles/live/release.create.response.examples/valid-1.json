@@ -1,0 +1,23 @@
+{
+	"release": "rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ",
+	"state": "created",
+	"token": "4444444444444444444444444444444444444444444444444444444444444444",
+	"push_max": 8323072,
+	"stream": {
+		"direct": "https://alderstreetciviclab.org/wp-content/plugins/managedword/stream.php",
+		"fallback": "https://alderstreetciviclab.org/?rest_route=/managedword/v1/stream"
+	},
+	"units": [
+		{
+			"n": 6,
+			"size": 120443,
+			"sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		},
+		{
+			"n": 8,
+			"f": 0,
+			"size": 2311,
+			"sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+		}
+	]
+}

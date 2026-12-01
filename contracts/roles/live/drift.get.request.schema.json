@@ -1,0 +1,75 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/drift.get.request/v1",
+	"title": "drift.get.request",
+	"description": "What live holds now for the rows, files and own code a rebase needs, read without any rule about what they mean, and without the lease. rows names each row by its table (without the site's prefix) and its key as fingerprints.json writes it (the value for a one-column key, a JSON array of the values for more; a binary value as 0x and hex). files names each file by its root (wordpress, content, uploads) and its path from it. own names folders or files of the site's own code, as pull.create's own does. At most 1000 rows, 200 files and 200 own paths in one request.",
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"rows": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 1000,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"table",
+					"key"
+				],
+				"properties": {
+					"table": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_$]{1,64}$"
+					},
+					"key": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 4096
+					}
+				}
+			}
+		},
+		"files": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 200,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"root",
+					"path"
+				],
+				"properties": {
+					"root": {
+						"enum": [
+							"wordpress",
+							"content",
+							"uploads"
+						]
+					},
+					"path": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 1024,
+						"pattern": "^(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\\.\\.?(/|$))[^\\x00]+$"
+					}
+				}
+			}
+		},
+		"own": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 200,
+			"uniqueItems": true,
+			"items": {
+				"type": "string",
+				"minLength": 3,
+				"maxLength": 1024,
+				"pattern": "^(wordpress|content|uploads):(?!/)(?!(.*/)?\\.\\.?(/|$)).+$"
+			}
+		}
+	},
+	"minProperties": 1
+}

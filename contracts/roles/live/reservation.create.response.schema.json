@@ -1,0 +1,30 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/reservation.create.response/v1",
+	"title": "reservation.create.response",
+	"description": "Each table's range, by table (without the site's prefix): the first ID and how many. The IDs are start to start + count - 1.",
+	"type": "object",
+	"minProperties": 1,
+	"propertyNames": {
+		"type": "string",
+		"pattern": "^[A-Za-z0-9_$]{1,64}$"
+	},
+	"additionalProperties": {
+		"type": "object",
+		"additionalProperties": false,
+		"required": [
+			"start",
+			"count"
+		],
+		"properties": {
+			"start": {
+				"type": "integer",
+				"minimum": 1
+			},
+			"count": {
+				"type": "integer",
+				"minimum": 1
+			}
+		}
+	}
+}

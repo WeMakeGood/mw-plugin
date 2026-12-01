@@ -1,0 +1,17 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/release.apply.request/v1",
+	"title": "release.apply.request",
+	"description": "Applies a release whose files are all pushed whole (otherwise push_incomplete), under the site's lease (busy while anything else holds it). Every row it touches is locked and checked against its expect, each file and code folder too; any change that no longer matches refuses the whole release, and nothing changes (the answer's state is failed, with each refusal). Otherwise the rows are written in one transaction, then the files, then the code; a failure after the rows are in reverses everything applied, change by change. A release applied already answers as release.get does.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"release"
+	],
+	"properties": {
+		"release": {
+			"type": "string",
+			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		}
+	}
+}

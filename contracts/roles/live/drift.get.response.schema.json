@@ -1,0 +1,284 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/drift.get.response/v1",
+	"title": "drift.get.response",
+	"description": "Each row named, in order: its fingerprint by the pull's own rule (xxh128 over its stored columns in column order, as fingerprints.json; a pull that left a column out fingerprinted it at its stand-in, so only rows with every column left in compare) and its stored values (generated columns left out; each a string as the dump writes it, a binary or spatial value as 0x and hex, a BIT value as its decimal number, or null), all read in one snapshot; or absent (no row has that key); or refused: no_table (this site has no such table), own_table (one of the plugin's own), no_key (the table has no usable key), bad_key (the key isn't one of the table's), own_option (one of the plugin's own options). Each file named: its size, modification and change time, and SHA-256; absent; or other (a folder, a link, a pipe, something unreadable, or a link or a file on the way to it). Each own path: its own-code hash, file count and bytes (and how many files couldn't be read), or missing, unreadable, or refused (its root is refused).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"rows",
+		"files",
+		"own"
+	],
+	"properties": {
+		"rows": {
+			"type": "array",
+			"items": {
+				"oneOf": [
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"table",
+							"key",
+							"fingerprint",
+							"values"
+						],
+						"properties": {
+							"table": {
+								"type": "string",
+								"pattern": "^[A-Za-z0-9_$]{1,64}$"
+							},
+							"key": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 4096
+							},
+							"fingerprint": {
+								"type": "string",
+								"pattern": "^[0-9a-f]{32}$"
+							},
+							"values": {
+								"type": "object",
+								"additionalProperties": {
+									"type": [
+										"string",
+										"null"
+									]
+								},
+								"propertyNames": {
+									"type": "string",
+									"pattern": "^[^`]{1,64}$"
+								}
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"table",
+							"key",
+							"absent"
+						],
+						"properties": {
+							"table": {
+								"type": "string",
+								"pattern": "^[A-Za-z0-9_$]{1,64}$"
+							},
+							"key": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 4096
+							},
+							"absent": {
+								"const": true
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"table",
+							"key",
+							"refused"
+						],
+						"properties": {
+							"table": {
+								"type": "string",
+								"pattern": "^[A-Za-z0-9_$]{1,64}$"
+							},
+							"key": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 4096
+							},
+							"refused": {
+								"enum": [
+									"no_table",
+									"own_table",
+									"no_key",
+									"bad_key",
+									"own_option"
+								]
+							}
+						}
+					}
+				]
+			}
+		},
+		"files": {
+			"type": "array",
+			"items": {
+				"oneOf": [
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"root",
+							"path",
+							"size",
+							"mtime",
+							"ctime",
+							"sha256"
+						],
+						"properties": {
+							"root": {
+								"enum": [
+									"wordpress",
+									"content",
+									"uploads"
+								]
+							},
+							"path": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1024,
+								"pattern": "^(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\\.\\.?(/|$))[^\\x00]+$"
+							},
+							"size": {
+								"type": "integer",
+								"minimum": 0
+							},
+							"mtime": {
+								"type": "integer"
+							},
+							"ctime": {
+								"type": "integer"
+							},
+							"sha256": {
+								"type": "string",
+								"pattern": "^[0-9a-f]{64}$"
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"root",
+							"path",
+							"absent"
+						],
+						"properties": {
+							"root": {
+								"enum": [
+									"wordpress",
+									"content",
+									"uploads"
+								]
+							},
+							"path": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1024,
+								"pattern": "^(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\\.\\.?(/|$))[^\\x00]+$"
+							},
+							"absent": {
+								"const": true
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"root",
+							"path",
+							"other"
+						],
+						"properties": {
+							"root": {
+								"enum": [
+									"wordpress",
+									"content",
+									"uploads"
+								]
+							},
+							"path": {
+								"type": "string",
+								"minLength": 1,
+								"maxLength": 1024,
+								"pattern": "^(?!/)(?!.*//)(?!.*/$)(?!(.*/)?\\.\\.?(/|$))[^\\x00]+$"
+							},
+							"other": {
+								"const": true
+							}
+						}
+					}
+				]
+			}
+		},
+		"own": {
+			"type": "object",
+			"additionalProperties": {
+				"oneOf": [
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"hash",
+							"files",
+							"bytes"
+						],
+						"properties": {
+							"hash": {
+								"type": "string",
+								"pattern": "^[0-9a-f]{64}$"
+							},
+							"files": {
+								"type": "integer",
+								"minimum": 0
+							},
+							"bytes": {
+								"type": "integer",
+								"minimum": 0
+							},
+							"unreadable": {
+								"type": "integer",
+								"minimum": 1
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"missing"
+						],
+						"properties": {
+							"missing": {
+								"const": true
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"unreadable"
+						],
+						"properties": {
+							"unreadable": {
+								"const": true
+							}
+						}
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"refused"
+						],
+						"properties": {
+							"refused": {
+								"const": true
+							}
+						}
+					}
+				]
+			}
+		}
+	}
+}

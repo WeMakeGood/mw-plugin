@@ -1,0 +1,17 @@
+{
+	"release": "rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ",
+	"manifest": {
+		"rows": [
+			{
+				"n": 1,
+				"table": "posts",
+				"key": "812",
+				"op": "delete",
+				"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"values": {
+					"ID": "812"
+				}
+			}
+		]
+	}
+}

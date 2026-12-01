@@ -1,0 +1,26 @@
+{
+	"release": "rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ",
+	"state": "applied",
+	"created": "2026-12-01T18:00:00+00:00",
+	"finished": "2026-12-01T18:00:04+00:00",
+	"changes": [
+		{
+			"n": 1,
+			"kind": "row",
+			"target": "wp_posts:812",
+			"state": "applied"
+		},
+		{
+			"n": 6,
+			"kind": "file",
+			"target": "uploads:2026/12/hours.jpg",
+			"state": "applied"
+		},
+		{
+			"n": 8,
+			"kind": "code",
+			"target": "content:plugins/acme-custom",
+			"state": "applied"
+		}
+	]
+}

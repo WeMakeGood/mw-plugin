@@ -1,0 +1,6 @@
+{
+	"refused": {
+		"refused": "bad_token",
+		"why": "No release has this token."
+	}
+}
