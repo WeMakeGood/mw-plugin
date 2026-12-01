@@ -75,7 +75,10 @@
 	"if": {
 		"required": [
 			"leave_out"
-		]
+		],
+		"properties": {
+			"leave_out": true
+		}
 	},
 	"then": {
 		"properties": {

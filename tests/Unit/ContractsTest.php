@@ -23,4 +23,35 @@ final class ContractsTest extends TestCase {
 			}
 		}
 	}
+
+	/**
+	 * Ajv's strictRequired, which Core keeps on: every subschema that requires a property declares it in its own
+	 * properties (inside if, then, else, allOf and the rest too), even if only as true.
+	 */
+	public function test_every_required_property_is_declared_where_it_is_required(): void {
+		$dir = dirname( __DIR__, 2 ) . '/contracts';
+		$it  = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ) );
+		$bad = array();
+		$walk = static function ( $node, string $at ) use ( &$walk, &$bad ): void {
+			if ( ! is_array( $node ) ) {
+				return;
+			}
+			if ( isset( $node['required'] ) && is_array( $node['required'] ) && ! array_is_list( $node ) ) {
+				foreach ( $node['required'] as $name ) {
+					if ( ! array_key_exists( $name, (array) ( $node['properties'] ?? array() ) ) ) {
+						$bad[] = "{$at}: {$name}";
+					}
+				}
+			}
+			foreach ( $node as $k => $v ) {
+				$walk( $v, "{$at}/{$k}" );
+			}
+		};
+		foreach ( $it as $f ) {
+			if ( str_ends_with( (string) $f, '.schema.json' ) ) {
+				$walk( json_decode( (string) file_get_contents( (string) $f ), true ), substr( (string) $f, strlen( $dir ) + 1 ) . '#' );
+			}
+		}
+		$this->assertSame( array(), $bad );
+	}
 }

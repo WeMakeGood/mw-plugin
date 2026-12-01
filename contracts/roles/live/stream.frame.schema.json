@@ -91,13 +91,19 @@
 					"then": {
 						"required": [
 							"root"
-						]
+						],
+						"properties": {
+							"root": true
+						}
 					},
 					"else": {
 						"not": {
 							"required": [
 								"root"
-							]
+							],
+							"properties": {
+								"root": true
+							}
 						}
 					}
 				}

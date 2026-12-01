@@ -176,7 +176,12 @@
 					"files",
 					"not_consistent",
 					"stream"
-				]
+				],
+				"properties": {
+					"files": true,
+					"not_consistent": true,
+					"stream": true
+				}
 			},
 			"else": {
 				"not": {
@@ -184,17 +189,26 @@
 						{
 							"required": [
 								"token"
-							]
+							],
+							"properties": {
+								"token": true
+							}
 						},
 						{
 							"required": [
 								"files"
-							]
+							],
+							"properties": {
+								"files": true
+							}
 						},
 						{
 							"required": [
 								"stream"
-							]
+							],
+							"properties": {
+								"stream": true
+							}
 						}
 					]
 				}
@@ -213,7 +227,12 @@
 					"why",
 					"code",
 					"passes"
-				]
+				],
+				"properties": {
+					"why": true,
+					"code": true,
+					"passes": true
+				}
 			},
 			"else": {
 				"not": {
@@ -221,17 +240,26 @@
 						{
 							"required": [
 								"why"
-							]
+							],
+							"properties": {
+								"why": true
+							}
 						},
 						{
 							"required": [
 								"code"
-							]
+							],
+							"properties": {
+								"code": true
+							}
 						},
 						{
 							"required": [
 								"passes"
-							]
+							],
+							"properties": {
+								"passes": true
+							}
 						}
 					]
 				}
