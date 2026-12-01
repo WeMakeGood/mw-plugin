@@ -11,7 +11,7 @@
 	"properties": {
 		"release": {
 			"type": "string",
-			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+			"pattern": "^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
 		},
 		"from": {
 			"type": "integer",

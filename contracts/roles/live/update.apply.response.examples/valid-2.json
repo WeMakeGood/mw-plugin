@@ -1,0 +1,44 @@
+{
+	"release": "upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ",
+	"state": "failed",
+	"kind": "update",
+	"created": "2026-12-01T18:00:00+00:00",
+	"finished": "2026-12-01T18:01:12+00:00",
+	"code": "check_failed",
+	"passes": false,
+	"why": "The home page answered 500, with PHP's fatal error in it. The update was rolled back: its code swapped back and the database restored.",
+	"items": [
+		{
+			"kind": "plugin",
+			"slug": "redirection",
+			"from": "5.10.0",
+			"to": "5.10.1"
+		}
+	],
+	"outcome": "rolled_back",
+	"checks": {
+		"home": 500,
+		"login": 200,
+		"admin": 200,
+		"/contact/": 200
+	},
+	"rollback_checks": {
+		"home": 200,
+		"login": 200,
+		"admin": 200,
+		"/contact/": 200
+	},
+	"failed_check": {
+		"check": "home",
+		"status": 500,
+		"why": "It answered 500, with PHP's fatal error in it."
+	},
+	"changes": [
+		{
+			"n": 1,
+			"kind": "code",
+			"target": "content:plugins/redirection",
+			"state": "reversed"
+		}
+	]
+}

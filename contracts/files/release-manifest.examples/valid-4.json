@@ -1,0 +1,51 @@
+{
+	"code": [
+		{
+			"n": 1,
+			"root": "wordpress",
+			"path": "wp-admin",
+			"op": "replace",
+			"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"files": [
+				{
+					"path": "index.php",
+					"size": 1031,
+					"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+					"mode": "0644"
+				}
+			]
+		},
+		{
+			"n": 2,
+			"root": "wordpress",
+			"path": "wp-includes",
+			"op": "replace",
+			"expect": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+			"hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+			"files": [
+				{
+					"path": "version.php",
+					"size": 1110,
+					"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+					"mode": "0644"
+				}
+			]
+		}
+	],
+	"files": [
+		{
+			"n": 3,
+			"root": "wordpress",
+			"path": "wp-login.php",
+			"op": "put",
+			"expect": {
+				"size": 51364,
+				"sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+			},
+			"size": 51370,
+			"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+			"mode": "0644"
+		}
+	]
+}

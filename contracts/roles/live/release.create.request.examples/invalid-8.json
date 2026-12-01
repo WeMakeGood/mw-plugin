@@ -1,0 +1,22 @@
+{
+	"release": "upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ",
+	"kind": "update",
+	"summary": {
+		"size": 912044,
+		"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"rows": 0,
+		"files": 0,
+		"code": 1
+	},
+	"items": [
+		{
+			"kind": "plugin",
+			"slug": "redirection",
+			"from": "5.10.0",
+			"to": "5.10.1"
+		}
+	],
+	"checks": [
+		"https://example.org/"
+	]
+}

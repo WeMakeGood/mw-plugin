@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/release.create.request/v1",
 	"title": "release.create.request",
-	"description": "Makes a release from its manifest's summary: the manifest itself (files/release-manifest) is pushed into the site as the release's unit 0, with the token this answers, and checked once it's all there (release.get or release.apply check it): its bytes must have the summary's size and SHA-256, it must meet the manifest's contract and hold the counts of rows, files and code changes the summary gives, and every change must be one this site can take; otherwise the release fails, with each problem named (bad_manifest, not_transactional, cascades, outside_reservation). Once checked, release.get lists the units its files are pushed as. A manifest is at most 32 MiB, and is read whole once it's all there (bounded by that size, not parsed as it streams). The release's ID is Staging's: the same ID with the same summary answers the release already made, with a new push token (the one before stops working); another summary under that ID is refused as request_reused.",
+	"description": "Makes a release from its manifest's summary: the manifest itself (files/release-manifest) is pushed into the site as the release's unit 0, with the token this answers, and checked once it's all there (release.get or release.apply check it): its bytes must have the summary's size and SHA-256, it must meet the manifest's contract and hold the counts of rows, files and code changes the summary gives, and every change must be one this site can take; otherwise the release fails, with each problem named (bad_manifest, not_transactional, cascades, outside_reservation). Once checked, release.get lists the units its files are pushed as. A manifest is at most 32 MiB, and is read whole once it's all there (bounded by that size, not parsed as it streams). The release's ID is Staging's: the same ID with the same summary answers the release already made, with a new push token (the one before stops working); another summary under that ID is refused as request_reused. kind (release when absent) says what the release is. An update (kind update, its ID upd_ and a UUIDv7) carries items, each a plugin, theme or WordPress itself (core, slug wordpress) with the versions it goes from and to, and optionally checks: up to 10 more of the site's own addresses (a path from its home, as /shop/) that must answer 200 after the update, beside its home page, wp-login.php and wp-admin/. Its manifest has no rows: a code change per plugin or theme item replacing its folder; for core, code changes replacing wordpress:wp-admin and wordpress:wp-includes, and a file change (put or delete) for each of WordPress's own files at its top that differs (never wp-config.php). An update is applied by update.apply, never release.apply. The same ID with the same summary, items and checks answers the update already made.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -12,7 +12,7 @@
 	"properties": {
 		"release": {
 			"type": "string",
-			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+			"pattern": "^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
 		},
 		"summary": {
 			"type": "object",
@@ -50,6 +50,142 @@
 					"maximum": 200
 				}
 			}
+		},
+		"kind": {
+			"enum": [
+				"release",
+				"update"
+			]
+		},
+		"items": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 100,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"kind",
+					"slug",
+					"from",
+					"to"
+				],
+				"properties": {
+					"kind": {
+						"enum": [
+							"plugin",
+							"theme",
+							"core"
+						]
+					},
+					"slug": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$"
+					},
+					"from": {
+						"type": "string",
+						"pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$"
+					},
+					"to": {
+						"type": "string",
+						"pattern": "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$"
+					}
+				},
+				"allOf": [
+					{
+						"if": {
+							"required": [
+								"kind"
+							],
+							"properties": {
+								"kind": {
+									"const": "core"
+								}
+							}
+						},
+						"then": {
+							"properties": {
+								"slug": {
+									"const": "wordpress"
+								}
+							}
+						}
+					}
+				]
+			}
+		},
+		"checks": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 10,
+			"uniqueItems": true,
+			"items": {
+				"type": "string",
+				"pattern": "^/(?!/)[^\\s#]{0,511}$"
+			}
 		}
-	}
+	},
+	"allOf": [
+		{
+			"if": {
+				"required": [
+					"kind"
+				],
+				"properties": {
+					"kind": {
+						"const": "update"
+					}
+				}
+			},
+			"then": {
+				"required": [
+					"items"
+				],
+				"properties": {
+					"items": true,
+					"release": {
+						"type": "string",
+						"pattern": "^upd_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+					},
+					"summary": {
+						"type": "object",
+						"properties": {
+							"rows": {
+								"type": "integer",
+								"const": 0
+							}
+						}
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"release": {
+						"type": "string",
+						"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+					}
+				},
+				"not": {
+					"anyOf": [
+						{
+							"required": [
+								"items"
+							],
+							"properties": {
+								"items": true
+							}
+						},
+						{
+							"required": [
+								"checks"
+							],
+							"properties": {
+								"checks": true
+							}
+						}
+					]
+				}
+			}
+		}
+	]
 }

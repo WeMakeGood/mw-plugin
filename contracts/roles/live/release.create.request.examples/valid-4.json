@@ -1,0 +1,19 @@
+{
+	"release": "upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ",
+	"kind": "update",
+	"summary": {
+		"size": 1640122,
+		"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"rows": 0,
+		"files": 3,
+		"code": 2
+	},
+	"items": [
+		{
+			"kind": "core",
+			"slug": "wordpress",
+			"from": "7.1.4",
+			"to": "7.1.5"
+		}
+	]
+}
