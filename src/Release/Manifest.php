@@ -290,7 +290,13 @@ final class Manifest {
 		return null;
 	}
 
-	/** WordPress's own files at its top: core's, and wp-config.php. */
+	/**
+	 * WordPress's own files at its top, as its packages hold them (the same from 6.x to 7.1): all an update's core item
+	 * may put or delete there. A version that adds one adds it here.
+	 */
+	const CORE_ROOT_FILES = array( 'index.php', 'license.txt', 'readme.html', 'wp-activate.php', 'wp-blog-header.php', 'wp-comments-post.php', 'wp-config-sample.php', 'wp-cron.php', 'wp-links-opml.php', 'wp-load.php', 'wp-login.php', 'wp-mail.php', 'wp-settings.php', 'wp-signup.php', 'wp-trackback.php', 'xmlrpc.php' );
+
+	/** What a release never touches at WordPress's top: core's files, wp-config.php, anything named as theirs. */
 	const CORE_FILES = '#^(index\.php|license\.txt|readme\.html|xmlrpc\.php|wp-[^/]*\.php)$#i';
 
 	/** Why a release may never touch this path (the plugin's own, its working names, WordPress itself), or null. */
@@ -319,7 +325,7 @@ final class Manifest {
 		if ( 'wordpress' !== $root || ! in_array( 'core', array_column( (array) ( $guard['update'] ?? array() ), 'kind' ), true ) ) {
 			return false;
 		}
-		return $folder ? in_array( $path, array( 'wp-admin', 'wp-includes' ), true ) : ( (bool) preg_match( self::CORE_FILES, $path ) && 'wp-config.php' !== strtolower( $path ) );
+		return $folder ? in_array( $path, array( 'wp-admin', 'wp-includes' ), true ) : in_array( $path, self::CORE_ROOT_FILES, true );
 	}
 
 	/** An update's own rules: no rows; each change one of its items', replacing; each item with its changes. */

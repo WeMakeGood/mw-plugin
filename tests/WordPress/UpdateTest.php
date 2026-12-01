@@ -752,7 +752,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 
 	/** WordPress's own files at the top of a folder (wp-config.php aside). @return string[] */
 	private static function top( string $dir ): array {
-		return array_values( array_filter( scandir( $dir ) ?: array(), static fn( $f ) => is_file( "{$dir}/{$f}" ) && (bool) preg_match( Manifest::CORE_FILES, $f ) && 'wp-config.php' !== $f ) );
+		return array_values( array_filter( scandir( $dir ) ?: array(), static fn( $f ) => is_file( "{$dir}/{$f}" ) && in_array( $f, Manifest::CORE_ROOT_FILES, true ) ) );
 	}
 
 	/** What WordPress's own code is now: its two folders' own-code hashes and its top files. */
@@ -906,6 +906,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 			'an item unchanged'  => array( array( $item, array( 'kind' => 'theme', 'slug' => 'twentytwentyfive', 'from' => '1', 'to' => '2' ) ), array( 'code' => array( $code ) ), 'has 0 changes' ),
 			'core, no core item' => array( array( $item ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'wordpress', 'path' => 'wp-login.php', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ), 'WordPress itself' ),
 			'wp-config.php'      => array( array( $item, array( 'kind' => 'core', 'slug' => 'wordpress', 'from' => '7.1.5', 'to' => '7.1.5' ) ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'wordpress', 'path' => 'wp-config.php', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ), 'wp-config.php' ),
+			'not core\'s file'   => array( array( $item, array( 'kind' => 'core', 'slug' => 'wordpress', 'from' => '7.1.5', 'to' => '7.1.5' ) ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'wordpress', 'path' => 'wp-custom.php', 'op' => 'put', 'expect' => 'absent', 'size' => 5, 'sha256' => str_repeat( 'a', 64 ), 'mode' => '0644' ) ) ), 'WordPress\'s own files at its top' ),
 			'an upload'          => array( array( $item ), array( 'code' => array( $code ), 'files' => array( array( 'n' => 2, 'root' => 'uploads', 'path' => 'x.txt', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ), 'WordPress\'s own files at its top' ),
 			'the plugin itself'  => array( array( array( 'kind' => 'plugin', 'slug' => 'managedword', 'from' => '1', 'to' => '2' ) ), array( 'code' => array( self::code( 1, 'content', 'plugins/managedword', \ManagedWord\Plugin\Plugin::dir(), array( 'x.php' => '<?php' ) ) ) ), 'own folder' ),
 			'an add'             => array( array( $item ), array( 'code' => array( array( 'op' => 'add', 'expect' => 'absent' ) + $code ) ), 'op replace' ),
