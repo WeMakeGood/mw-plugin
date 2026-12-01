@@ -69,6 +69,7 @@ final class FileList {
 				$unmatched[] = (string) $spec;
 			}
 		}
+		self::unique( $out );
 		return array( $out, $skipped, $bytes, $unmatched, $unreadable );
 	}
 
@@ -201,6 +202,22 @@ final class FileList {
 		}
 		ksort( $entries, SORT_STRING );
 		return array( array_values( $entries ), $bytes, null );
+	}
+
+	/**
+	 * Fails unless every entry's root and path is listed once: a caller keys its copy by them. Each root's entries are
+	 * keyed by path as they're gathered, so this can't happen; it's checked so it never can. Paths are compared as
+	 * bytes: names that differ only by case are different files on the site and stay different in the list.
+	 */
+	public static function unique( array $entries ): void {
+		$seen = array();
+		foreach ( $entries as $e ) {
+			$k = $e[0] . "\0" . ( self::bytes( $e[1] ) ?? '' );
+			if ( isset( $seen[ $k ] ) ) {
+				throw new Failure( 'internal', "The file list would hold an entry twice ({$e[0]})." );
+			}
+			$seen[ $k ] = true;
+		}
 	}
 
 	/** How many times a folder has been listed again (tests: a purge part-way costs one listing per folder). */

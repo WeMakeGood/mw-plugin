@@ -335,6 +335,14 @@ final class StreamTest extends TestCase {
 		$this->assertNotNull( Stream::invalid( array( 'pull' => self::PULL, 'list' => 'files', 'part_max' => 32 << 20 ) ) );
 	}
 
+	public function test_the_list_never_holds_a_root_and_path_twice(): void {
+		FileList::unique( FileList::walk( Layout::plan( $this->roots )['walk'] )[0] ); // the real walk passes
+		$e = FileList::entry( 'uploads', 'a.jpg', lstat( "{$this->root}/index.php" ) );
+		FileList::unique( array( $e, array( 'content' ) + $e ) ); // the same path in another root is another entry
+		$this->expectException( \ManagedWord\Plugin\Pull\Failure::class );
+		FileList::unique( array( $e, $e ) );
+	}
+
 	public function test_wanted_ranges_are_clipped_merged_and_capped(): void {
 		$this->assertSame( array( array( 0, 5 ), array( 8, 9 ) ), Stream::ranges( array( array( 3, 5 ), array( 0, 2 ), array( 8, 100 ), array( 20, 30 ) ), 10 ) );
 		$this->assertSame( array(), Stream::ranges( array( array( 0, 5 ) ), 0 ) );

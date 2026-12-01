@@ -147,6 +147,20 @@ final class StreamTest extends \WP_UnitTestCase {
 		}
 	}
 
+	/** On a case-sensitive filesystem (Linux, here), names differing only by case are two files, listed as two. */
+	public function test_names_differing_only_by_case_stay_distinct(): void {
+		$root = sys_get_temp_dir() . '/mw-case-' . bin2hex( random_bytes( 4 ) );
+		mkdir( $root );
+		file_put_contents( "{$root}/Readme.txt", 'upper' );
+		file_put_contents( "{$root}/readme.txt", 'lower' );
+		try {
+			[ $list ] = \ManagedWord\Plugin\Pull\FileList::walk( array( 'uploads' => array( 'path' => realpath( $root ), 'skip' => array() ) ) );
+			$this->assertSame( array( 'Readme.txt', 'readme.txt' ), array_column( $list, 1 ) );
+		} finally {
+			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( $root );
+		}
+	}
+
 	public function test_no_path_reaches_the_logs_when_a_file_cant_be_read(): void {
 		$list = json_decode( (string) file_get_contents( Pull::dir( $this->pull, false ) . '/files.json' ), true );
 		$i    = array_search( 'plugins/managedword/stream.php', array_column( $list, 1 ), true );
