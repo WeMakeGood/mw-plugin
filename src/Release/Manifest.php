@@ -21,7 +21,9 @@
  * Never touched, by a file or a code change: the Managed Word plugin's own folder; any part named as its working or
  * private folders (.mw-*, mw-private*); WordPress itself (wordpress:wp-admin/, wordpress:wp-includes/ and core's files
  * at WordPress's top: index.php, license.txt, readme.html, xmlrpc.php, wp-*.php, wp-config.php among them), whose
- * changes come through updates, not releases. Nor, by a row, the plugin's tables or its options (named as the option
+ * changes come through updates, not releases. A single file of code (a mu-plugins loader, a file inside a plugin) may
+ * come as a file change with its own expect: the plugin doesn't judge what code a release carries; the release's review
+ * and approval are the boundary for that. Nor, by a row, the plugin's tables or its options (named as the option
  * column compares them: case and trailing spaces ignored). Other site files (.htaccess, robots.txt) are allowed.
  *
  * Code: a folder of the site's own code directly under a plugins, themes or mu-plugins folder (guard['code_parents']),
