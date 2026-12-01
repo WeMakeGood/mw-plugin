@@ -57,7 +57,10 @@ final class UpdateTest extends \WP_UnitTestCase {
 		foreach ( array( 'mw_update_swapped', 'mw_update_reversed' ) as $hook ) {
 			add_action( $hook, static fn() => sleep( 3 ) ); // the web server's compiled code revalidated (see above)
 		}
-		$this->get( '/' ); // the web server's first load (it schedules its cron events) before anything is compared
+		// The pages the update checks, loaded once before anything is compared: a page load schedules WordPress's cron.
+		$admin = \ManagedWord\Plugin\Update\Loopback::admin();
+		\ManagedWord\Plugin\Update\Checks::run( 'none', $admin, array( '/?s=hours' ) );
+		\ManagedWord\Plugin\Update\Loopback::end( $admin );
 	}
 
 	public function tear_down(): void {
@@ -205,13 +208,20 @@ final class UpdateTest extends \WP_UnitTestCase {
 		if ( 'created' !== $got['state'] ) {
 			return array( $id, $got );
 		}
-		$units = array();
-		foreach ( $got['push']['units'] as $u ) {
-			if ( 0 !== $u['n'] ) {
-				$units[] = array( $u['n'], $u['f'] ?? null, $bytes[ Manifest::unit_name( $u['n'], $u['f'] ?? null ) ] );
+		$page = $got;
+		do { // release.get lists the units a page at a time
+			$units = array();
+			foreach ( $page['push']['units'] as $u ) {
+				if ( 0 !== $u['n'] ) {
+					$b       = $bytes[ Manifest::unit_name( $u['n'], $u['f'] ?? null ) ];
+					$units[] = array( $u['n'], $u['f'] ?? null, $b instanceof \Closure ? $b() : $b );
+				}
 			}
-		}
-		$this->push( $id, $made['token'], $units );
+			$this->push( $id, $made['token'], $units );
+			unset( $units );
+			$next = $page['push']['next'] ?? null;
+			$page = null === $next ? null : $this->ok( 'release.get', array( 'release' => $id, 'units_from' => $next ) );
+		} while ( null !== $page );
 		return array( $id, $this->ok( 'release.get', array( 'release' => $id ) ) );
 	}
 
@@ -348,7 +358,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$code   = OwnCode::hash( $this->folder )['hash'];
 		$id     = $this->plugin_update( 4 );
 		$got    = $this->ok( 'update.apply', array( 'release' => $id ) );
-		$this->assertSame( array( 'failed', 'migration_failed', 'rolled_back', 'migration' ), array( $got['state'], $got['code'], $got['outcome'] ?? null, $got['failed_check']['check'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( array( 'failed', 'migration_failed', 'rolled_back', 'migration' ), array( $got['state'], $got['code'] ?? null, $got['outcome'] ?? null, $got['failed_check']['check'] ?? null ), wp_json_encode( $got ) );
 		$this->assertStringContainsString( 'fatal error', $got['failed_check']['why'], 'its admin load failed: ' . wp_json_encode( $got['failed_check'] ) );
 		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
 		wp_cache_flush();
@@ -461,6 +471,147 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c->close();
 		Lease::wordpress()->release( 'upd_test:1' );
 		$point->remove();
+	}
+
+	/** WordPress's package for a version, unpacked once into the test container's /tmp; its folder, or null offline. */
+	private static function package( string $version ): ?string {
+		$dir = "/tmp/mw-core/{$version}";
+		if ( is_file( "{$dir}/wordpress/wp-includes/version.php" ) ) {
+			return "{$dir}/wordpress";
+		}
+		wp_mkdir_p( $dir );
+		$zip = "{$dir}.zip";
+		$md5 = trim( (string) @file_get_contents( "https://downloads.wordpress.org/release/wordpress-{$version}.zip.md5" ) );
+		if ( ! preg_match( '/^[0-9a-f]{32}$/', $md5 ) || false === @copy( "https://downloads.wordpress.org/release/wordpress-{$version}.zip", $zip ) || md5_file( $zip ) !== $md5 ) {
+			return null;
+		}
+		exec( 'unzip -q -o ' . escapeshellarg( $zip ) . ' -d ' . escapeshellarg( $dir ), $out, $code );
+		return 0 === $code ? "{$dir}/wordpress" : null;
+	}
+
+	/** Every file under a folder: relative path => absolute path. */
+	private static function files_in( string $dir ): array {
+		$out = array();
+		foreach ( new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ) ) as $f ) {
+			$out[ substr( (string) $f, strlen( $dir ) + 1 ) ] = (string) $f;
+		}
+		ksort( $out, SORT_STRING );
+		return $out;
+	}
+
+	/** An update of WordPress itself to the package in $pkg: wp-admin and wp-includes whole, its top files that differ. */
+	private function core_update( string $pkg, string $to, array $checks = array() ): string {
+		$root     = rtrim( ABSPATH, '/' );
+		$manifest = array( 'code' => array(), 'files' => array() );
+		$bytes    = array();
+		$n        = 0;
+		foreach ( array( 'wp-admin', 'wp-includes' ) as $folder ) {
+			$files = self::files_in( "{$pkg}/{$folder}" );
+			$sums  = array();
+			$list  = array();
+			++$n;
+			foreach ( array_values( $files ) as $f => $abs ) {
+				$rel          = array_keys( $files )[ $f ];
+				$sums[ $rel ] = hash_file( 'sha256', $abs );
+				$list[]       = array( 'path' => $rel, 'size' => filesize( $abs ), 'sha256' => $sums[ $rel ], 'mode' => '0644' );
+				$bytes[ "{$n}.{$f}" ] = static fn() => (string) file_get_contents( $abs );
+			}
+			$manifest['code'][] = array( 'n' => $n, 'root' => 'wordpress', 'path' => $folder, 'op' => 'replace', 'expect' => OwnCode::hash( "{$root}/{$folder}" )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list );
+		}
+		$top = static fn( string $d ): array => self::top( $d );
+		$now = $top( $root );
+		foreach ( array_unique( array_merge( $top( $pkg ), $now ) ) as $f ) {
+			$has  = is_file( "{$root}/{$f}" ) ? array( 'size' => filesize( "{$root}/{$f}" ), 'sha256' => hash_file( 'sha256', "{$root}/{$f}" ) ) : 'absent';
+			if ( ! is_file( "{$pkg}/{$f}" ) ) {
+				$manifest['files'][] = array( 'n' => ++$n, 'root' => 'wordpress', 'path' => $f, 'op' => 'delete', 'expect' => $has );
+				continue;
+			}
+			if ( is_array( $has ) && hash_file( 'sha256', "{$pkg}/{$f}" ) === $has['sha256'] ) {
+				continue; // the same in both
+			}
+			$manifest['files'][] = array( 'n' => ++$n, 'root' => 'wordpress', 'path' => $f, 'op' => 'put', 'expect' => $has, 'size' => filesize( "{$pkg}/{$f}" ), 'sha256' => hash_file( 'sha256', "{$pkg}/{$f}" ), 'mode' => '0644' );
+			$bytes[ (string) $n ] = (string) file_get_contents( "{$pkg}/{$f}" );
+		}
+		if ( ! $manifest['files'] ) {
+			unset( $manifest['files'] );
+		}
+		[ $id, $got ] = $this->make( array( array( 'kind' => 'core', 'slug' => 'wordpress', 'from' => (string) get_bloginfo( 'version' ), 'to' => $to ) ), $manifest, $bytes, $checks );
+		$this->assertSame( array( 'created', true ), array( $got['state'], $got['push']['complete'] ?? null ), substr( (string) wp_json_encode( $got ), 0, 2000 ) );
+		return $id;
+	}
+
+	/** WordPress's own files at the top of a folder (wp-config.php aside). @return string[] */
+	private static function top( string $dir ): array {
+		return array_values( array_filter( scandir( $dir ) ?: array(), static fn( $f ) => is_file( "{$dir}/{$f}" ) && (bool) preg_match( Manifest::CORE_FILES, $f ) && 'wp-config.php' !== $f ) );
+	}
+
+	/** What WordPress's own code is now: its two folders' own-code hashes and its top files. */
+	private static function core_now(): array {
+		$root = rtrim( ABSPATH, '/' );
+		$out  = array( 'wp-admin' => OwnCode::hash( "{$root}/wp-admin" )['hash'], 'wp-includes' => OwnCode::hash( "{$root}/wp-includes" )['hash'] );
+		foreach ( self::top( $root ) as $f ) {
+			$out[ $f ] = hash_file( 'sha256', "{$root}/{$f}" );
+		}
+		ksort( $out );
+		return $out;
+	}
+
+	private static function version_file(): string {
+		return (string) file_get_contents( ABSPATH . WPINC . '/version.php' );
+	}
+
+	public function test_wordpress_itself_is_updated_as_a_set_and_rolled_back(): void {
+		$was  = (string) get_bloginfo( 'version' );
+		$back = self::package( $was );
+		$to   = '7.1.4' === $was ? '7.1.3' : '7.1.4';
+		$pkg  = self::package( $to );
+		if ( null === $back || null === $pkg ) {
+			$this->markTestSkipped( "WordPress {$was} and {$to} couldn't be fetched from wordpress.org." );
+		}
+		$core   = self::core_now();
+		$before = $this->tables();
+		try {
+			// An update to another version that leaves the front page failing (a must-use plugin that fails, put in after
+			// its migration and taken out before the rollback's checks): rolled back, WordPress as it was, file for file.
+			$breaker = WPMU_PLUGIN_DIR . '/mw-test-break.php';
+			add_action( 'mw_update_migrated', static function () use ( $breaker ): void {
+				wp_mkdir_p( WPMU_PLUGIN_DIR );
+				file_put_contents( $breaker, "<?php\nif ( ! is_admin() && ! str_contains( (string) ( \$_SERVER['REQUEST_URI'] ?? '' ), 'wp-login.php' ) ) {\n\tmw_test_break_no_such_function();\n}\n" );
+			} );
+			add_action( 'mw_update_reversed', static fn() => @unlink( $breaker ), 9 );
+			$id  = $this->core_update( $pkg, $to, array( '/?s=hours' ) );
+			$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+			remove_all_actions( 'mw_update_migrated' );
+			$this->assertSame( array( 'failed', 'check_failed', 'rolled_back', 'home' ), array( $got['state'], $got['code'] ?? null, $got['outcome'] ?? null, $got['failed_check']['check'] ?? null ), wp_json_encode( $got ) );
+			$this->assertSame( array( 'home' => 200, 'login' => 200, 'admin' => 200, '/?s=hours' => 200 ), $got['rollback_checks'] );
+			$this->assertSame( array( 'reversed', 'reversed' ), array_column( $got['changes'], 'state' ) );
+			$this->assertSame( $core, self::core_now(), 'wp-admin, wp-includes and the top files as they were' );
+			wp_cache_flush();
+			$this->assertSame( $before, $this->tables() );
+			$this->assert_ended( $id );
+
+			// Applied: WordPress's own database upgrade run (here a no-op: both versions share their database version).
+			$id  = $this->core_update( $pkg, $to );
+			$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+			$this->assertSame( array( 'applied', 'applied' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+			$this->assertSame( array( 'home' => 200, 'login' => 200, 'admin' => 200 ), $got['checks'] );
+			$this->assertStringContainsString( "\$wp_version = '{$to}';", self::version_file() );
+			$this->assertSame( hash_file( 'sha256', "{$pkg}/wp-login.php" ), hash_file( 'sha256', ABSPATH . 'wp-login.php' ) );
+			$this->assertSame( OwnCode::hash( "{$pkg}/wp-includes" )['hash'], OwnCode::hash( ABSPATH . WPINC )['hash'] );
+			$this->assertFileExists( ABSPATH . 'wp-config.php', 'never touched' );
+			$this->assert_ended( $id );
+
+			// And back, by another update.
+			$id  = $this->core_update( $back, $was );
+			$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+			$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+			$this->assertSame( $core, self::core_now(), 'WordPress as it was' );
+		} finally {
+			@unlink( WPMU_PLUGIN_DIR . '/mw-test-break.php' );
+			if ( self::core_now() !== $core ) { // never leave wp-env's WordPress on another version
+				exec( 'cp -a ' . escapeshellarg( $back ) . '/. ' . escapeshellarg( rtrim( ABSPATH, '/' ) ) );
+			}
+		}
 	}
 
 	public function test_what_an_update_may_change_is_checked_when_it_is_made(): void {
