@@ -513,7 +513,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$lease->take( $id, 'release.apply', Apply::LEASE, time() );
 		$db    = Db::open();
 		$store = new Store( $db, $wpdb->prefix );
-		$this->assertTrue( $store->set( $id, array( 'state' => 'applying' ), array( 'created' ) ) );
+		$this->assertTrue( $store->set( $id, array( 'state' => 'applying', 'holder' => $id ), array( 'created' ) ) );
 		update_option( Releases::ACTIVE, $id, true );
 		$private = array( PrivateDir::path( false ) );
 		$apply   = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), $private, $lease );
@@ -913,5 +913,46 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
 		[ , $frames ] = $this->push( $id, $made['token'], array( array( 0, null, str_replace( '"3"', '"2"', $bytes ) ) ) );
 		$this->assertSame( 'sha256', $frames[0]['rejected']['why'], 'bytes that aren\'t the manifest summarised are thrown away' );
+	}
+
+	/* ------------------------------------------------------------------------------------------ second review */
+
+	/** The last state is written only by the process that holds the release: its state and its holder both. */
+	public function test_a_final_state_is_written_only_by_the_releases_holder(): void {
+		global $wpdb;
+		$id    = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$store->set( $id, array( 'state' => 'applying', 'holder' => "{$id}:aaaaaaaaaaaaaaaa" ), array( 'created' ) );
+		$this->assertFalse( Releases::finish( $store, $id, 'applying', array( 'state' => 'applied' ), "{$id}:bbbbbbbbbbbbbbbb" ), 'another holder writes nothing' );
+		$this->assertSame( 'applying', $store->release( $id )['state'] );
+		$this->assertTrue( Releases::finish( $store, $id, 'applying', array( 'state' => 'applied' ), "{$id}:aaaaaaaaaaaaaaaa" ) );
+		$db->close();
+	}
+
+	/** An after action outlasts the lease; Recovery takes the release over: one outcome recorded, and it's true. */
+	public function test_recovery_taking_over_during_the_after_actions_leaves_one_true_outcome(): void {
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$manifest['after'] = array( array( 'action' => 'delete_transients', 'names' => array( 'mw_test_slow' ) ) );
+		$this->release( $manifest, $bytes, $id );
+		$before = $this->state();
+		set_transient( 'mw_test_slow', 'x' );
+		$ran = '';
+		add_action( 'delete_transient_mw_test_slow', function () use ( &$ran ): void {
+			if ( '' !== $ran ) {
+				return;
+			}
+			$store = new \ManagedWord\Plugin\WordPressLeaseStore();
+			$held  = $store->read();
+			$store->replace( $held, array( 'until' => time() - 1 ) + $held ); // the after action outlasted the lease
+			$ran = Recovery::run();
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'reversed', $ran );
+		$this->assertSame( array( 'reversed', 'stopped' ), array( $got['state'], $got['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( $before, $this->state(), 'and it is true: everything as before' );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		$this->assertNull( $this->lease_now() );
 	}
 }

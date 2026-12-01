@@ -78,6 +78,9 @@ final class Apply {
 		if ( ! $this->lease->extend( $this->holder, self::LEASE, time() ) ) {
 			throw new Failure( 'lease_lost', "The release lost the site's lease (it ran out, or another took it), so it stopped." );
 		}
+		if ( $now && ( $this->store->release( $this->id )['holder'] ?? null ) !== $this->holder ) {
+			throw new Failure( 'lease_lost', 'Another process took the release over (Recovery), so this one stopped.' );
+		}
 	}
 
 	/** tick(), as a closure for long reads and copies. */

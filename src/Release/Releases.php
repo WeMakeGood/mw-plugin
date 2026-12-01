@@ -508,7 +508,7 @@ final class Releases {
 				if ( 'lease_lost' === $code ) {
 					return self::report( $store, (array) $store->release( $id ) ); // another has it now: nothing more of ours
 				}
-				if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ) ) ) ) {
+				if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ) ), $holder ) ) {
 					PrivateDir::remove_tree( "{$dir}/in" ); // a refused push leaves nothing on the site
 					self::done( $lease, $holder, $id );
 				}
@@ -524,7 +524,7 @@ final class Releases {
 			}
 			$why = After::run( (array) ( $manifest['after'] ?? array() ) );
 			Changes::raise();
-			if ( self::finish( $store, $id, 'applying', array( 'state' => 'applied' ) + ( '' === $why ? array() : array( 'why' => $why ) ) ) ) {
+			if ( self::finish( $store, $id, 'applying', array( 'state' => 'applied' ) + ( '' === $why ? array() : array( 'why' => $why ) ), $holder ) ) {
 				PrivateDir::remove_tree( "{$dir}/in" );
 				self::done( $lease, $holder, $id );
 			}
@@ -548,13 +548,13 @@ final class Releases {
 			Changes::raise();
 			if ( 'lease_lost' !== Failure::code( $again ) ) {
 				$why .= ' Reversing it failed too: ' . self::why( $again ) . ' The next run tries again.';
-				$store->set( $id, array( 'code' => $code, 'why' => substr( $why, 0, 900 ) ), array( 'applying' ) );
+				$store->set( $id, array( 'code' => $code, 'why' => substr( $why, 0, 900 ) ), array( 'applying' ), $holder );
 			}
 			return self::report( $store, (array) $store->release( $id ) ); // still marked active, so Recovery finishes it
 		}
 		After::run( (array) ( $manifest['after'] ?? array() ) );
 		Changes::raise();
-		if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => substr( $why, 0, 900 ) ) ) ) {
+		if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => substr( $why, 0, 900 ) ), $holder ) ) {
 			PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
 			self::done( $lease, $holder, $id );
 		}
@@ -562,12 +562,12 @@ final class Releases {
 	}
 
 	/**
-	 * A release's last state written, only while it's still in the state this process set (applying, reversing): one
-	 * that another took over (Recovery, after this one's lease ran out) keeps the record that one wrote. Returns whether
-	 * it was written.
+	 * A release's last state written, only while it's still in the state this process set (applying, reversing) and
+	 * still this process's (its holder): one that another took over (Recovery, after this one's lease ran out, claims
+	 * it as reversing under its own holder) keeps the record that one writes. Returns whether it was written.
 	 */
-	public static function finish( Store $store, string $id, string $from, array $fields ): bool {
-		return $store->set( $id, $fields + array( 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null, 'holder' => null ), array( $from ) );
+	public static function finish( Store $store, string $id, string $from, array $fields, string $holder ): bool {
+		return $store->set( $id, $fields + array( 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null, 'holder' => null ), array( $from ), $holder );
 	}
 
 	/** The release is no longer active; this process's lease is given up. */

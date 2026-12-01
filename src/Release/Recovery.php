@@ -60,7 +60,12 @@ final class Recovery {
 				$lease->release( $holder );
 				return null === $r ? '' : (string) $r['state'];
 			}
-			$store->set( $id, array( 'holder' => $holder ), array( (string) $r['state'] ) );
+			// Claimed first, under its own holder: the stopped process's last steps (its final record) can't land now.
+			if ( ! $store->set( $id, array( 'state' => 'reversing', 'holder' => $holder ), array( (string) $r['state'] ), null === $r['holder'] ? null : (string) $r['holder'] ) ) {
+				$lease->release( $holder );
+				return '';
+			}
+			do_action( 'mw_release_recovering', $id );
 			$manifest = Releases::manifest( $store, $r );
 			$private  = PrivateDir::path( false );
 			$apply    = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease, $holder );
@@ -68,11 +73,11 @@ final class Recovery {
 			$state    = $n['changed_since'] ? 'partly_reversed' : 'reversed';
 			$was      = 'applying' === $r['state'] ? 'The release stopped before it finished applying (its process ended, or it lost the site\'s lease)' : 'Reversing the release stopped part-way';
 			$apply->tick( true ); // still its own lease as it writes the record
-			if ( ! Releases::finish( $store, $id, (string) $r['state'], array(
+			if ( ! Releases::finish( $store, $id, 'reversing', array(
 				'state' => $state,
 				'code'  => 'stopped',
 				'why'   => $was . '; what it had applied was reversed' . ( $n['changed_since'] ? ', but for changes live made since.' : '.' ),
-			) ) ) {
+			), $holder ) ) {
 				return '';
 			}
 			PrivateDir::remove_tree( Releases::dir( $id, false ) . '/in' );

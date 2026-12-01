@@ -47,8 +47,11 @@ final class Store {
 		return 1 === $this->db->q( 'INSERT IGNORE INTO `' . $this->list_table() . '` (' . implode( ',', $cols ) . ') VALUES (' . implode( ',', $vals ) . ')' );
 	}
 
-	/** Sets fields of a release's record, only while it's in one of $states (when given); returns whether it changed. */
-	public function set( string $id, array $fields, ?array $states = null ): bool {
+	/**
+	 * Sets fields of a release's record, only while it's in one of $states and held by $holder (when given); returns
+	 * whether it changed.
+	 */
+	public function set( string $id, array $fields, ?array $states = null, ?string $holder = null ): bool {
 		$set = array();
 		foreach ( $fields as $c => $v ) {
 			$set[] = "`{$c}` = " . $this->db->str( null === $v ? null : (string) $v );
@@ -56,6 +59,9 @@ final class Store {
 		$where = 'release_id = ' . $this->db->str( $id );
 		if ( null !== $states ) {
 			$where .= ' AND state IN (' . implode( ',', array_map( array( $this->db, 'str' ), $states ) ) . ')';
+		}
+		if ( null !== $holder ) {
+			$where .= ' AND holder = ' . $this->db->str( $holder );
 		}
 		return 1 === $this->db->q( 'UPDATE `' . $this->list_table() . "` SET " . implode( ', ', $set ) . " WHERE {$where}" );
 	}
