@@ -3,10 +3,14 @@
  * Run by bin/check-fpm inside WordPress (WP-CLI), against the same site served by nginx and PHP-FPM: links the site,
  * asks for a pull over HTTP, and checks the answer came while the pull was still running, then that the pull finished
  * after it and streams. Then a release: made, its file pushed through stream.php (SHORTINIT) and the fallback route,
- * applied, and undone by a second release, all over HTTP. Exits non-zero on the first failure.
+ * applied, and undone by a second release, all over HTTP. Then an update: a test plugin updated from v1 to v2 with
+ * update.apply, whose own requests (through maintenance with its pass, its migration as an administrator, its checks)
+ * PHP-FPM serves after the update resets its compiled code. Exits non-zero on the first failure.
  */
 
 use ManagedWord\Plugin\Link;
+use ManagedWord\Plugin\Pull\OwnCode;
+use ManagedWord\Plugin\Release\Manifest;
 use ManagedWord\Plugin\Pull\Pull;
 use ManagedWord\Plugin\Stream\Push;
 use ManagedWord\Plugin\Stream\Stream;
@@ -42,7 +46,7 @@ $staging = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX' ) + $pair();
 $keys    = array(
 	array( 'key' => $care['key'], 'caller' => 'care', 'public' => $care['public'], 'ops' => array( 'site.link', 'site.get' ) ),
 	array( 'key' => $backups['key'], 'caller' => 'backups', 'public' => $backups['public'], 'ops' => array( 'pull.create', 'pull.get', 'pull.delete' ) ),
-	array( 'key' => $staging['key'], 'caller' => 'staging', 'public' => $staging['public'], 'ops' => array( 'release.create', 'release.get', 'release.apply' ) ),
+	array( 'key' => $staging['key'], 'caller' => 'staging', 'public' => $staging['public'], 'ops' => array( 'release.create', 'release.get', 'release.apply', 'update.apply' ) ),
 );
 $GLOBALS['wpdb']->query( 'DELETE FROM ' . $GLOBALS['wpdb']->prefix . 'mw_keys' ); // an earlier run's keys and link
 delete_option( Link::OPTION );
@@ -121,4 +125,68 @@ $push( $fallback, $undo, $token, 0, 0, $json );
 'applied' === ( $back['result']['state'] ?? '' ) || $fail( "the undo's release.apply answered {$code}: {$raw}" );
 clearstatcache();
 is_file( $file ) && $fail( 'the undone file is still there' );
-echo "release.apply under PHP-FPM: applied, then undone by a new release\nOK\n";
+echo "release.apply under PHP-FPM: applied, then undone by a new release\n";
+
+// An update: a test plugin at v1 updated to v2, whose migration (on admin_init) stores its version. The site can't
+// reach its own address (wp-env's localhost:8888) from inside the PHP-FPM container, so a must-use plugin sends the
+// update's own requests to nginx instead (the filter mw_update_loopback).
+$slug   = 'mw-fpm-upd';
+$folder = WP_PLUGIN_DIR . "/{$slug}";
+$mu     = WPMU_PLUGIN_DIR . '/mw-fpm-loopback.php';
+$was    = (array) get_option( 'active_plugins', array() );
+$v      = static fn( int $n ): array => array(
+	'mw-fpm-upd.php' => "<?php\n/**\n * Plugin Name: MW FPM update\n * Version: {$n}\n */\n" . ( $n > 1 ? "add_action( 'admin_init', static function () {\n\tif ( (int) get_option( 'mw_fpm_upd_db' ) < {$n} ) {\n\t\tupdate_option( 'mw_fpm_upd_db', '{$n}' );\n\t}\n} );\n" : '' ),
+	'readme.txt'     => "v{$n}\n",
+);
+$clean = static function () use ( $folder, $mu, $was ): void {
+	exec( 'rm -rf ' . escapeshellarg( $folder ) );
+	@unlink( $mu ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+	update_option( 'active_plugins', $was );
+	delete_option( 'mw_fpm_upd_db' );
+};
+register_shutdown_function( $clean );
+exec( 'rm -rf ' . escapeshellarg( $folder ) );
+foreach ( $v( 1 ) as $path => $bytes ) {
+	wp_mkdir_p( dirname( "{$folder}/{$path}" ) );
+	file_put_contents( "{$folder}/{$path}", $bytes );
+	touch( "{$folder}/{$path}", time() - 3600 );
+}
+update_option( 'mw_fpm_upd_db', '1' );
+update_option( 'active_plugins', array_values( array_unique( array_merge( $was, array( 'managedword/managedword.php', "{$slug}/mw-fpm-upd.php" ) ) ) ) );
+$home = (string) wp_parse_url( home_url( '/' ), PHP_URL_SCHEME ) . '://' . (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ) . ( wp_parse_url( home_url( '/' ), PHP_URL_PORT ) ? ':' . wp_parse_url( home_url( '/' ), PHP_URL_PORT ) : '' );
+wp_mkdir_p( WPMU_PLUGIN_DIR );
+file_put_contents( $mu, "<?php\nadd_filter( 'mw_update_loopback', static function ( array \$to ): array {\n\treturn str_starts_with( \$to['url'], " . var_export( $home, true ) . " ) ? array( 'url' => 'http://mw-fpm-nginx' . substr( \$to['url'], " . strlen( $home ) . " ), 'headers' => \$to['headers'] + array( 'Host' => " . var_export( substr( $home, strpos( $home, '//' ) + 2 ), true ) . " ) ) : \$to;\n} );\n" );
+$files = $v( 2 );
+$list  = array();
+$sums  = array();
+foreach ( $files as $path => $bytes ) {
+	$list[]        = array( 'path' => $path, 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => '0644' );
+	$sums[ $path ] = hash( 'sha256', $bytes );
+}
+$manifest = array( 'code' => array( array( 'n' => 1, 'root' => 'content', 'path' => "plugins/{$slug}", 'op' => 'replace', 'expect' => OwnCode::hash( $folder )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list ) ) );
+$json     = (string) wp_json_encode( $manifest );
+$upd      = \ManagedWord\Plugin\Ids::make( 'upd' );
+[ $code, $made, , $raw ] = $send( 'release.create', array( 'release' => $upd, 'kind' => 'update', 'summary' => array( 'size' => strlen( $json ), 'sha256' => hash( 'sha256', $json ), 'rows' => 0, 'files' => 0, 'code' => 1 ), 'items' => array( array( 'kind' => 'plugin', 'slug' => $slug, 'from' => '1', 'to' => '2' ) ) ), $staging );
+200 === $code || $fail( "the update's release.create answered {$code}: {$raw}" );
+$token = $made['result']['token'];
+$push( $direct, $upd, $token, 0, 0, $json );
+[ $code, $got, , $raw ] = $send( 'release.get', array( 'release' => $upd ), $staging );
+'created' === ( $got['result']['state'] ?? '' ) && true === ( $got['result']['manifest']['checked'] ?? null ) || $fail( "the update's manifest wasn't taken ({$code}): {$raw}" );
+count( $got['result']['push']['units'] ) === 1 + count( $files ) || $fail( "the update's units: {$raw}" );
+$push_f = static function ( int $f, string $bytes ) use ( $post, $direct, $upd, $token ): array {
+	$body = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $upd ) ) ) . "\n" . wp_json_encode( array( 'part' => array( 'n' => 1, 'f' => $f, 'offset' => 0, 'length' => strlen( $bytes ) ) ) ) . "\n" . $bytes . wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $bytes ) ) ) ) . "\n{\"end\":{}}\n";
+	return $post( $direct, $body, array( "X-MW-Token: {$token}", 'Content-Type: ' . Stream::TYPE ) );
+};
+foreach ( array_values( $files ) as $f => $bytes ) {
+	[ $code, $answer ] = $push_f( $f, $bytes );
+	str_contains( $answer, '"complete":true' ) || $fail( "the update's file {$f} answered {$code}: " . substr( $answer, 0, 300 ) );
+}
+[ $code, $applied, $secs, $raw ] = $send( 'update.apply', array( 'release' => $upd ), $staging );
+'applied' === ( $applied['result']['state'] ?? '' ) && 'applied' === ( $applied['result']['outcome'] ?? '' ) || $fail( "update.apply answered {$code}: {$raw}" );
+array( 'home' => 200, 'login' => 200, 'admin' => 200 ) === $applied['result']['checks'] || $fail( 'the checks: ' . wp_json_encode( $applied['result']['checks'] ) );
+wp_cache_flush();
+clearstatcache();
+'2' === get_option( 'mw_fpm_upd_db' ) || $fail( "the update's migration didn't run: " . wp_json_encode( get_option( 'mw_fpm_upd_db' ) ) );
+"v2\n" === file_get_contents( "{$folder}/readme.txt" ) || $fail( 'the plugin folder is not v2' );
+is_file( ABSPATH . '.maintenance' ) && $fail( 'maintenance was left on' );
+printf( "update.apply under PHP-FPM: applied in %.1f s, its migration run, checks %s, maintenance off\nOK\n", $secs, wp_json_encode( $applied['result']['checks'] ) );
