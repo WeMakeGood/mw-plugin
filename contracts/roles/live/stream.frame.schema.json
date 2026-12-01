@@ -1,0 +1,182 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/stream.frame/v1",
+	"title": "stream.frame",
+	"description": "One frame of a stream answer, a line of JSON after the first line \"MWSTREAM 1\" (content type application/vnd.managedword.stream). part is followed by exactly length raw bytes, then a sum frame with the part's CRC-32 (8 hex, as zlib's crc32), or a changed frame when the file shrank while read (the bytes were padded with zeros to length; read the file again from 0). Each part repeats its file's size and modification time: a receiver that sees them differ from the file's earlier parts starts the file again from 0. An empty folder is a part of length 0 whose path ends in /. gone: the entry is no longer there as listed. more: the time budget ran out; ask again from here. end: everything wanted was sent. refused or unavailable come alone, after the first line, in place of everything else: refused is final (malformed, bad_token, unknown_pull, not_ready); unavailable means the endpoint couldn't start WordPress's database layer, so the fallback route may answer. An answer without the first line is the host's, not the plugin's.",
+	"type": "object",
+	"minProperties": 1,
+	"maxProperties": 1,
+	"properties": {
+		"part": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"list",
+				"i",
+				"path",
+				"size",
+				"mtime",
+				"mode",
+				"offset",
+				"length"
+			],
+			"properties": {
+				"list": {
+					"enum": [
+						"pull",
+						"files"
+					]
+				},
+				"i": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"path": {
+					"type": "string",
+					"minLength": 1
+				},
+				"size": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"mtime": {
+					"type": "integer"
+				},
+				"mode": {
+					"type": "string",
+					"pattern": "^0[0-7]{3}$"
+				},
+				"offset": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"length": {
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		},
+		"sum": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"crc32"
+			],
+			"properties": {
+				"crc32": {
+					"type": "string",
+					"pattern": "^[0-9a-f]{8}$"
+				}
+			}
+		},
+		"gone": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"list",
+				"i"
+			],
+			"properties": {
+				"list": {
+					"enum": [
+						"pull",
+						"files"
+					]
+				},
+				"i": {
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		},
+		"changed": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"list",
+				"i"
+			],
+			"properties": {
+				"list": {
+					"enum": [
+						"pull",
+						"files"
+					]
+				},
+				"i": {
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		},
+		"more": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"from"
+			],
+			"properties": {
+				"from": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"i",
+						"offset"
+					],
+					"properties": {
+						"i": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"offset": {
+							"type": "integer",
+							"minimum": 0
+						}
+					}
+				}
+			}
+		},
+		"end": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [],
+			"properties": {}
+		},
+		"refused": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"refused",
+				"why"
+			],
+			"properties": {
+				"refused": {
+					"enum": [
+						"malformed",
+						"bad_token",
+						"unknown_pull",
+						"not_ready"
+					]
+				},
+				"why": {
+					"type": "string",
+					"maxLength": 1000
+				}
+			}
+		},
+		"unavailable": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"why"
+			],
+			"properties": {
+				"why": {
+					"type": "string",
+					"maxLength": 1000
+				}
+			}
+		}
+	},
+	"additionalProperties": false
+}

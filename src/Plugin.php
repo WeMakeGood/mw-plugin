@@ -24,6 +24,7 @@ final class Plugin {
 		Pull\Pull::register( $ops );
 		Admin::register();
 		add_action( 'rest_api_init', array( Request\Router::class, 'routes' ) );
+		add_action( 'rest_api_init', array( Stream\Fallback::class, 'routes' ) );
 	}
 
 	public static function ops(): Ops {

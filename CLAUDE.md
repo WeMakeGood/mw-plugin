@@ -12,6 +12,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
 - `contracts/roles/live/`: the `live` role, owned here. Every operation's request and response is JSON Schema with
   valid and invalid examples beside it; a contract's title is its file name. Operations are a resource and a standard
   method (`pull.create`), a custom verb only where none fits (`release.apply`).
+- `contracts/files/`: the pull's outputs (`manifest.json`, `files.json`, `fingerprints.json`), each a contract too.
+- The plugin's own tables (`{prefix}mw_keys`, `{prefix}mw_pulls`) are made by `src/Schema.php`; raise `Schema::VERSION`
+  when they change. `stream.php` runs under `SHORTINIT` and loads its classes by path, so `src/Stream/Stream.php` and
+  what it uses (`Schema`, `Pull\PrivateDir`, `Pull\Pull`'s constants) must work with only `$wpdb` and `get_option`.
 - `vendor/bin/phpunit`: the unit tests, no WordPress. `bin/check-wordpress`: WordPress's own suite under wp-env
   (needs Docker; `npm install` first).
 - Each piece of work is a branch off `main`, merged back fast-forward when tagged, then deleted.

@@ -1,0 +1,19 @@
+{
+	"pull": "pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ",
+	"list": "files",
+	"want": [
+		[
+			0,
+			4181
+		],
+		[
+			4182,
+			9000
+		]
+	],
+	"from": {
+		"i": 4182,
+		"offset": 16777216
+	},
+	"seconds": 15
+}
