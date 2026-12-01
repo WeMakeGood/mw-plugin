@@ -34,16 +34,20 @@ final class ReleaseTest extends TestCase {
 			'rel'       => array( 'name' => 'wp_rel', 'short' => 'rel', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => array( 'a', 'b' ), 'columns' => array( 'a' => $col( 'int' ), 'b' => $col( 'varbinary(4)' ), 'v' => $col( 'varchar(9)', true ), 'flags' => $col( 'bit(8)', true ) ) ),
 			'myisam'    => array( 'name' => 'wp_myisam', 'short' => 'myisam', 'engine' => 'MyISAM', 'own' => false, 'auto' => null, 'key' => array( 'id' ), 'columns' => array( 'id' => $col( 'int' ) ) ),
 			'keyless'   => array( 'name' => 'wp_keyless', 'short' => 'keyless', 'engine' => 'InnoDB', 'own' => false, 'auto' => null, 'key' => null, 'columns' => array( 'v' => $col( 'text', true ) ) ),
+			'options'   => array( 'name' => 'wp_options', 'short' => 'options', 'engine' => 'InnoDB', 'own' => false, 'auto' => 'option_id', 'key' => array( 'option_id' ), 'columns' => array( 'option_id' => $col( 'bigint(20) unsigned' ), 'option_name' => $col( 'varchar(191)' ), 'option_value' => $col( 'longtext' ), 'autoload' => $col( 'varchar(20)' ) ) ),
 			'mw_pulls'  => array( 'name' => 'wp_mw_pulls', 'short' => 'mw_pulls', 'engine' => 'InnoDB', 'own' => true, 'auto' => null, 'key' => array( 'pull_id' ), 'columns' => array( 'pull_id' => $col( 'varchar(40)' ) ) ),
 		);
 		return static fn( string $short ): ?array => $t[ $short ] ?? null;
 	}
 
+	/** What this site keeps out of a release: the plugin's own folder, and where code folders may be. */
+	const GUARD = array( 'own' => array( 'content:plugins/managedword' ), 'code_parents' => array( 'content:plugins', 'content:themes', 'content:mu-plugins' ) );
+
 	/** Each root as Layout::plan's manifest says it: wp-content inside WordPress's folder, uploads inside it. */
 	const ROOTS = array( 'wordpress' => array(), 'content' => array( 'within' => array( 'root' => 'wordpress', 'path' => 'wp-content/' ) ), 'uploads' => array( 'within' => array( 'root' => 'content', 'path' => 'uploads/' ) ) );
 
 	private static function problems( array $m, array $reserved = array() ): array {
-		return Manifest::problems( $m, self::tables(), $reserved, self::ROOTS, 'content:plugins/managedword' );
+		return Manifest::problems( $m, self::tables(), $reserved, self::ROOTS, self::GUARD );
 	}
 
 	/** The problems' change numbers and codes, for comparing. */
@@ -141,7 +145,49 @@ final class ReleaseTest extends TestCase {
 		), self::brief( self::problems( $m ) ) );
 		$refused = self::ROOTS;
 		$refused['uploads'] = array( 'refused' => "It holds WordPress's folder." );
-		$this->assertSame( array( array( 3, 'bad_manifest' ) ), self::brief( Manifest::problems( array( 'files' => array( $put( 3, 'uploads', 'a.jpg' ) ) ), self::tables(), array(), $refused, '' ) ), 'a refused root takes nothing' );
+		$this->assertSame( array( array( 3, 'bad_manifest' ) ), self::brief( Manifest::problems( array( 'files' => array( $put( 3, 'uploads', 'a.jpg' ) ) ), self::tables(), array(), $refused, self::GUARD ) ), 'a refused root takes nothing' );
+	}
+
+	/** The review's cases (man.php), and the rest of what a release may never touch. */
+	public function test_a_release_never_touches_the_plugin_core_or_its_own_places(): void {
+		$sha  = str_repeat( 'a', 64 );
+		$put  = static fn( int $n, string $root, string $path ): array => array( 'n' => $n, 'root' => $root, 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' );
+		$opt  = static fn( int $n, string $name ): array => array( 'n' => $n, 'table' => 'options', 'key' => (string) ( 900 + $n ), 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'option_id' => (string) ( 900 + $n ), 'option_name' => $name, 'option_value' => 'x', 'autoload' => 'no' ) );
+		$one  = array( 'x.php' => $sha );
+		$code = static fn( int $n, string $path ): array => array( 'n' => $n, 'root' => 'content', 'path' => $path, 'op' => 'add', 'expect' => 'absent', 'hash' => Manifest::hash( $one ), 'files' => array( array( 'path' => 'x.php', 'size' => 1, 'sha256' => $sha, 'mode' => '0644' ) ) );
+		$m    = array(
+			'rows'  => array( $opt( 1, 'MW_LINK_CODE' ), $opt( 2, 'mw_lease ' ), $opt( 3, 'Mw_Nonce_abc' ), $opt( 4, 'blogname' ) ),
+			'files' => array(
+				$put( 10, 'content', 'plugins/managedword/managedword.php' ),
+				$put( 11, 'wordpress', 'wp-config.php' ),
+				$put( 12, 'content', 'plugins/.mw-old-7-abcdef/x.php' ),
+				$put( 13, 'wordpress', 'wp-includes/version.php' ),
+				$put( 14, 'wordpress', 'wp-admin/index.php' ),
+				$put( 15, 'wordpress', 'wp-login.php' ),
+				$put( 16, 'wordpress', 'index.php' ),
+				$put( 17, 'wordpress', 'xmlrpc.php' ),
+				$put( 18, 'uploads', '2026/.mw-tmp' ),
+				$put( 19, 'wordpress', '.htaccess' ),           // a site file: allowed
+				$put( 20, 'wordpress', 'robots.txt' ),          // allowed
+				$put( 21, 'content', 'themes/acme/style.css' ), // allowed
+			),
+			'code'  => array(
+				$code( 30, 'plugins/acme' ),          // allowed
+				$code( 31, 'themes/acme-child' ),     // allowed
+				$code( 32, 'mu-plugins/acme-mu' ),    // allowed
+				$code( 33, 'plugins/acme/vendor' ),   // not directly under a content folder
+				$code( 34, 'languages/acme' ),        // not a plugins, themes or mu-plugins folder
+				$code( 35, 'plugins/.mw-new-1-abc' ), // the plugin's working name
+			),
+		);
+		$this->assertSame( array(
+			array( 1, 'bad_manifest' ), array( 2, 'bad_manifest' ), array( 3, 'bad_manifest' ),
+			array( 33, 'bad_manifest' ), array( 34, 'bad_manifest' ), array( 35, 'bad_manifest' ),
+			array( 10, 'bad_manifest' ), array( 11, 'bad_manifest' ), array( 12, 'bad_manifest' ), array( 13, 'bad_manifest' ),
+			array( 14, 'bad_manifest' ), array( 15, 'bad_manifest' ), array( 16, 'bad_manifest' ), array( 17, 'bad_manifest' ), array( 18, 'bad_manifest' ),
+		), self::brief( self::problems( $m ) ) );
+		$this->assertTrue( Rows::own_name( 'MW_LINK ' ) );
+		$this->assertFalse( Rows::own_name( 'mw_linked_thing' ) );
 	}
 
 	public function test_the_manifest_hash_is_the_own_code_hash_of_a_folder(): void {

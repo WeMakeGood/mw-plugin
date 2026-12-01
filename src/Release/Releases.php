@@ -166,9 +166,7 @@ final class Releases {
 		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $manifest, $hash, $key ): array {
 			$had = $store->release( $id );
 			if ( null === $had ) {
-				$reserved = array_map( static fn( $r ) => array( 'start' => $r['start'], 'count' => $r['count'] ), array_filter( $store->reservations( $id ), static fn( $r ) => hash_equals( $r['owner'], $key ) ) );
-				$plan     = Layout::plan( Layout::current(), self::private()[0] ?? '' )['manifest'];
-				$problems = Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::own_plugin() );
+				$problems = self::problems( $manifest, $store, $rows, $id, $key );
 				if ( $problems ) {
 					throw new Refusal( $problems[0]['code'], self::summary( $problems ) );
 				}
@@ -210,17 +208,55 @@ final class Releases {
 		return (array) json_decode( (string) $r['manifest'], true );
 	}
 
-	/** The Managed Word plugin's own folder as "root:path" (the innermost root holding it), which no release changes. */
-	public static function own_plugin(): string {
-		$mine = (string) realpath( Plugin::dir() );
-		$best = '';
-		foreach ( Layout::current() as $role => $root ) {
-			if ( is_string( $root ) && str_starts_with( $mine . '/', $root . '/' ) && $mine !== $root && strlen( $root ) > strlen( $best ) ) {
-				$best = $root;
-				$spec = $role . ':' . substr( $mine, strlen( $root ) + 1 );
+	/** Every problem a manifest has against this site as it is now (Manifest::problems): at create, and again at apply. */
+	private static function problems( array $manifest, Store $store, Rows $rows, string $id, string $key ): array {
+		$reserved = array_map( static fn( $r ) => array( 'start' => $r['start'], 'count' => $r['count'] ), array_filter( $store->reservations( $id ), static fn( $r ) => hash_equals( $r['owner'], $key ) ) );
+		$plan     = Layout::plan( Layout::current(), self::private()[0] ?? '' )['manifest'];
+		return Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::guard() );
+	}
+
+	/**
+	 * What this site keeps out of any release: the plugin's own folder and its private folder; and the folders whose
+	 * direct children may be code changes (the plugins, themes and mu-plugins folders, where they really are), each as
+	 * "root:path".
+	 *
+	 * @return array{own: string[], code_parents: string[]}
+	 */
+	public static function guard(): array {
+		$roots   = Layout::current();
+		$parents = array( 'content:plugins', 'content:themes', 'content:mu-plugins' );
+		$dirs    = array( WP_PLUGIN_DIR, defined( 'WPMU_PLUGIN_DIR' ) ? WPMU_PLUGIN_DIR : '' );
+		foreach ( (array) ( $GLOBALS['wp_theme_directories'] ?? array() ) as $d ) {
+			$dirs[] = (string) $d;
+		}
+		foreach ( $dirs as $d ) {
+			$spec = '' === $d ? '' : self::spec( $d, $roots );
+			if ( '' !== $spec ) {
+				$parents[] = $spec;
 			}
 		}
-		return $spec ?? '';
+		$own = array( self::spec( Plugin::dir(), $roots ) );
+		foreach ( self::private() as $p ) {
+			$own[] = self::spec( $p, $roots );
+		}
+		return array( 'own' => array_values( array_filter( array_unique( $own ) ) ), 'code_parents' => array_values( array_unique( $parents ) ) );
+	}
+
+	/** A folder as "root:path" under the innermost root that holds it, or '' when none does. */
+	public static function spec( string $dir, array $roots ): string {
+		$real = realpath( $dir );
+		if ( false === $real ) {
+			return '';
+		}
+		$best = '';
+		$spec = '';
+		foreach ( $roots as $role => $root ) {
+			if ( is_string( $root ) && $real !== $root && str_starts_with( $real . '/', $root . '/' ) && strlen( $root ) > strlen( $best ) ) {
+				$best = $root;
+				$spec = $role . ':' . substr( $real, strlen( $root ) + 1 );
+			}
+		}
+		return $spec;
 	}
 
 	private static function created( string $id, string $token, array $manifest ): array {
@@ -300,8 +336,14 @@ final class Releases {
 			if ( 'created' !== $r['state'] ) {
 				throw new Refusal( 'release_state', "The release is {$r['state']}: only a release just made is applied." );
 			}
-			$manifest = (array) json_decode( (string) $r['manifest'], true );
+			$manifest = self::manifest( $store, $r );
 			$dir      = self::dir( $id, false );
+			$problems = self::problems( $manifest, $store, $rows, $id, $key ); // the site may have changed since it was made
+			if ( $problems ) {
+				$store->set( $id, array( 'state' => 'failed', 'code' => 'refused', 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ), array( 'created' ) );
+				PrivateDir::remove_tree( "{$dir}/in" );
+				return self::report( $store, (array) $store->release( $id ) );
+			}
 			foreach ( Manifest::units( $manifest ) as $u ) {
 				$name = Manifest::unit_name( $u['n'], $u['f'] ?? null );
 				[ $have, $complete ] = Push::progress( "{$dir}/in", $name );

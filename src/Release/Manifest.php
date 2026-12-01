@@ -17,8 +17,14 @@
  * code change's folder, and not twice. A put gives the new file's size, SHA-256 and mode, and expects the file now
  * there ({size, sha256}) or "absent"; a delete expects the file now there.
  *
- * Code: a folder of the site's own code (a custom plugin or theme), never the Managed Word plugin itself, and holding
- * no root and not inside another code change's folder. replace expects its own-code hash now and gives the new folder's
+ * Never touched, by a file or a code change: the Managed Word plugin's own folder; any part named as its working or
+ * private folders (.mw-*, mw-private*); WordPress itself (wordpress:wp-admin/, wordpress:wp-includes/ and core's files
+ * at WordPress's top: index.php, license.txt, readme.html, xmlrpc.php, wp-*.php, wp-config.php among them), whose
+ * changes come through updates, not releases. Nor, by a row, the plugin's tables or its options (named as the option
+ * column compares them: case and trailing spaces ignored). Other site files (.htaccess, robots.txt) are allowed.
+ *
+ * Code: a folder of the site's own code directly under a plugins, themes or mu-plugins folder (guard['code_parents']),
+ * holding no root and not inside another code change's folder. replace expects its own-code hash now and gives the new folder's
  * files and hash; add expects "absent" and gives them too; remove expects the hash now. The hash given must be the
  * own-code hash of the files given (OwnCode's: SHA-256 over "path\0sha256\n" in path order), so a folder assembled from
  * them is checked against it; a .git folder or a private folder's name in a path can't be part of one.
@@ -40,10 +46,11 @@ final class Manifest {
 	 * @param \Closure $table    fn( string $short ): ?array, Rows::table().
 	 * @param array<string, array{start: int, count: int}> $reserved This release's reservation, by table.
 	 * @param array<string, array<string,mixed>> $roots Layout::plan()['manifest']: each root's relation to the others.
-	 * @param string   $own_plugin The Managed Word plugin's folder as "root:path", never a release's code.
+	 * @param array{own: string[], code_parents: string[]} $guard What the site keeps out of a release: the plugin's own
+	 *                 folders, and the folders whose direct children may be code changes, each as "root:path".
 	 * @return array<int, array{n?: int, why: string, code: string}>
 	 */
-	public static function problems( array $m, \Closure $table, array $reserved, array $roots, string $own_plugin ): array {
+	public static function problems( array $m, \Closure $table, array $reserved, array $roots, array $guard ): array {
 		$out  = array();
 		$add  = static function ( ?int $n, string $why, string $code = 'bad_manifest' ) use ( &$out ): void {
 			if ( count( $out ) < self::MAX_PROBLEMS ) {
@@ -66,11 +73,11 @@ final class Manifest {
 		self::rows( (array) ( $m['rows'] ?? array() ), $table, $reserved, $add );
 		$folders = array();
 		foreach ( (array) ( $m['code'] ?? array() ) as $c ) {
-			self::code( $c, $roots, $own_plugin, $folders, $add );
+			self::code( $c, $roots, $guard, $folders, $add );
 		}
 		$paths = array();
 		foreach ( (array) ( $m['files'] ?? array() ) as $c ) {
-			self::file( $c, $roots, $folders, $paths, $add );
+			self::file( $c, $roots, $guard, $folders, $paths, $add );
 		}
 		return $out;
 	}
@@ -121,7 +128,7 @@ final class Manifest {
 					$add( $n, "{$c['table']}.{$col} can't be NULL." );
 				}
 			}
-			if ( 'options' === $c['table'] && isset( $values['option_name'] ) && preg_match( Rows::OWN_OPTIONS, (string) $values['option_name'] ) ) {
+			if ( 'options' === $c['table'] && isset( $values['option_name'] ) && Rows::own_name( (string) $values['option_name'] ) ) {
 				$add( $n, "{$values['option_name']} is one of the Managed Word plugin's own options." );
 			}
 			if ( 'insert' === $op ) {
@@ -153,7 +160,7 @@ final class Manifest {
 		}
 	}
 
-	private static function code( array $c, array $roots, string $own_plugin, array &$folders, \Closure $add ): void {
+	private static function code( array $c, array $roots, array $guard, array &$folders, \Closure $add ): void {
 		$n    = (int) $c['n'];
 		$spec = "{$c['root']}:{$c['path']}";
 		if ( ! self::path_ok( (string) $c['path'] ) ) {
@@ -165,8 +172,13 @@ final class Manifest {
 			$add( $n, $why );
 			return;
 		}
-		if ( $spec === $own_plugin || self::under( $own_plugin, $spec ) || self::under( $spec, $own_plugin ) ) {
-			$add( $n, "it is the Managed Word plugin's own folder, which a release never changes." );
+		$why = self::forbidden( (string) $c['root'], (string) $c['path'], $guard, true );
+		if ( null !== $why ) {
+			$add( $n, $why );
+			return;
+		}
+		if ( ! in_array( dirname( $spec ), (array) $guard['code_parents'], true ) || '.' === dirname( (string) $c['path'] ) ) {
+			$add( $n, 'a code change is a folder directly in a plugins, themes or mu-plugins folder.' );
 			return;
 		}
 		foreach ( $folders as $other => $m ) {
@@ -197,14 +209,14 @@ final class Manifest {
 		}
 	}
 
-	private static function file( array $c, array $roots, array $folders, array &$paths, \Closure $add ): void {
+	private static function file( array $c, array $roots, array $guard, array $folders, array &$paths, \Closure $add ): void {
 		$n    = (int) $c['n'];
 		$spec = "{$c['root']}:{$c['path']}";
 		if ( ! self::path_ok( (string) $c['path'] ) ) {
 			$add( $n, 'the path has an empty, . or .. part.' );
 			return;
 		}
-		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, false );
+		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, false ) ?? self::forbidden( (string) $c['root'], (string) $c['path'], $guard, false );
 		if ( null !== $why ) {
 			$add( $n, $why );
 			return;
@@ -246,6 +258,26 @@ final class Manifest {
 		}
 		if ( preg_match( '#(^|/)mw-private(-[0-9a-f]+)?(/|$)#', $path ) ) {
 			return "it is in a folder named as the plugin's private folder.";
+		}
+		return null;
+	}
+
+	/** WordPress's own files at its top: core's, and wp-config.php. */
+	const CORE_FILES = '#^(index\.php|license\.txt|readme\.html|xmlrpc\.php|wp-[^/]*\.php)$#i';
+
+	/** Why a release may never touch this path (the plugin's own, its working names, WordPress itself), or null. */
+	private static function forbidden( string $root, string $path, array $guard, bool $folder ): ?string {
+		$spec = "{$root}:{$path}";
+		foreach ( (array) $guard['own'] as $own ) {
+			if ( '' !== $own && ( $spec === $own || self::under( $spec, $own ) || ( $folder && self::under( $own, $spec ) ) ) ) {
+				return "it is the Managed Word plugin's own folder, which a release never changes.";
+			}
+		}
+		if ( preg_match( '#(^|/)(\.mw-[^/]*|mw-private[^/]*)(/|$)#i', $path ) ) {
+			return "it is named as one of the Managed Word plugin's working or private folders.";
+		}
+		if ( 'wordpress' === $root && ( preg_match( '#^(wp-admin|wp-includes)(/|$)#i', $path ) || preg_match( self::CORE_FILES, $path ) ) ) {
+			return 'it is part of WordPress itself, or wp-config.php: WordPress changes come through updates, not releases.';
 		}
 		return null;
 	}

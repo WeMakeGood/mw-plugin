@@ -613,6 +613,14 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		[ , $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $own ) );
 		$this->assertSame( 'bad_manifest', $no['refused'] );
 		$this->assertStringContainsString( "Managed Word plugin's own folder", $no['why'] );
+		foreach ( array(
+			'wp-config.php'  => array( 'files' => array( array( 'n' => 1, 'root' => 'wordpress', 'path' => 'wp-config.php', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ),
+			'an own option'  => array( 'rows' => array( array( 'n' => 1, 'table' => 'options', 'key' => '999999', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'option_id' => '999999', 'option_name' => 'MW_Link ', 'option_value' => 'x' ) ) ) ),
+			'a nested code'  => array( 'code' => array( $this->code_op( 1, 'plugins/' . self::ACME . '/inc', 'remove' ) ) ),
+		) as $what => $manifest ) {
+			[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $manifest ) );
+			$this->assertSame( array( 409, 'bad_manifest' ), array( $status, $no['refused'] ?? null ), $what );
+		}
 		$keys = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_keys', 'key' => 'key_x', 'op' => 'delete', 'expect' => str_repeat( 'a', 32 ) ) ) );
 		[ , $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $keys ) );
 		$this->assertStringContainsString( "plugin's own table", $no['why'] );

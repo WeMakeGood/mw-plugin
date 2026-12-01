@@ -191,7 +191,15 @@ final class Rows {
 
 	/** Whether a row is one of the plugin's own options (by its option_name, before or after). */
 	public function own_option( array $t, ?array $values ): bool {
-		return $this->prefix . 'options' === $t['name'] && null !== $values && isset( $values['option_name'] ) && preg_match( self::OWN_OPTIONS, (string) $values['option_name'] );
+		return $this->prefix . 'options' === $t['name'] && null !== $values && isset( $values['option_name'] ) && self::own_name( (string) $values['option_name'] );
+	}
+
+	/**
+	 * Whether an option name is one of the plugin's own, compared as option_name compares: its collation ignores case
+	 * and trailing spaces, so MW_LINK and "mw_link " are the same row as mw_link.
+	 */
+	public static function own_name( string $name ): bool {
+		return (bool) preg_match( self::OWN_OPTIONS, rtrim( strtolower( $name ), ' ' ) );
 	}
 
 	/* --------------------------------------------------------------------------------------- writing */

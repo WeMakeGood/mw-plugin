@@ -89,7 +89,8 @@
 							"lease_lost",
 							"write_failed",
 							"database",
-							"internal"
+							"internal",
+							"not_transactional"
 						]
 					}
 				}
