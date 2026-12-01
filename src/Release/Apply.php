@@ -46,6 +46,9 @@ final class Apply {
 	 * @param string                 $dir     The release's folder (in/ what was pushed, kept/ what it replaced).
 	 * @param string[]               $private Folders never hashed as code (the private folder).
 	 */
+	/** This process's own name for the lease (Lease::holder()): no other process can extend or take it as its own. */
+	private string $holder;
+
 	public function __construct(
 		private string $id,
 		private array $manifest,
@@ -55,21 +58,31 @@ final class Apply {
 		private array $roots,
 		private string $dir,
 		private array $private,
-		private ?Lease $lease = null
+		private ?Lease $lease = null,
+		?string $holder = null
 	) {
 		$this->last    = time();
 		$this->changes = Manifest::changes( $manifest );
+		$this->holder  = $holder ?? $id;
 	}
 
-	/** Keeps the lease while the work goes on; a lease lost (run out, or taken) stops it. */
+	/**
+	 * Keeps the lease while the work goes on, every TICK seconds, or at once ($now) before each step that changes
+	 * anything; a lease lost (run out, or taken by another holder) stops the work there.
+	 */
 	public function tick( bool $now = false ): void {
 		if ( null === $this->lease || ( ! $now && time() - $this->last < self::TICK ) ) {
 			return;
 		}
 		$this->last = time();
-		if ( ! $this->lease->extend( $this->id, self::LEASE, time() ) ) {
+		if ( ! $this->lease->extend( $this->holder, self::LEASE, time() ) ) {
 			throw new Failure( 'lease_lost', "The release lost the site's lease (it ran out, or another took it), so it stopped." );
 		}
+	}
+
+	/** tick(), as a closure for long reads and copies. */
+	private function ticker(): \Closure {
+		return fn() => $this->tick();
 	}
 
 	private function of( string $kind ): array {
@@ -106,7 +119,7 @@ final class Apply {
 		// again just before it's moved).
 		$file_before = array();
 		foreach ( $this->of( 'file' ) as $n => $c ) {
-			$state = Files::state( $this->root( (string) $c['root'] ), (string) $c['path'] );
+			$state = Files::state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->ticker() );
 			if ( ! self::is( $state, $c['expect'] ) ) {
 				$no( $n, 'the file (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $state ? 'is no longer a file it can replace' : 'changed on live since the rebase' ) . '.', 'changed' );
 				continue;
@@ -114,7 +127,7 @@ final class Apply {
 			$file_before[ $n ] = 'absent' === $state ? array( 'absent' => true ) : $state + array( 'mode' => $this->mode( (string) $c['root'], (string) $c['path'] ), 'kept' => "kept/{$n}" );
 		}
 		foreach ( $this->of( 'code' ) as $n => $c ) {
-			$now = Files::code_state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->private );
+			$now = Files::code_state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->private, $this->ticker() );
 			if ( $now !== $c['expect'] ) {
 				$no( $n, 'the code folder (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $now ? "can't be read whole" : 'changed on live since the rebase' ) . '.', 'changed' );
 			}
@@ -196,22 +209,24 @@ final class Apply {
 			$this->tick();
 			$root  = $this->root( (string) $c['root'] );
 			$path  = (string) $c['path'];
-			$state = Files::state( $root, $path );
+			$state = Files::state( $root, $path, $this->ticker() );
 			if ( ! self::is( $state, $c['expect'] ) ) {
 				throw new Failure( 'changed', "Change {$n}: its file changed on live after the release was checked." );
 			}
 			if ( is_array( $state ) ) {
-				Files::keep( "{$root}/{$path}", "{$this->dir}/kept/{$n}", $state['sha256'], $n );
+				Files::keep( "{$root}/{$path}", "{$this->dir}/kept/{$n}", $state['sha256'], $n, $this->ticker() );
 			}
+			$this->tick( true ); // still the release's, just before it changes the file
 			if ( 'put' === $c['op'] ) {
 				$made = Files::parents( $root, $path, $n );
-				Files::place( $this->unit( $n, null ), $root, $path, (string) $c['sha256'], (string) $c['mode'], $n );
+				Files::place( $this->unit( $n, null ), $root, $path, (string) $c['sha256'], (string) $c['mode'], $n, $this->ticker() );
+				$this->tick( true );
 				$after = array( 'size' => (int) $c['size'], 'sha256' => (string) $c['sha256'], 'mode' => (string) $c['mode'], 'made' => $made );
 			} else {
 				Files::unlink( "{$root}/{$path}", $n );
 				$after = array( 'absent' => true );
 			}
-			$this->store->mark( $this->id, $n, 'applied', $after );
+			$this->mark( $n, 'applied', $after );
 		}
 	}
 
@@ -224,13 +239,14 @@ final class Apply {
 			$this->tick();
 			$root = $this->root( (string) $c['root'] );
 			$path = (string) $c['path'];
-			if ( Files::code_state( $root, $path, $this->private ) !== $c['expect'] ) {
+			if ( Files::code_state( $root, $path, $this->private, $this->ticker() ) !== $c['expect'] ) {
 				throw new Failure( 'changed', "Change {$n}: its code folder changed on live after the release was checked." );
 			}
 			$abs  = "{$root}/{$path}";
 			$kept = null;
-			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n );
+			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker() );
 			$any  = true;
+			$this->tick( true ); // still the release's, just before it swaps the folder
 			if ( 'add' !== $c['op'] ) {
 				$kept = Files::set_aside( $abs, "{$this->dir}/kept/{$n}", $n );
 			}
@@ -245,7 +261,7 @@ final class Apply {
 					throw $e;
 				}
 			}
-			$this->store->mark( $this->id, $n, 'applied', array( 'hash' => 'remove' === $c['op'] ? 'absent' : (string) $c['hash'], 'kept' => null === $kept ? null : basename( $kept ) ) );
+			$this->mark( $n, 'applied', array( 'hash' => 'remove' === $c['op'] ? 'absent' : (string) $c['hash'], 'kept' => null === $kept ? null : basename( $kept ) ) );
 		}
 		if ( $any ) {
 			Files::opcache();
@@ -268,7 +284,7 @@ final class Apply {
 		$code = false;
 		foreach ( $todo as $n => $p ) {
 			if ( 'code' === $p['kind'] ) {
-				$this->tick();
+				$this->tick( true );
 				$this->count( $count, $n, $this->undo_code( $n, $p ) );
 				$code = true;
 			}
@@ -278,7 +294,7 @@ final class Apply {
 		}
 		foreach ( $todo as $n => $p ) {
 			if ( 'file' === $p['kind'] ) {
-				$this->tick();
+				$this->tick( true );
 				$this->count( $count, $n, $this->undo_file( $n, $p ) );
 			}
 		}
@@ -309,12 +325,18 @@ final class Apply {
 			return; // still planned: it was never made
 		}
 		if ( '' === $left ) {
-			$this->store->mark( $this->id, $n, 'reversed' );
+			$this->mark( $n, 'reversed' );
 			++$count['reversed'];
 		} else {
-			$this->store->mark( $this->id, $n, 'changed_since', false, $left );
+			$this->mark( $n, 'changed_since', false, $left );
 			++$count['changed_since'];
 		}
+	}
+
+	/** Records a change's state, only while the lease is still this process's (outside the rows' transaction). */
+	private function mark( int $n, string $state, $after = false, ?string $why = null ): void {
+		$this->tick( true );
+		$this->store->mark( $this->id, $n, $state, $after, $why );
 	}
 
 	private function undo_row( int $n, array $p ): ?string {
@@ -351,7 +373,7 @@ final class Apply {
 		$c      = $this->changes[ $n ];
 		$root   = $this->root( (string) $c['root'] );
 		$path   = (string) $c['path'];
-		$now    = Files::state( $root, $path );
+		$now    = Files::state( $root, $path, $this->ticker() );
 		$before = (array) $p['before'];
 		// What it left: as recorded, or, when it stopped before recording it, as the manifest says.
 		$after = is_array( $p['after'] ) ? $p['after'] : ( 'put' === $c['op'] ? array( 'size' => (int) $c['size'], 'sha256' => (string) $c['sha256'] ) : array( 'absent' => true ) );
@@ -369,7 +391,7 @@ final class Apply {
 			return '';
 		}
 		Files::parents( $root, $path, $n );
-		Files::place( "{$this->dir}/kept/{$n}", $root, $path, (string) $before['sha256'], (string) ( $before['mode'] ?? '0644' ), $n );
+		Files::place( "{$this->dir}/kept/{$n}", $root, $path, (string) $before['sha256'], (string) ( $before['mode'] ?? '0644' ), $n, $this->ticker() );
 		return '';
 	}
 
@@ -383,7 +405,7 @@ final class Apply {
 		foreach ( glob( dirname( $abs ) . "/.mw-new-{$n}-*", GLOB_ONLYDIR ) ?: array() as $half ) {
 			PrivateDir::remove_tree( $half ); // a folder it was assembling when it stopped
 		}
-		$now   = Files::code_state( $root, $path, $this->private );
+		$now   = Files::code_state( $root, $path, $this->private, $this->ticker() );
 		$kept  = $this->kept_folder( $n, $abs, is_array( $p['after'] ) ? ( $p['after']['kept'] ?? null ) : null );
 		$never = 'planned' === $p['state'];
 		if ( $now === $before ) {
@@ -391,7 +413,7 @@ final class Apply {
 		}
 		if ( 'absent' === $now && 'absent' !== $before && null !== $kept ) {
 			Files::move_in( $kept, $abs, $n ); // it stopped between moving the old folder aside and the new one in
-			return Files::code_state( $root, $path, $this->private ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
+			return Files::code_state( $root, $path, $this->private, $this->ticker() ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
 		}
 		if ( $now !== $after ) {
 			return $never ? null : "Change {$n}: the code folder changed on live since the release, so it was left as it is.";
@@ -406,7 +428,7 @@ final class Apply {
 			}
 			Files::move_in( $kept, $abs, $n );
 		}
-		return Files::code_state( $root, $path, $this->private ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
+		return Files::code_state( $root, $path, $this->private, $this->ticker() ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
 	}
 
 	/** Where a code change's old folder was set aside, when it's still there. */

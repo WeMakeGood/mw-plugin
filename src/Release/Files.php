@@ -29,7 +29,7 @@ final class Files {
 	 *
 	 * @return array{0: string, 1?: int, 2?: string} [ 'absent' ] | [ 'file', size, sha256 ] | [ 'other' ]
 	 */
-	public static function look( string $root, string $rel ): array {
+	public static function look( string $root, string $rel, ?\Closure $tick = null ): array {
 		clearstatcache( true );
 		$abs   = $root;
 		$parts = explode( '/', $rel );
@@ -52,23 +52,24 @@ final class Files {
 		if ( 0100000 !== ( $st['mode'] & 0170000 ) ) {
 			return array( 'other' );
 		}
-		$sum = self::sum( $abs, null );
+		$sum = self::sum( $abs, null, $tick );
 		return null === $sum ? array( 'other' ) : array( 'file', $sum[1], $sum[0] );
 	}
 
 	/** What look() found, in a release's terms: "absent", {size, sha256}, or null for anything else. */
-	public static function state( string $root, string $rel ) {
-		$l = self::look( $root, $rel );
+	public static function state( string $root, string $rel, ?\Closure $tick = null ) {
+		$l = self::look( $root, $rel, $tick );
 		return 'absent' === $l[0] ? 'absent' : ( 'file' === $l[0] ? array( 'size' => $l[1], 'sha256' => $l[2] ) : null );
 	}
 
 	/**
 	 * A file's SHA-256 and size, read only when the file opened is the one at that path, a regular file reached through
 	 * no link; when $copy_to is given, the bytes are copied there too (a new file, written and checked). Null otherwise.
+	 * $tick is called after every piece read, so a long read keeps the release's lease (and stops when it's lost).
 	 *
 	 * @return ?array{0: string, 1: int}
 	 */
-	public static function sum( string $abs, ?string $copy_to ): ?array {
+	public static function sum( string $abs, ?string $copy_to, ?\Closure $tick = null ): ?array {
 		$fh = @fopen( $abs, 'rbn' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( false === $fh ) {
 			return null;
@@ -106,6 +107,18 @@ final class Files {
 				fclose( $fh );
 				fclose( $out );
 				return null;
+			}
+			if ( null !== $tick ) {
+				try {
+					$tick();
+				} catch ( \Throwable $e ) {
+					fclose( $fh );
+					if ( null !== $out ) {
+						fclose( $out );
+						@unlink( $copy_to ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+					}
+					throw $e;
+				}
 			}
 		}
 		fclose( $fh );
@@ -159,10 +172,10 @@ final class Files {
 	 * Puts a file in place from $source (in the release's folder): copied beside the target under a hidden name, its
 	 * SHA-256 checked, given its mode, and renamed over the target.
 	 */
-	public static function place( string $source, string $root, string $rel, string $sha256, string $mode, int $n ): void {
+	public static function place( string $source, string $root, string $rel, string $sha256, string $mode, int $n, ?\Closure $tick = null ): void {
 		$abs = "{$root}/{$rel}";
 		$tmp = dirname( $abs ) . '/.mw-' . bin2hex( random_bytes( 8 ) ) . '.tmp';
-		$sum = self::sum( $source, $tmp );
+		$sum = self::sum( $source, $tmp, $tick );
 		if ( null === $sum || ! hash_equals( $sha256, $sum[0] ) ) {
 			@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new Failure( 'write_failed', "Change {$n}: its file couldn't be copied into place intact." );
@@ -175,8 +188,8 @@ final class Files {
 	}
 
 	/** Keeps a copy of the file at a path (which must still have this SHA-256) at $kept. */
-	public static function keep( string $abs, string $kept, string $sha256, int $n ): void {
-		$sum = self::sum( $abs, $kept );
+	public static function keep( string $abs, string $kept, string $sha256, int $n, ?\Closure $tick = null ): void {
+		$sum = self::sum( $abs, $kept, $tick );
 		if ( null === $sum || ! hash_equals( $sha256, $sum[0] ) ) {
 			@unlink( $kept ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new Failure( 'changed', "Change {$n}: the file it replaces changed while it was kept." );
@@ -193,7 +206,7 @@ final class Files {
 	/* -------------------------------------------------------------------------------------------- code */
 
 	/** The own-code hash of a folder now: its hash, "absent", or null when it can't be read whole. */
-	public static function code_state( string $root, string $rel, array $private ) {
+	public static function code_state( string $root, string $rel, array $private, ?\Closure $tick = null ) {
 		clearstatcache( true );
 		$abs = "{$root}/{$rel}";
 		$st  = @lstat( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -203,7 +216,7 @@ final class Files {
 		if ( 0040000 !== ( $st['mode'] & 0170000 ) || realpath( $abs ) !== $abs ) {
 			return null;
 		}
-		$h = OwnCode::hash( $abs, null, $private );
+		$h = OwnCode::hash( $abs, $tick, $private );
 		return isset( $h['hash'] ) && ! isset( $h['unreadable'] ) ? $h['hash'] : null;
 	}
 
@@ -214,7 +227,7 @@ final class Files {
 	 * @param array<int, array{path: string, sha256: string, mode: string}> $files
 	 * @param \Closure $unit fn( int $f ): string, where file f of this change was pushed.
 	 */
-	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n ): string {
+	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null ): string {
 		$parent = dirname( "{$root}/{$rel}" );
 		self::parents( $root, $rel . '/x', $n );
 		$new = "{$parent}/.mw-new-{$n}-" . bin2hex( random_bytes( 6 ) );
@@ -227,13 +240,13 @@ final class Files {
 				if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 					throw new Failure( 'write_failed', "Change {$n}: a folder for its code couldn't be made." );
 				}
-				$sum = self::sum( $unit( $f ), "{$new}/{$file['path']}" );
+				$sum = self::sum( $unit( $f ), "{$new}/{$file['path']}", $tick );
 				if ( null === $sum || ! hash_equals( (string) $file['sha256'], $sum[0] ) ) {
 					throw new Failure( 'write_failed', "Change {$n}: its code couldn't be copied into place intact." );
 				}
 				@chmod( "{$new}/{$file['path']}", octdec( (string) $file['mode'] ) & 0777 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			}
-			$got = OwnCode::hash( $new, null, $private );
+			$got = OwnCode::hash( $new, $tick, $private );
 			if ( ( $got['hash'] ?? '' ) !== $hash || isset( $got['unreadable'] ) ) {
 				throw new Failure( 'write_failed', "Change {$n}: its code, assembled, doesn't have the hash the release names." );
 			}

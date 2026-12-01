@@ -40,12 +40,13 @@ final class Recovery {
 			}
 			return '';
 		}
-		$lease = Lease::wordpress();
+		$lease  = Lease::wordpress();
+		$holder = Lease::holder( $id );
 		if ( null !== $lease->held( time() ) ) {
 			return ''; // the release itself still running, or other work: later
 		}
 		try {
-			$lease->take( $id, 'release.recover', Apply::LEASE, time() );
+			$lease->take( $holder, 'release.recover', Apply::LEASE, time() ); // its own name: the stopped one can't extend it
 		} catch ( Refusal $busy ) {
 			return '';
 		}
@@ -56,22 +57,24 @@ final class Recovery {
 			$r     = $store->release( $id );
 			if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
 				delete_option( Releases::ACTIVE );
-				$lease->release( $id );
+				$lease->release( $holder );
 				return null === $r ? '' : (string) $r['state'];
 			}
+			$store->set( $id, array( 'holder' => $holder ), array( (string) $r['state'] ) );
 			$manifest = (array) json_decode( (string) $r['manifest'], true );
 			$private  = PrivateDir::path( false );
-			$apply    = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease );
+			$apply    = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease, $holder );
 			$n        = Out::quietly( static fn() => $apply->reverse() );
 			$state    = $n['changed_since'] ? 'partly_reversed' : 'reversed';
 			$was      = 'applying' === $r['state'] ? 'The release stopped before it finished applying (its process ended, or it lost the site\'s lease)' : 'Reversing the release stopped part-way';
-			$store->set( $id, array(
-				'state'      => $state,
-				'code'       => 'stopped',
-				'why'        => $was . '; what it had applied was reversed' . ( $n['changed_since'] ? ', but for changes live made since.' : '.' ),
-				'finished'   => gmdate( 'Y-m-d H:i:s' ),
-				'token_hash' => null,
-			) );
+			$apply->tick( true ); // still its own lease as it writes the record
+			if ( ! Releases::finish( $store, $id, (string) $r['state'], array(
+				'state' => $state,
+				'code'  => 'stopped',
+				'why'   => $was . '; what it had applied was reversed' . ( $n['changed_since'] ? ', but for changes live made since.' : '.' ),
+			) ) ) {
+				return '';
+			}
 			PrivateDir::remove_tree( Releases::dir( $id, false ) . '/in' );
 			Changes::raise();
 			$after = (array) ( $manifest['after'] ?? array() );
@@ -81,7 +84,7 @@ final class Recovery {
 				add_action( 'init', static fn() => After::run( $after ), PHP_INT_MAX );
 			}
 			delete_option( Releases::ACTIVE );
-			$lease->release( $id );
+			$lease->release( $holder );
 			return $state;
 		} catch ( \Throwable $e ) {
 			// Kept active, and the lease kept until it runs out: the next try is a lease's length away.

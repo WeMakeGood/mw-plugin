@@ -592,4 +592,74 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		[ $status, $no ] = $this->call( 'care', 'release.get', array( 'release' => $id ) );
 		$this->assertSame( 'not_allowed', $no['refused'], 'only Staging is ever allowed a release' );
 	}
+
+	/* ------------------------------------------------------------------------------------------ the lease */
+
+	/** The lease as it stands, whoever holds it. */
+	private function lease_now(): ?array {
+		return ( new \ManagedWord\Plugin\WordPressLeaseStore() )->read();
+	}
+
+	/** A slow apply whose lease runs out mid-way: Recovery reverses it, and the apply stops at its next step. */
+	public function test_recovery_during_a_slow_apply_leaves_one_actor_and_a_true_record(): void {
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$before = $this->state();
+		$ran    = '';
+		add_action( 'mw_release_committed', function () use ( &$ran ): void {
+			$store = new \ManagedWord\Plugin\WordPressLeaseStore();
+			$held  = $store->read();
+			$store->replace( $held, array( 'until' => time() - 1 ) + $held ); // the apply took longer than its lease
+			$ran = Recovery::run();                                          // another request, meanwhile
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'reversed', $ran, 'Recovery reversed it' );
+		$this->assertSame( array( 'reversed', 'stopped' ), array( $got['state'], $got['code'] ), wp_json_encode( $got ) );
+		$this->assertSame( $before, $this->state(), 'and the apply moved nothing after it: rows, files and code as before' );
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		$this->assertNull( $this->lease_now() );
+	}
+
+	/** A second apply of the same release while the first holds the lease: busy, and the first's lease untouched. */
+	public function test_a_second_apply_while_one_runs_is_busy_and_leaves_the_lease_alone(): void {
+		$id = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		$inner = null;
+		$held  = null;
+		add_action( 'mw_release_leased', function () use ( $id, &$inner, &$held ): void {
+			$held = $this->lease_now();
+			try {
+				$inner = Releases::apply( $id, $this->callers['staging']['key'] );
+			} catch ( \ManagedWord\Plugin\Refusal $r ) {
+				$inner = $r->refused;
+			}
+			$this->assertSame( $held, $this->lease_now(), 'the second never touched the lease' );
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'busy', $inner );
+		$this->assertSame( 'applied', $got['state'] );
+		$this->assertSame( array( 'applied' ), array_column( $got['changes'], 'state' ), 'applied once' );
+		$this->assertNull( $this->lease_now() );
+	}
+
+	/** A reservation retried while its release applies: busy, and the apply's lease untouched. */
+	public function test_a_reservation_retry_during_its_apply_is_busy_and_leaves_the_lease_alone(): void {
+		$id = $this->id();
+		$this->ok( 'reservation.create', array( 'release' => $id, 'counters' => array( 'mw_t_rel' => 1 ) ) );
+		$this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '4', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '4', 'v' => 'four' ) ) ) ), array(), $id );
+		$inner = null;
+		add_action( 'mw_release_checked', function () use ( $id, &$inner ): void {
+			$held = $this->lease_now();
+			try {
+				$inner = Releases::reserve( array( 'release' => $id, 'counters' => array( 'mw_t_rel' => 1 ) ), $this->callers['staging']['key'] );
+			} catch ( \ManagedWord\Plugin\Refusal $r ) {
+				$inner = $r->refused;
+			}
+			$this->assertSame( $held, $this->lease_now(), 'the retry never touched the lease' );
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'busy', $inner );
+		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+		$this->assertNull( $this->lease_now() );
+	}
 }

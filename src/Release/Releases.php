@@ -144,12 +144,17 @@ final class Releases {
 			if ( $preview ) {
 				return (array) $reservations->create( $id, (array) $args['counters'], $key, true );
 			}
-			$lease = Lease::wordpress();
-			$lease->take( $id, 'reservation.create', 60, time() ); // busy, while anything else changes the site
+			$r = $store->release( $id );
+			if ( null !== $r && in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
+				throw new Refusal( 'busy', "The release is {$r['state']}." ); // and its lease is left alone
+			}
+			$lease  = Lease::wordpress();
+			$holder = Lease::holder( $id );
+			$lease->take( $holder, 'reservation.create', 60, time() ); // busy, while anything else changes the site
 			try {
 				return (array) $reservations->create( $id, (array) $args['counters'], $key, false );
 			} finally {
-				$lease->release( $id );
+				$lease->release( $holder );
 			}
 		} );
 	}
@@ -299,14 +304,20 @@ final class Releases {
 					throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
 				}
 			}
-			$lease = Lease::wordpress();
-			$lease->take( $id, 'release.apply', Apply::LEASE, time() ); // busy, while anything else changes the site
-			if ( ! $store->set( $id, array( 'state' => 'applying' ), array( 'created' ) ) ) {
-				$lease->release( $id );
+			$lease  = Lease::wordpress();
+			$holder = Lease::holder( $id );
+			$lease->take( $holder, 'release.apply', Apply::LEASE, time() ); // busy, while anything else holds it
+			do_action( 'mw_release_leased', $id );
+			$was = get_option( self::ACTIVE );
+			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
+			if ( ! $store->set( $id, array( 'state' => 'applying', 'holder' => $holder ), array( 'created' ) ) ) {
+				if ( $was !== $id ) {
+					delete_option( self::ACTIVE );
+				}
+				$lease->release( $holder );
 				throw new Refusal( 'busy', 'The release is being applied by another request.' );
 			}
-			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
-			$apply = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), $dir, self::private(), $lease );
+			$apply = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), $dir, self::private(), $lease, $holder );
 			try {
 				$problems = $apply->rows();
 			} catch ( \Throwable $e ) {
@@ -315,33 +326,39 @@ final class Releases {
 			}
 			if ( $problems ) {
 				$code = 1 === count( $problems ) && ! isset( $problems[0]['n'] ) ? $problems[0]['code'] : 'refused';
-				$store->set( $id, array( 'state' => 'failed', 'code' => $code, 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ) );
-				PrivateDir::remove_tree( "{$dir}/in" ); // a refused push leaves nothing on the site
-				self::done( $lease, $id );
+				if ( 'lease_lost' === $code ) {
+					return self::report( $store, (array) $store->release( $id ) ); // another has it now: nothing more of ours
+				}
+				if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ) ) ) ) {
+					PrivateDir::remove_tree( "{$dir}/in" ); // a refused push leaves nothing on the site
+					self::done( $lease, $holder, $id );
+				}
 				return self::report( $store, (array) $store->release( $id ) );
 			}
 			try {
 				do_action( 'mw_release_committed', $id ); // the rows are in; the files and code come next
 				$apply->files();
 				$apply->code();
+				$apply->tick( true );
 			} catch ( \Throwable $e ) {
-				return self::failed_after_commit( $e, $apply, $store, $lease, $id, $manifest );
+				return self::failed_after_commit( $e, $apply, $store, $lease, $holder, $id, $manifest );
 			}
 			$why = After::run( (array) ( $manifest['after'] ?? array() ) );
 			Changes::raise();
-			$store->set( $id, array( 'state' => 'applied', 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ) + ( '' === $why ? array() : array( 'why' => $why ) ) );
-			PrivateDir::remove_tree( "{$dir}/in" );
-			self::done( $lease, $id );
+			if ( self::finish( $store, $id, 'applying', array( 'state' => 'applied' ) + ( '' === $why ? array() : array( 'why' => $why ) ) ) ) {
+				PrivateDir::remove_tree( "{$dir}/in" );
+				self::done( $lease, $holder, $id );
+			}
 			return self::report( $store, (array) $store->release( $id ) );
 		} );
 	}
 
 	/** A failure after the commit: everything applied is reversed, change by change; a lost lease leaves that to Recovery. */
-	private static function failed_after_commit( \Throwable $e, Apply $apply, Store $store, Lease $lease, string $id, array $manifest ): array {
+	private static function failed_after_commit( \Throwable $e, Apply $apply, Store $store, Lease $lease, string $holder, string $id, array $manifest ): array {
 		$code = Failure::code( $e );
 		if ( 'lease_lost' === $code ) {
-			// Another may hold the lease now: touching anything more could race it. The next run reverses it (Recovery).
-			$store->set( $id, array( 'why' => self::why( $e ) ) );
+			// Another may hold the lease now: touching anything more could race it. The next run reverses it (Recovery),
+			// or has already; the record is the one that did the work's to write.
 			return self::report( $store, (array) $store->release( $id ) );
 		}
 		$why = self::why( $e );
@@ -349,17 +366,29 @@ final class Releases {
 			$n    = $apply->reverse();
 			$why .= ' What it had applied was reversed' . ( $n['changed_since'] ? ', but for changes live made since.' : '.' );
 		} catch ( \Throwable $again ) {
-			$why .= ' Reversing it failed too: ' . self::why( $again ) . ' The next run tries again.';
-			$store->set( $id, array( 'state' => 'applying', 'code' => $code, 'why' => substr( $why, 0, 900 ) ) );
 			Changes::raise();
+			if ( 'lease_lost' !== Failure::code( $again ) ) {
+				$why .= ' Reversing it failed too: ' . self::why( $again ) . ' The next run tries again.';
+				$store->set( $id, array( 'code' => $code, 'why' => substr( $why, 0, 900 ) ), array( 'applying' ) );
+			}
 			return self::report( $store, (array) $store->release( $id ) ); // still marked active, so Recovery finishes it
 		}
 		After::run( (array) ( $manifest['after'] ?? array() ) );
 		Changes::raise();
-		$store->set( $id, array( 'state' => 'failed', 'code' => $code, 'why' => substr( $why, 0, 900 ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ) );
-		PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
-		self::done( $lease, $id );
+		if ( self::finish( $store, $id, 'applying', array( 'state' => 'failed', 'code' => $code, 'why' => substr( $why, 0, 900 ) ) ) ) {
+			PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
+			self::done( $lease, $holder, $id );
+		}
 		return self::report( $store, (array) $store->release( $id ) );
+	}
+
+	/**
+	 * A release's last state written, only while it's still in the state this process set (applying, reversing): one
+	 * that another took over (Recovery, after this one's lease ran out) keeps the record that one wrote. Returns whether
+	 * it was written.
+	 */
+	public static function finish( Store $store, string $id, string $from, array $fields ): bool {
+		return $store->set( $id, $fields + array( 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null, 'holder' => null ), array( $from ) );
 	}
 
 	public static function reverse( string $id, string $key ): array {
@@ -373,39 +402,42 @@ final class Releases {
 			if ( ! in_array( $r['state'], array( 'applied', 'partly_reversed' ), true ) ) {
 				throw new Refusal( 'release_state', "The release is {$r['state']}: only an applied release is reversed." );
 			}
-			$lease = Lease::wordpress();
-			$lease->take( $id, 'release.reverse', Apply::LEASE, time() );
-			if ( ! $store->set( $id, array( 'state' => 'reversing' ), array( (string) $r['state'] ) ) ) {
-				$lease->release( $id );
+			$lease  = Lease::wordpress();
+			$holder = Lease::holder( $id );
+			$lease->take( $holder, 'release.reverse', Apply::LEASE, time() );
+			update_option( self::ACTIVE, $id, true );
+			if ( ! $store->set( $id, array( 'state' => 'reversing', 'holder' => $holder ), array( (string) $r['state'] ) ) ) {
+				delete_option( self::ACTIVE );
+				$lease->release( $holder );
 				throw new Refusal( 'busy', 'The release is being reversed by another request.' );
 			}
-			update_option( self::ACTIVE, $id, true );
 			$manifest = (array) json_decode( (string) $r['manifest'], true );
-			$apply    = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), self::dir( $id, false ), self::private(), $lease );
+			$apply    = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), self::dir( $id, false ), self::private(), $lease, $holder );
 			try {
 				$n = $apply->reverse();
 			} catch ( \Throwable $e ) {
-				$store->set( $id, array( 'why' => substr( 'Reversing it failed: ' . self::why( $e ) . ' The next run tries again.', 0, 900 ) ) );
 				if ( 'lease_lost' !== Failure::code( $e ) ) {
-					$lease->release( $id ); // still marked active: Recovery finishes it
+					$store->set( $id, array( 'why' => substr( 'Reversing it failed: ' . self::why( $e ) . ' The next run tries again.', 0, 900 ) ), array( 'reversing' ) );
+					$lease->release( $holder ); // still marked active: Recovery finishes it
 				}
 				Changes::raise();
 				return self::report( $store, (array) $store->release( $id ) );
 			}
 			After::run( (array) ( $manifest['after'] ?? array() ) );
 			Changes::raise();
-			$store->set( $id, array( 'state' => $n['changed_since'] ? 'partly_reversed' : 'reversed', 'finished' => gmdate( 'Y-m-d H:i:s' ) ) );
-			self::done( $lease, $id );
+			if ( self::finish( $store, $id, 'reversing', array( 'state' => $n['changed_since'] ? 'partly_reversed' : 'reversed' ) ) ) {
+				self::done( $lease, $holder, $id );
+			}
 			return self::report( $store, (array) $store->release( $id ) );
 		} );
 	}
 
-	/** The release is no longer active; the lease is given up. */
-	private static function done( Lease $lease, string $id ): void {
+	/** The release is no longer active; this process's lease is given up. */
+	private static function done( Lease $lease, string $holder, string $id ): void {
 		if ( get_option( self::ACTIVE ) === $id ) {
 			delete_option( self::ACTIVE );
 		}
-		$lease->release( $id );
+		$lease->release( $holder );
 	}
 
 	/** A failure's reason, without any of the site's or the plugin's paths. */

@@ -49,4 +49,31 @@ final class LeaseTest extends TestCase {
 		$this->assertFalse( $lease->extend( 'pull_1', 300, 1400 ), 'expired: never taken back' );
 		$this->assertNull( $lease->held( 1400 ) );
 	}
+
+	/** The review's interleavings: each process works under its own holder (Lease::holder), never the release's ID. */
+	public function test_two_processes_on_one_release_are_two_holders(): void {
+		$store   = new MemoryLeaseStore();
+		$lease   = new Lease( $store );
+		$apply   = Lease::holder( 'rel_X' );
+		$recover = Lease::holder( 'rel_X' );
+		$this->assertNotSame( $apply, $recover );
+		$this->assertMatchesRegularExpression( '/^rel_X:[0-9a-f]{16}$/', $apply );
+		$lease->take( $apply, 'release.apply', 300, 1000 );
+		$this->assertNull( $lease->held( 1301 ), 'one long step, no extension: run out' );
+		$lease->take( $recover, 'release.recover', 300, 1301 );
+		$this->assertFalse( $lease->extend( $apply, 300, 1306 ), 'the apply can never extend Recovery\'s lease as its own' );
+		$lease->release( $recover );
+
+		$first  = Lease::holder( 'rel_X' );
+		$second = Lease::holder( 'rel_X' );
+		$lease->take( $first, 'release.apply', 300, 2000 );
+		try {
+			$lease->take( $second, 'release.apply', 300, 2001 );
+			$this->fail( 'A second apply of the same release took the lease.' );
+		} catch ( Refusal $r ) {
+			$this->assertSame( 'busy', $r->refused );
+		}
+		$lease->release( $second );
+		$this->assertSame( $first, $lease->held( 2001 )['holder'], 'the loser\'s release drops nothing' );
+	}
 }

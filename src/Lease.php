@@ -20,6 +20,14 @@ final class Lease {
 		return new self( new WordPressLeaseStore() );
 	}
 
+	/**
+	 * A holder's name for one process's work on a subject (a release's ID): the subject and a random part, so two
+	 * processes working on the same release are two holders, and neither can extend, take over or release the other's.
+	 */
+	public static function holder( string $subject ): string {
+		return $subject . ':' . bin2hex( random_bytes( 8 ) );
+	}
+
 	/** Takes the lease for a holder, or throws busy. Taking it again as the same holder extends it. */
 	public function take( string $holder, string $op, int $seconds, int $now ): void {
 		$want = array( 'holder' => $holder, 'op' => $op, 'until' => $now + $seconds );
