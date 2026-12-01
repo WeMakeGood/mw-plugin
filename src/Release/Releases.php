@@ -466,6 +466,7 @@ final class Releases {
 				$token = bin2hex( random_bytes( 32 ) ); // replaces any before it, for an hour
 				$store->set( $id, array( 'read_token_hash' => hash( 'sha256', $token ), 'read_token_until' => gmdate( 'Y-m-d H:i:s', time() + self::READ_TOKEN_LIFE ) ) );
 				$out['read_token'] = $token;
+				$out['stream']     = Pull::stream_urls(); // where to read them: the site's stored scheme, as pull.get gives
 			}
 			return $out;
 		} );

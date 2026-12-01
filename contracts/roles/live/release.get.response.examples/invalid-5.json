@@ -1,0 +1,10 @@
+{
+	"release": "rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ",
+	"state": "applied",
+	"created": "2026-12-01T18:00:00+00:00",
+	"changes": [],
+	"read_token": "5555555555555555555555555555555555555555555555555555555555555555",
+	"stream": {
+		"direct": "https://alderstreetciviclab.org/wp-content/plugins/managedword/stream.php"
+	}
+}

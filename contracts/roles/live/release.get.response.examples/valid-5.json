@@ -43,5 +43,9 @@
 				"mode": "0664"
 			}
 		}
-	]
+	],
+	"stream": {
+		"direct": "https://alderstreetciviclab.org/wp-content/plugins/managedword/stream.php",
+		"fallback": "https://alderstreetciviclab.org/?rest_route=/managedword/v1/stream"
+	}
 }

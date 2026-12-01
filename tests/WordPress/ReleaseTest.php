@@ -853,9 +853,11 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 'size' => 22, 'sha256' => hash( 'sha256', "the new flyer, larger\n" ), 'mode' => '0664' ), $by[7]['after'] );
 		$this->assertSame( array( 'hash' => $manifest['code'][0]['expect'], 'kept' => true ), $by[9]['before'] );
 		$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $got['read_token'] );
+		$this->assertSame( Pull::stream_urls(), $got['stream'] ?? null, 'where to read them, with the token' );
 		$page = $this->ok( 'release.get', array( 'release' => $id, 'from' => 7 ) );
 		$this->assertSame( array( 7, 8, 9 ), array_column( $page['changes'], 'n' ), 'a page from a change on' );
 		$this->assertArrayNotHasKey( 'read_token', $page, 'a read token only when asked' );
+		$this->assertArrayNotHasKey( 'stream', $page );
 
 		$kept = $this->kept( $id, $got['read_token'], array( array( 7, 8 ) ) );
 		$this->assertSame( array( 7 => "the old flyer\n", 8 => "last year's menu\n" ), $kept, 'what the release replaced, byte for byte' );
