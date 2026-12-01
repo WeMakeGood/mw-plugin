@@ -192,6 +192,18 @@ final class ReleaseTest extends TestCase {
 		$this->assertFalse( Apply::is( 'absent', array( 'size' => 0, 'sha256' => hash( 'sha256', '' ) ) ) );
 	}
 
+	public function test_a_code_folder_is_assembled_beside_a_target_that_isnt_there_and_moved_in(): void {
+		$root = "{$this->tmp}/content";
+		mkdir( "{$root}/plugins", 0755, true );
+		file_put_contents( "{$this->tmp}/in/1.0", 'a' );
+		$made = null;
+		$new  = \ManagedWord\Plugin\Release\Files::assemble( $root, 'mu-plugins/acme', array( array( 'path' => 'a.php', 'sha256' => hash( 'sha256', 'a' ), 'mode' => '0644' ) ), fn( int $f ): string => "{$this->tmp}/in/1.{$f}", Manifest::hash( array( 'a.php' => hash( 'sha256', 'a' ) ) ), array(), 1, null, $made );
+		$this->assertSame( array( 'mu-plugins' ), $made, 'its parent made, never the target itself' );
+		$this->assertDirectoryDoesNotExist( "{$root}/mu-plugins/acme" );
+		\ManagedWord\Plugin\Release\Files::move_in( $new, "{$root}/mu-plugins/acme", 1 );
+		$this->assertSame( 'a', file_get_contents( "{$root}/mu-plugins/acme/a.php" ) );
+	}
+
 	/* ------------------------------------------------------------------------------------------ the push */
 
 	const UNITS = array( array( 'n' => 1, 'size' => 10 ), array( 'n' => 2, 'f' => 0, 'size' => 3 ) );

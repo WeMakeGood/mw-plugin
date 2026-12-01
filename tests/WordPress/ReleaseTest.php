@@ -93,7 +93,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw\\_nonce\\_%' ) );
 		wp_cache_flush();
 		$c->close();
-		foreach ( array( wp_upload_dir( null, false )['basedir'] . '/mw-release-test', WP_CONTENT_DIR . '/plugins/' . self::ACME ) as $d ) {
+		foreach ( array( wp_upload_dir( null, false )['basedir'] . '/mw-release-test', WP_CONTENT_DIR . '/plugins/' . self::ACME, WP_CONTENT_DIR . '/plugins/mw-test-new', WP_CONTENT_DIR . '/mu-plugins/mw-test-mu' ) as $d ) {
 			exec( 'rm -rf ' . escapeshellarg( $d ) );
 		}
 		foreach ( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ) ?: array() as $d ) {
@@ -245,6 +245,40 @@ final class ReleaseTest extends \WP_UnitTestCase {
 			$sums[ $path ] = hash( 'sha256', $bytes );
 		}
 		return array( 'n' => $n, 'root' => 'content', 'path' => 'plugins/' . self::ACME, 'op' => 'replace', 'expect' => OwnCode::hash( $this->acme )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list );
+	}
+
+	/** The plugin's own reversal (what a failure after the commit and Recovery use), run on a release: its change states after. */
+	private function undo( string $id ): array {
+		global $wpdb;
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$apply = new Apply( $id, Releases::manifest( $store, (array) $store->release( $id ) ), $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), array( PrivateDir::path( false ) ) );
+		$apply->reverse();
+		$states = array_column( $store->changes( $id ), 'state', 'n' );
+		$db->close();
+		return $states;
+	}
+
+	/** A code change on a folder directly under a content folder: add, replace or remove. */
+	private function code_op( int $n, string $path, string $op, array $files = array() ): array {
+		$list = array();
+		$sums = array();
+		foreach ( $files as $p => $bytes ) {
+			$list[]     = array( 'path' => $p ) + self::file( $bytes );
+			$sums[ $p ] = hash( 'sha256', $bytes );
+		}
+		$abs    = WP_CONTENT_DIR . '/' . $path;
+		$expect = is_dir( $abs ) ? OwnCode::hash( $abs )['hash'] : 'absent';
+		return array( 'n' => $n, 'root' => 'content', 'path' => $path, 'op' => $op, 'expect' => $expect ) + ( 'remove' === $op ? array() : array( 'hash' => Manifest::hash( $sums ), 'files' => $list ) );
+	}
+
+	/** Units' bytes for a code change's files: "n.f" => bytes. */
+	private static function code_bytes( int $n, array $files ): array {
+		$out = array();
+		foreach ( array_values( $files ) as $f => $bytes ) {
+			$out[ "{$n}.{$f}" ] = $bytes;
+		}
+		return $out;
 	}
 
 	/**
@@ -661,5 +695,34 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'busy', $inner );
 		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
 		$this->assertNull( $this->lease_now() );
+	}
+
+	/* ------------------------------------------------------------------------------------------ code */
+
+	public function test_a_code_folder_added_replaced_and_removed_is_each_applied_and_reversed(): void {
+		$mu    = WP_CONTENT_DIR . '/mu-plugins';
+		$had   = is_dir( $mu );
+		$files = array( 'new.php' => "<?php // new\n", 'inc/deep/x.php' => "<?php // x\n" );
+		foreach ( array(
+			'add'     => array( 'plugins/mw-test-new', $files ),
+			'add mu'  => array( 'mu-plugins/mw-test-mu', $files ),
+			'replace' => array( 'plugins/' . self::ACME, $this->acme_v2() ),
+			'remove'  => array( 'plugins/' . self::ACME, array() ),
+		) as $what => [ $path, $bytes ] ) {
+			$before = $this->state();
+			$was    = is_dir( WP_CONTENT_DIR . "/{$path}" ) ? OwnCode::hash( WP_CONTENT_DIR . "/{$path}" )['hash'] : 'absent';
+			$op     = explode( ' ', $what )[0];
+			$change = $this->code_op( 1, $path, $op, $bytes );
+			$id     = $this->release( array( 'code' => array( $change ) ), self::code_bytes( 1, $bytes ) );
+			$got    = $this->ok( 'release.apply', array( 'release' => $id ) );
+			$this->assertSame( 'applied', $got['state'], "{$what}: " . wp_json_encode( $got ) );
+			$this->assertSame( 'remove' === $op ? 'absent' : $change['hash'], is_dir( WP_CONTENT_DIR . "/{$path}" ) ? OwnCode::hash( WP_CONTENT_DIR . "/{$path}" )['hash'] : 'absent', "{$what}: applied" );
+			$this->assertSame( array( 1 => 'reversed' ), $this->undo( $id ), $what );
+			$this->assertSame( $was, is_dir( WP_CONTENT_DIR . "/{$path}" ) ? OwnCode::hash( WP_CONTENT_DIR . "/{$path}" )['hash'] : 'absent', "{$what}: reversed" );
+			$this->assertSame( $before, $this->state(), $what );
+			$this->assertEmpty( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ), "{$what}: nothing hidden left among the plugins" );
+		}
+		$this->assertSame( $had, is_dir( $mu ), 'a content folder the add made is removed with it' );
+		$this->assertDirectoryDoesNotExist( WP_CONTENT_DIR . '/plugins/mw-test-new' );
 	}
 }

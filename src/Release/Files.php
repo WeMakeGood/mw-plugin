@@ -222,14 +222,15 @@ final class Files {
 
 	/**
 	 * Assembles a code folder beside its target from the release's pushed files, and checks it against its hash.
-	 * Returns the hidden folder's path.
+	 * Returns the hidden folder's path. The target's own missing parent folders are made first ($made: as parents()
+	 * says), never the target itself, which is moved in whole.
 	 *
 	 * @param array<int, array{path: string, sha256: string, mode: string}> $files
 	 * @param \Closure $unit fn( int $f ): string, where file f of this change was pushed.
 	 */
-	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null ): string {
+	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null, ?array &$made = null ): string {
 		$parent = dirname( "{$root}/{$rel}" );
-		self::parents( $root, $rel . '/x', $n );
+		$made   = self::parents( $root, $rel, $n );
 		$new = "{$parent}/.mw-new-{$n}-" . bin2hex( random_bytes( 6 ) );
 		if ( ! @mkdir( $new, 0755 ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new Failure( 'write_failed', "Change {$n}: a folder for its code couldn't be made." );

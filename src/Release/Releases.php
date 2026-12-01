@@ -205,6 +205,11 @@ final class Releases {
 		} );
 	}
 
+	/** A release's manifest, as it was kept. */
+	public static function manifest( Store $store, array $r ): array {
+		return (array) json_decode( (string) $r['manifest'], true );
+	}
+
 	/** The Managed Word plugin's own folder as "root:path" (the innermost root holding it), which no release changes. */
 	public static function own_plugin(): string {
 		$mine = (string) realpath( Plugin::dir() );

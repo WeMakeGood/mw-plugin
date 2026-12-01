@@ -244,7 +244,8 @@ final class Apply {
 			}
 			$abs  = "{$root}/{$path}";
 			$kept = null;
-			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker() );
+			$made = array();
+			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker(), $made );
 			$any  = true;
 			$this->tick( true ); // still the release's, just before it swaps the folder
 			if ( 'add' !== $c['op'] ) {
@@ -258,10 +259,11 @@ final class Apply {
 						@rename( $kept, $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- the old folder back where it was
 					}
 					PrivateDir::remove_tree( $new );
+					Files::unmake( $root, $made );
 					throw $e;
 				}
 			}
-			$this->mark( $n, 'applied', array( 'hash' => 'remove' === $c['op'] ? 'absent' : (string) $c['hash'], 'kept' => null === $kept ? null : basename( $kept ) ) );
+			$this->mark( $n, 'applied', array( 'hash' => 'remove' === $c['op'] ? 'absent' : (string) $c['hash'], 'kept' => null === $kept ? null : basename( $kept ), 'made' => $made ) );
 		}
 		if ( $any ) {
 			Files::opcache();
@@ -427,6 +429,8 @@ final class Apply {
 				return "Change {$n}: the folder it replaced wasn't kept, so it can't be put back.";
 			}
 			Files::move_in( $kept, $abs, $n );
+		} else {
+			Files::unmake( $root, is_array( $p['after'] ) ? (array) ( $p['after']['made'] ?? array() ) : array() ); // the folders an add made, when empty
 		}
 		return Files::code_state( $root, $path, $this->private, $this->ticker() ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
 	}
