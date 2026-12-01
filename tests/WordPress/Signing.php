@@ -28,7 +28,7 @@ trait Signing {
 	/** Links the site for care, with keys for care and the pull's three callers. */
 	protected function link(): void {
 		$ids  = array( 'care' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'staging' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'backups' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'hosting' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WT' );
-		$ops  = array( 'care' => array( 'site.link', 'key.create', 'key.delete', 'site.get' ), 'staging' => array( 'site.get', 'pull.create', 'pull.get', 'pull.delete', 'drift.get', 'reservation.create', 'release.create', 'release.get', 'release.apply', 'release.reverse' ), 'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create' ), 'hosting' => array( 'site.link', 'pull.create', 'pull.get', 'pull.delete' ) );
+		$ops  = array( 'care' => array( 'site.link', 'key.create', 'key.delete', 'site.get' ), 'staging' => array( 'site.get', 'pull.create', 'pull.get', 'pull.delete', 'drift.get', 'reservation.create', 'release.create', 'release.get', 'release.apply' ), 'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create' ), 'hosting' => array( 'site.link', 'pull.create', 'pull.get', 'pull.delete' ) );
 		$keys = array();
 		foreach ( $ids as $caller => $id ) {
 			$this->callers[ $caller ] = array( 'key' => $id ) + $this->pair();

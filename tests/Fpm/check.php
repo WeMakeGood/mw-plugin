@@ -3,7 +3,7 @@
  * Run by bin/check-fpm inside WordPress (WP-CLI), against the same site served by nginx and PHP-FPM: links the site,
  * asks for a pull over HTTP, and checks the answer came while the pull was still running, then that the pull finished
  * after it and streams. Then a release: made, its file pushed through stream.php (SHORTINIT) and the fallback route,
- * applied and reversed, all over HTTP. Exits non-zero on the first failure.
+ * applied, and undone by a second release, all over HTTP. Exits non-zero on the first failure.
  */
 
 use ManagedWord\Plugin\Link;
@@ -42,7 +42,7 @@ $staging = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX' ) + $pair();
 $keys    = array(
 	array( 'key' => $care['key'], 'caller' => 'care', 'public' => $care['public'], 'ops' => array( 'site.link', 'site.get' ) ),
 	array( 'key' => $backups['key'], 'caller' => 'backups', 'public' => $backups['public'], 'ops' => array( 'pull.create', 'pull.get', 'pull.delete' ) ),
-	array( 'key' => $staging['key'], 'caller' => 'staging', 'public' => $staging['public'], 'ops' => array( 'release.create', 'release.get', 'release.apply', 'release.reverse' ) ),
+	array( 'key' => $staging['key'], 'caller' => 'staging', 'public' => $staging['public'], 'ops' => array( 'release.create', 'release.get', 'release.apply' ) ),
 );
 $GLOBALS['wpdb']->query( 'DELETE FROM ' . $GLOBALS['wpdb']->prefix . 'mw_keys' ); // an earlier run's keys and link
 delete_option( Link::OPTION );
@@ -102,8 +102,12 @@ echo "push through stream.php and the fallback route: complete\n";
 $file = wp_upload_dir( null, false )['basedir'] . '/' . $path;
 clearstatcache();
 is_file( $file ) && hash_file( 'sha256', $file ) === hash( 'sha256', $bytes ) || $fail( 'the released file is not in place, whole' );
-[ $code, $back, , $raw ] = $send( 'release.reverse', array( 'release' => $rel ), $staging );
-'reversed' === ( $back['result']['state'] ?? '' ) || $fail( "release.reverse answered {$code}: {$raw}" );
+// Undone as a new release (undoing a live release is a release like any other): the file deleted.
+$undo = \ManagedWord\Plugin\Ids::make( 'rel' );
+[ $code, , , $raw ] = $send( 'release.create', array( 'release' => $undo, 'manifest' => array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => $path, 'op' => 'delete', 'expect' => array( 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ) ) ) ) ) ), $staging );
+200 === $code || $fail( "the undo's release.create answered {$code}: {$raw}" );
+[ $code, $back, , $raw ] = $send( 'release.apply', array( 'release' => $undo ), $staging );
+'applied' === ( $back['result']['state'] ?? '' ) || $fail( "the undo's release.apply answered {$code}: {$raw}" );
 clearstatcache();
-is_file( $file ) && $fail( 'the reversed file is still there' );
-echo "release.apply and release.reverse under PHP-FPM: applied, then reversed\nOK\n";
+is_file( $file ) && $fail( 'the undone file is still there' );
+echo "release.apply under PHP-FPM: applied, then undone by a new release\nOK\n";

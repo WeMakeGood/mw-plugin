@@ -1,13 +1,18 @@
 <?php
 /**
- * Releases: Staging's changes, rebased onto live as it is now, applied to live and reversed (the agreed design:
- * Design/System.md, Managed Word Plugin, and the agreed structures). Six operations, for Staging only:
+ * Releases: Staging's changes, rebased onto live as it is now, applied to live (the agreed design: Design/System.md,
+ * Managed Word Plugin, and the agreed structures). Five operations, for Staging only:
  *   drift.get           what live holds now for the rows, files and own code a rebase needs (Drift)
  *   reservation.create  the IDs a release's new rows need, set aside (Reservations)
  *   release.create      a release and its manifest (Manifest), kept, with a token to push its files (Push)
- *   release.get         its state, each change's, why it failed or was refused, and how far its push got
+ *   release.get         its state, each change's with what it found and left, why it failed or was refused, how far
+ *                       its push got; and, asked, a token to read what it kept through the stream
  *   release.apply       applies it (Apply), under the site's lease
- *   release.reverse     undoes it, change by change, leaving whatever live changed since (Apply::reverse)
+ *
+ * Undoing a release once it's live is a new release (Chris, 2026-12-01): Staging builds it from what the plugin kept
+ * (release.get's before and after, the kept files through the stream), rebases it onto live and has it approved like
+ * any other. The plugin reverses a release itself only when its own apply fails after the commit, or stops part-way
+ * (Recovery), change by change (Apply::reverse).
  *
  * A release's ID (rel_ and a UUIDv7) is Staging's. release.create with the same ID and the same manifest answers the
  * release already made (with a new push token, the one before stopping); another manifest under that ID is refused as
@@ -57,9 +62,8 @@ final class Releases {
 		$ops->add( 'drift.get', $staging, static fn( array $a, array $r ): array => self::drift( $a ) );
 		$ops->add( 'reservation.create', $staging, static fn( array $a, array $r ): array => self::reserve( $a, (string) $r['key'] ) );
 		$ops->add( 'release.create', $staging, static fn( array $a, array $r ): array => self::create( $a, (string) $r['key'] ) );
-		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'] ) );
+		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'], (int) ( $a['from'] ?? 0 ), ! empty( $a['read_token'] ) ) );
 		$ops->add( 'release.apply', $staging, static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'] ) );
-		$ops->add( 'release.reverse', $staging, static fn( array $a, array $r ): array => self::reverse( (string) $a['release'], (string) $r['key'] ) );
 		add_action( self::CRON, array( self::class, 'cleanup' ) );
 		add_action( 'init', static function (): void {
 			if ( ! wp_next_scheduled( self::CRON ) ) {
@@ -283,12 +287,55 @@ final class Releases {
 		return $out;
 	}
 
-	public static function get( string $id, string $key ): array {
-		return self::with( static fn( Db $db, Store $store, Rows $rows ): array => self::report( $store, self::mine( $store, $id, $key ) ) );
+	/** The most of a release.get answer's changes, in bytes of JSON, before it pages (next says where to go on from). */
+	const PAGE_BYTES = 1048576;
+
+	/** States in which a release has kept what it replaced, so its kept files can be read. */
+	const KEPT_STATES = array( 'applied', 'failed', 'reversed', 'partly_reversed' );
+
+	public static function get( string $id, string $key, int $from = 0, bool $read = false ): array {
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $from, $read ): array {
+			$r   = self::mine( $store, $id, $key );
+			$out = self::report( $store, $r, $from );
+			if ( $read && in_array( $r['state'], self::KEPT_STATES, true ) ) {
+				$token = bin2hex( random_bytes( 32 ) ); // replaces any before it
+				$store->set( $id, array( 'read_token_hash' => hash( 'sha256', $token ) ) );
+				$out['read_token'] = $token;
+			}
+			return $out;
+		} );
 	}
 
-	/** A release as release.get answers it. */
-	public static function report( Store $store, array $r ): array {
+	/**
+	 * What a change found (before) and left (after), as release.get gives them: a row's fingerprint and stored values;
+	 * a file's size, SHA-256 and mode, and whether the plugin kept the file it replaced (readable through the stream);
+	 * a code folder's own-code hash, and whether the folder it replaced is kept; or absent. Never a path.
+	 */
+	private static function values( string $id, array $c, $v, bool $before ): ?array {
+		if ( ! is_array( $v ) ) {
+			return null;
+		}
+		if ( isset( $v['absent'] ) ) {
+			return array( 'absent' => true );
+		}
+		$dir = self::dir( $id, false );
+		if ( 'row' === $c['kind'] ) {
+			return array( 'fingerprint' => (string) $v['fingerprint'], 'values' => (object) (array) $v['values'] );
+		}
+		if ( 'file' === $c['kind'] ) {
+			return array( 'size' => (int) $v['size'], 'sha256' => (string) $v['sha256'], 'mode' => (string) ( $v['mode'] ?? '0644' ) ) + ( $before ? array( 'kept' => is_file( "{$dir}/kept/{$c['n']}" ) ) : array() );
+		}
+		if ( 'absent' === ( $v['hash'] ?? '' ) ) {
+			return array( 'absent' => true );
+		}
+		return array( 'hash' => (string) $v['hash'] ) + ( $before ? array( 'kept' => is_dir( "{$dir}/kept/{$c['n']}" ) ) : array() );
+	}
+
+	/**
+	 * A release as release.get answers it. With $from (release.get), each change from n = $from on carries what it found
+	 * and left, a page at a time (next: the n to ask from for the rest); without (an apply's answer), states only.
+	 */
+	public static function report( Store $store, array $r, ?int $from = null ): array {
 		$id  = (string) $r['release_id'];
 		$out = array( 'release' => $id, 'state' => (string) $r['state'], 'created' => gmdate( 'c', (int) strtotime( $r['created'] . ' UTC' ) ) );
 		if ( null !== $r['finished'] ) {
@@ -305,8 +352,21 @@ final class Releases {
 			$out['refusals'] = $refusals;
 		}
 		$out['changes'] = array();
+		$bytes          = 0;
 		foreach ( $store->changes( $id ) as $c ) {
-			$out['changes'][] = array( 'n' => $c['n'], 'kind' => $c['kind'], 'target' => $c['target'], 'state' => $c['state'] ) + ( null === $c['why'] ? array() : array( 'why' => (string) $c['why'] ) );
+			if ( null !== $from && $c['n'] < $from ) {
+				continue;
+			}
+			$entry = array( 'n' => $c['n'], 'kind' => $c['kind'], 'target' => $c['target'], 'state' => $c['state'] ) + ( null === $c['why'] ? array() : array( 'why' => (string) $c['why'] ) );
+			if ( null !== $from ) {
+				$entry += array_filter( array( 'before' => self::values( $id, $c, $c['before'], true ), 'after' => self::values( $id, $c, $c['after'], false ) ), static fn( $v ) => null !== $v );
+				$bytes += strlen( Out::json( $entry ) );
+				if ( $out['changes'] && $bytes > self::PAGE_BYTES ) {
+					$out['next'] = $c['n'];
+					break;
+				}
+			}
+			$out['changes'][] = $entry;
 		}
 		if ( 'created' === $r['state'] ) {
 			$dir   = self::dir( $id, false ) . '/in';
@@ -436,47 +496,6 @@ final class Releases {
 	 */
 	public static function finish( Store $store, string $id, string $from, array $fields ): bool {
 		return $store->set( $id, $fields + array( 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null, 'holder' => null ), array( $from ) );
-	}
-
-	public static function reverse( string $id, string $key ): array {
-		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		ignore_user_abort( true );
-		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
-			$r = self::mine( $store, $id, $key );
-			if ( in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
-				throw new Refusal( 'busy', "The release is {$r['state']}." );
-			}
-			if ( ! in_array( $r['state'], array( 'applied', 'partly_reversed' ), true ) ) {
-				throw new Refusal( 'release_state', "The release is {$r['state']}: only an applied release is reversed." );
-			}
-			$lease  = Lease::wordpress();
-			$holder = Lease::holder( $id );
-			$lease->take( $holder, 'release.reverse', Apply::LEASE, time() );
-			update_option( self::ACTIVE, $id, true );
-			if ( ! $store->set( $id, array( 'state' => 'reversing', 'holder' => $holder ), array( (string) $r['state'] ) ) ) {
-				delete_option( self::ACTIVE );
-				$lease->release( $holder );
-				throw new Refusal( 'busy', 'The release is being reversed by another request.' );
-			}
-			$manifest = (array) json_decode( (string) $r['manifest'], true );
-			$apply    = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), self::dir( $id, false ), self::private(), $lease, $holder );
-			try {
-				$n = $apply->reverse();
-			} catch ( \Throwable $e ) {
-				if ( 'lease_lost' !== Failure::code( $e ) ) {
-					$store->set( $id, array( 'why' => substr( 'Reversing it failed: ' . self::why( $e ) . ' The next run tries again.', 0, 900 ) ), array( 'reversing' ) );
-					$lease->release( $holder ); // still marked active: Recovery finishes it
-				}
-				Changes::raise();
-				return self::report( $store, (array) $store->release( $id ) );
-			}
-			After::run( (array) ( $manifest['after'] ?? array() ) );
-			Changes::raise();
-			if ( self::finish( $store, $id, 'reversing', array( 'state' => $n['changed_since'] ? 'partly_reversed' : 'reversed' ) ) ) {
-				self::done( $lease, $holder, $id );
-			}
-			return self::report( $store, (array) $store->release( $id ) );
-		} );
 	}
 
 	/** The release is no longer active; this process's lease is given up. */

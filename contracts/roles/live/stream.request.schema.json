@@ -2,11 +2,10 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/stream.request/v1",
 	"title": "stream.request",
-	"description": "What a stream answer is asked for: POST {plugin}/stream.php (or the fallback POST /wp-json/managedword/v1/stream) with the pull's token in X-MW-Token and this as the body. list pull is the pull's outputs, by index in this order: 0 database.sql.gz, 1 fingerprints.json, 2 manifest.json, 3 files.json; list files is the entries of the pull's files.json, by index, each found only under its named root. want is at most 100 index ranges, inclusive (all of the list when absent). from is where to resume, as the last answer's more frame said. seconds is the time budget (30 when absent, at most 120, and inside the host's own limit); the caller halves it after a failure, never below 5. A path is never taken from a request. part_max is the most bytes one part may carry (at least 256 KiB, at most and by default 16 MiB): a caller on a slow link asks for smaller parts, so each part, and the time budget's checks between them, come sooner.",
+	"description": "What a stream answer is asked for: POST {plugin}/stream.php (or the fallback POST /wp-json/managedword/v1/stream) with the pull's token in X-MW-Token and this as the body. list pull is the pull's outputs, by index in this order: 0 database.sql.gz, 1 fingerprints.json, 2 manifest.json, 3 files.json; list files is the entries of the pull's files.json, by index, each found only under its named root. want is at most 100 index ranges, inclusive (all of the list when absent). from is where to resume, as the last answer's more frame said. seconds is the time budget (30 when absent, at most 120, and inside the host's own limit); the caller halves it after a failure, never below 5. A path is never taken from a request. part_max is the most bytes one part may carry (at least 256 KiB, at most and by default 16 MiB): a caller on a slow link asks for smaller parts, so each part, and the time budget's checks between them, come sooner. A release's kept files (what its file changes replaced) are read with the read token release.get gave: release names it (in place of pull), list is kept, and entry i is change i's kept file; a change that kept none is answered as gone.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
-		"pull",
 		"list"
 	],
 	"properties": {
@@ -17,7 +16,8 @@
 		"list": {
 			"enum": [
 				"pull",
-				"files"
+				"files",
+				"kept"
 			]
 		},
 		"want": {
@@ -66,6 +66,53 @@
 			"type": "integer",
 			"minimum": 262144,
 			"maximum": 16777216
+		},
+		"release": {
+			"type": "string",
+			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
 		}
-	}
+	},
+	"oneOf": [
+		{
+			"required": [
+				"pull"
+			],
+			"properties": {
+				"pull": true,
+				"list": {
+					"enum": [
+						"pull",
+						"files"
+					]
+				}
+			},
+			"not": {
+				"required": [
+					"release"
+				],
+				"properties": {
+					"release": true
+				}
+			}
+		},
+		{
+			"required": [
+				"release"
+			],
+			"properties": {
+				"release": true,
+				"list": {
+					"const": "kept"
+				}
+			},
+			"not": {
+				"required": [
+					"pull"
+				],
+				"properties": {
+					"pull": true
+				}
+			}
+		}
+	]
 }

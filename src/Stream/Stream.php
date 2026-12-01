@@ -23,6 +23,9 @@
  * answered changed in place of the part's sum, so a torn read is never delivered as complete. Times are whole
  * seconds, as PHP gives them: a write in the same second as the check, that leaves the size unchanged, can't be seen. A pull made before the site's change mark moved (Changes) is refused as site_changed.
  *
+ * A release's kept files (what its file changes replaced) are read the same way, with the read token release.get
+ * gave: list "kept", entry i being change i's kept file, found only in that release's own kept folder, by its number.
+ *
  * An answer: the line "MWSTREAM 1", then frames, each one line of JSON:
  *   {"part":{list,i,path,size,mtime,mode,offset,length}}, then exactly length raw bytes, then {"sum":{"crc32":…}};
  *   {"gone":{list,i}} for an entry no longer there; {"changed":{list,i}} for one no longer as listed (and after a part
@@ -124,8 +127,15 @@ final class Stream {
 		if ( ! is_array( $req ) || array_is_list( $req ) && $req ) {
 			return 'The body is not a JSON object.';
 		}
-		if ( array_diff( array_keys( $req ), array( 'pull', 'list', 'want', 'from', 'seconds', 'part_max' ) ) ) {
-			return 'Only pull, list, want, from, seconds and part_max are understood.';
+		if ( array_diff( array_keys( $req ), array( 'pull', 'release', 'list', 'want', 'from', 'seconds', 'part_max' ) ) ) {
+			return 'Only pull or release, list, want, from, seconds and part_max are understood.';
+		}
+		if ( isset( $req['release'] ) ) {
+			if ( isset( $req['pull'] ) || ! is_string( $req['release'] ) || ! preg_match( '/^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$/', $req['release'] ) || 'kept' !== ( $req['list'] ?? null ) ) {
+				return 'A release is read as list "kept", and names no pull.';
+			}
+			$req['pull'] = 'pull_00000000000000000000000000'; // the checks below are the same
+			$req['list'] = 'pull';
 		}
 		if ( isset( $req['part_max'] ) && ( ! is_int( $req['part_max'] ) || $req['part_max'] < self::PART_MIN || $req['part_max'] > self::PART_MAX ) ) {
 			return 'part_max is a whole number of bytes, from ' . self::PART_MIN . ' to ' . self::PART_MAX . '.';
@@ -187,6 +197,21 @@ final class Stream {
 			$this->refuse( 400, 'malformed', $bad );
 			return;
 		}
+		if ( isset( $req['release'] ) ) {
+			$r = $wpdb->get_row( $wpdb->prepare( 'SELECT state, read_token_hash FROM ' . $wpdb->prefix . 'mw_release_list WHERE release_id = %s', $req['release'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+			if ( ! is_array( $r ) || null === $r['read_token_hash'] || ! hash_equals( (string) $r['read_token_hash'], hash( 'sha256', $token ) ) ) {
+				$this->refuse( 403, 'bad_token', 'No release has this token.' );
+				return;
+			}
+			$base = PrivateDir::path( false );
+			$dir  = '' === $base ? '' : "{$base}/release-{$req['release']}/kept";
+			if ( '' === $dir || ! is_dir( $dir ) || is_link( $dir ) ) {
+				$this->refuse( 403, 'not_ready', "The release's kept files are gone." );
+				return;
+			}
+			$this->send( $req, $dir, array() );
+			return;
+		}
 		$p = $wpdb->get_row( $wpdb->prepare( 'SELECT state, token_hash, root, change_mark FROM ' . Schema::pulls() . ' WHERE pull_id = %s', $req['pull'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( ! is_array( $p ) || null === $p['token_hash'] || ! hash_equals( (string) $p['token_hash'], hash( 'sha256', $token ) ) ) {
 			$this->refuse( 403, 'bad_token', $no_token ); // the same answer whether the pull isn't there or the token isn't its
@@ -213,7 +238,10 @@ final class Stream {
 	 */
 	public function send( array $req, string $dir, array $roots ): void {
 		$list = (string) $req['list'];
-		if ( 'pull' === $list ) {
+		if ( 'kept' === $list ) {
+			$index = null;
+			$count = 1 + max( array_merge( array( -1 ), array_map( 'intval', array_filter( (array) scandir( $dir ), 'ctype_digit' ) ) ) );
+		} elseif ( 'pull' === $list ) {
 			$index = null;
 			$count = count( Pull::OUTPUTS );
 		} else {
@@ -243,7 +271,11 @@ final class Stream {
 					$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
 					return;
 				}
-				if ( 'pull' === $list ) {
+				if ( 'kept' === $list ) {
+					$entry = array( null, (string) $i, null, null );
+					$abs   = "{$dir}/{$i}";
+					$abs   = is_file( $abs ) && ! is_link( $abs ) ? $abs : null;
+				} elseif ( 'pull' === $list ) {
 					$entry = array( null, Pull::OUTPUTS[ $i ], null, null );
 					$abs   = "{$dir}/" . Pull::OUTPUTS[ $i ];
 					$abs   = is_file( $abs ) && ! is_link( $abs ) ? $abs : null;
@@ -261,7 +293,7 @@ final class Stream {
 					$this->frame( 'gone', $base );
 					continue;
 				}
-				$named = 'pull' === $list ? array( 'path' => $entry[1] ) : array( 'root' => $entry[0], 'path' => $entry[1] );
+				$named = 'files' !== $list ? array( 'path' => $entry[1] ) : array( 'root' => $entry[0], 'path' => $entry[1] );
 				clearstatcache();
 				if ( 'files' === $list && str_ends_with( (string) FileList::bytes( $entry[1] ), '/' ) ) { // an empty folder: a part of length 0, so the receiver makes it
 					if ( null === Layout::resolve( (string) $root, (string) $rel ) || ! is_dir( $abs ) ) {

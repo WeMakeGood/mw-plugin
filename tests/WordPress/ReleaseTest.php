@@ -354,15 +354,8 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$again = $this->ok( 'release.apply', array( 'release' => $id ) );
 		$this->assertSame( 'applied', $again['state'], 'applying again answers as it stands' );
 
-		$mark = Changes::mark();
-		$back = $this->ok( 'release.reverse', array( 'release' => $id ) );
-		$this->assertSame( 'reversed', $back['state'], wp_json_encode( $back ) );
-		$this->assertSame( array_fill( 0, 9, 'reversed' ), array_column( $back['changes'], 'state' ) );
+		$this->assertSame( array_fill( 1, 9, 'reversed' ), $this->undo( $id ), 'the plugin\'s own reversal (a failure after the commit, Recovery)' );
 		$this->assertSame( $before, $this->state(), 'rows, files, modes and the plugin folder exactly as before' );
-		$this->assertNotSame( $mark, Changes::mark() );
-		$this->assertNull( Lease::wordpress()->held( time() ) );
-		[ $status, $no ] = $this->op( 'release.reverse', array( 'release' => $id ) );
-		$this->assertSame( array( 409, 'release_state' ), array( $status, $no['refused'] ) );
 	}
 
 	public function test_a_write_on_live_to_a_row_the_release_holds_waits_and_lands_after_it(): void {
@@ -386,8 +379,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$c = $this->db();
 		$this->assertSame( array( 'From the release', 'from live' ), $c->query( "SELECT post_title, post_excerpt FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row(), 'both stand: the live write landed after the release, not under it' );
 		$c->close();
-		$back = $this->ok( 'release.reverse', array( 'release' => $id ) );
-		$this->assertSame( array( 'partly_reversed', 'changed_since' ), array( $back['state'], $back['changes'][0]['state'] ), 'the row live changed after the release is left' );
+		$this->assertSame( array( 1 => 'changed_since' ), $this->undo( $id ), 'the row live changed after the release is left' );
 	}
 
 	public function test_a_row_changed_since_the_rebase_refuses_the_whole_release_and_nothing_changes(): void {
@@ -519,11 +511,9 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
 		$this->live( "UPDATE {$wpdb->prefix}posts SET post_title = 'Edited on live after' WHERE ID = {$this->post}" );
 		file_put_contents( "{$this->uploads}/keep.txt", "replaced on live after\n" );
-		$back = $this->ok( 'release.reverse', array( 'release' => $id ) );
-		$this->assertSame( 'partly_reversed', $back['state'] );
-		$states = array_column( $back['changes'], 'state', 'n' );
+		$states = $this->undo( $id );
 		$this->assertSame( array( 1 => 'changed_since', 2 => 'reversed', 3 => 'reversed', 4 => 'reversed', 5 => 'reversed', 6 => 'reversed', 7 => 'changed_since', 8 => 'reversed', 9 => 'reversed' ), $states );
-		$this->assertStringContainsString( 'changed on live since the release', $back['changes'][0]['why'] );
+		$this->assertStringContainsString( 'changed on live since the release', $this->ok( 'release.get', array( 'release' => $id ) )['changes'][0]['why'] );
 		$c = $this->db();
 		$this->assertSame( 'Edited on live after', $c->query( "SELECT post_title FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row()[0], 'live\'s later edit stands' );
 		$c->close();
@@ -792,5 +782,63 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		exec( 'rm -rf ' . escapeshellarg( $this->acme ) );
 		$this->assertSame( array( 1 => 'changed_since' ), $this->undo( $id ) );
 		$this->assertDirectoryDoesNotExist( $this->acme, 'live removed it: it stays removed' );
+	}
+
+	/* ------------------------------------------------------------------------------------------ undo */
+
+	/** Reads kept files through the stream out: [ n => bytes ]. */
+	private function kept( string $id, string $token, array $want ): array {
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$out = '';
+		( new \ManagedWord\Plugin\Stream\Stream( static function ( int $s ): void {}, static function ( string $b ) use ( &$out ): void {
+			$out .= $b;
+		} ) )->serve( (string) wp_json_encode( array( 'release' => $id, 'list' => 'kept', 'want' => $want ) ), $token );
+		$reader = new \ManagedWord\Tests\Support\StreamReader();
+		$this->assertSame( array( 'end' ), $reader->read( $out ), substr( $out, 0, 300 ) );
+		foreach ( $reader->lines as $line ) {
+			$this->assertTrue( Contracts::get()->check( 'roles/live/stream.frame', json_decode( $line ) )['ok'], $line );
+		}
+		$got = array();
+		foreach ( $reader->files as $path => $bytes ) {
+			$got[ (int) $path ] = $bytes;
+		}
+		return $got;
+	}
+
+	/** Undoing a live release is a new release, built from what the plugin kept (Chris, 2026-12-01). */
+	public function test_an_undo_is_a_new_release_built_from_what_was_kept(): void {
+		global $wpdb;
+		[ $status, $no ] = $this->op( 'release.reverse', array( 'release' => $this->id() ) );
+		$this->assertSame( array( 400, 'unknown_op' ), array( $status, $no['refused'] ), 'no operation reverses a live release' );
+		$id   = $this->id();
+		$mode = sprintf( '%04o', fileperms( "{$this->uploads}/keep.txt" ) & 0777 );
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
+
+		$got = $this->ok( 'release.get', array( 'release' => $id, 'read_token' => true ) );
+		$by  = array_column( $got['changes'], null, 'n' );
+		$this->assertSame( 'Our hours', $by[1]['before']['values']['post_title'] );
+		$this->assertSame( 'Our winter hours', $by[1]['after']['values']['post_title'] );
+		$this->assertSame( array( 'absent' => true ), $by[2]['before'], 'an insert found nothing' );
+		$this->assertSame( array( 'size' => 14, 'sha256' => hash( 'sha256', "the old flyer\n" ), 'mode' => $mode, 'kept' => true ), $by[7]['before'] );
+		$this->assertSame( array( 'size' => 22, 'sha256' => hash( 'sha256', "the new flyer, larger\n" ), 'mode' => '0664' ), $by[7]['after'] );
+		$this->assertSame( array( 'hash' => $manifest['code'][0]['expect'], 'kept' => true ), $by[9]['before'] );
+		$this->assertMatchesRegularExpression( '/^[0-9a-f]{64}$/', $got['read_token'] );
+		$page = $this->ok( 'release.get', array( 'release' => $id, 'from' => 7 ) );
+		$this->assertSame( array( 7, 8, 9 ), array_column( $page['changes'], 'n' ), 'a page from a change on' );
+		$this->assertArrayNotHasKey( 'read_token', $page, 'a read token only when asked' );
+
+		$kept = $this->kept( $id, $got['read_token'], array( array( 7, 8 ) ) );
+		$this->assertSame( array( 7 => "the old flyer\n", 8 => "last year's menu\n" ), $kept, 'what the release replaced, byte for byte' );
+
+		// Staging builds the undo from that, rebased onto live as it is now, and it's applied like any release.
+		$undo = $this->release( array(
+			'rows'  => array( array( 'n' => 1, 'table' => 'posts', 'key' => (string) $this->post, 'op' => 'update', 'expect' => $by[1]['after']['fingerprint'], 'values' => array_intersect_key( $by[1]['before']['values'], array( 'post_title' => 1, 'post_content' => 1 ) ) ) ),
+			'files' => array( array( 'n' => 2, 'root' => 'uploads', 'path' => 'mw-release-test/keep.txt', 'op' => 'put', 'expect' => array( 'size' => 22, 'sha256' => $by[7]['after']['sha256'] ) ) + self::file( $kept[7], $by[7]['before']['mode'] ) ),
+		), array( '2' => $kept[7] ) );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $undo ) )['state'] );
+		$this->assertSame( 'Our hours', $this->db()->query( "SELECT post_title FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row()[0] );
+		$this->assertSame( "the old flyer\n", file_get_contents( "{$this->uploads}/keep.txt" ) );
 	}
 }

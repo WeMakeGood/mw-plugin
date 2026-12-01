@@ -1,0 +1,17 @@
+{
+	"release": "rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ",
+	"state": "applied",
+	"created": "2026-12-01T18:00:00+00:00",
+	"changes": [
+		{
+			"n": 1,
+			"kind": "file",
+			"target": "uploads:a.jpg",
+			"state": "applied",
+			"before": {
+				"size": 14,
+				"path": "/srv/www/a.jpg"
+			}
+		}
+	]
+}

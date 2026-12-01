@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/release.get.request/v1",
 	"title": "release.get.request",
-	"description": "Reads a release: its state, each change's, why it failed or was refused, and (while it's created) how far its push got. Only the key that made the release may; any other is told there is no such release (unknown_release).",
+	"description": "Reads a release: its state, each change's, why it failed or was refused, and (while it's created) how far its push got. Only the key that made the release may; any other is told there is no such release (unknown_release). Each change comes with what it found (before) and left (after), from change n = from on (0 when absent), a page at a time: an answer's next says the n to ask from for the rest. read_token asks for a token to read what the release kept (the files its changes replaced) through the stream, as list kept: given once the release has been applied, it replaces any token given before. Undoing a live release is a new release Staging builds from these.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -12,6 +12,13 @@
 		"release": {
 			"type": "string",
 			"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"from": {
+			"type": "integer",
+			"minimum": 0
+		},
+		"read_token": {
+			"type": "boolean"
 		}
 	}
 }
