@@ -40,9 +40,12 @@ final class Export {
 
 	/**
 	 * The plugin's own rows that never travel: the lease, used one-use values, a waiting link code, where its private
-	 * folder is, and the site's change mark (Changes).
+	 * folder is, the site's change mark (Changes), and the release applying now (Release\Releases::ACTIVE).
 	 */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_nonce_.*)$/';
+	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_nonce_.*)$/';
+
+	/** The plugin's own tables whose rows never travel (a pull's records, a release's): each comes as structure only. */
+	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations' );
 
 	/**
 	 * @param array{tables?: string[], columns?: array<string,string[]>} $leave_out Table names without the prefix.
@@ -267,7 +270,7 @@ final class Export {
 		$name    = substr( $table, strlen( $this->prefix ) );
 		$columns = $this->columns( $table );
 		$key     = $this->key( $table, $columns );
-		$only    = in_array( $name, (array) ( $this->leave_out['tables'] ?? array() ), true ) || 'mw_pulls' === $name;
+		$only    = in_array( $name, (array) ( $this->leave_out['tables'] ?? array() ), true ) || in_array( $name, self::OWN_TABLES, true );
 		if ( null !== $gz ) {
 			$create = $this->all( 'SHOW CREATE TABLE ' . Sql::name( $table ), MYSQLI_NUM )[0][1];
 			$gz->write( "\nDROP TABLE IF EXISTS " . Sql::name( $table ) . ";\n{$create};\n" );

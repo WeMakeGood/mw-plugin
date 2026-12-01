@@ -1,7 +1,7 @@
 <?php
 /**
- * The stream's fallback route, POST /wp-json/managedword/v1/stream: the same answer as stream.php, for a host that
- * refuses direct requests to plugin files. It pays WordPress's full start once per request, which stream.php avoids.
+ * The stream's fallback route, POST /wp-json/managedword/v1/stream: the same answer as stream.php (a stream, or a
+ * push: Push), for a host that refuses direct requests to plugin files. It pays WordPress's full start once per request, which stream.php avoids.
  * The token is the permission, as on stream.php; nobody signs in.
  */
 
@@ -19,7 +19,8 @@ final class Fallback {
 
 	/** Answers outside the REST server's JSON: the stream is raw bytes, so it writes them and ends the request. */
 	public static function handle( \WP_REST_Request $request ): void {
-		Stream::http()->serve( (string) $request->get_body(), (string) $request->get_header( 'x_mw_token' ) );
+		$body = (string) $request->get_body();
+		( Push::is_push( $body ) ? Push::http() : Stream::http() )->serve( $body, (string) $request->get_header( 'x_mw_token' ) );
 		exit;
 	}
 }

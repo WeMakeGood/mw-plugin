@@ -4,14 +4,17 @@
  * one (an upgrade by copying files runs no activation hook):
  * - {prefix}mw_keys: the public key of each piece allowed to call the site, with the operations it's allowed;
  * - {prefix}mw_pulls: each pull's record (the key that made it, its root, the site's change mark when it was made),
- *   read by stream.php under SHORTINIT to check a pull's token.
+ *   read by stream.php under SHORTINIT to check a pull's token;
+ * - {prefix}mw_release_list, {prefix}mw_releases, {prefix}mw_reservations: releases, one row each; their changes, one
+ *   row per change; and the IDs set aside for them (Release\Store). InnoDB, always: a release's plan and its rows are
+ *   written in one transaction.
  */
 
 namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 6;
+	const VERSION = 7;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -27,7 +30,22 @@ final class Schema {
 			'columns' => array( 'pull_id', 'owner_key', 'level', 'state', 'created', 'finished', 'token_hash', 'root', 'change_mark', 'files', 'not_consistent', 'why', 'code', 'request_key', 'request_hash' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
+		'release_list' => array(
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals' ),
+			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
+		),
+		'releases' => array(
+			'columns' => array( 'release_id', 'n', 'kind', 'target', 'before_value', 'after_value', 'state', 'why' ),
+			'indexes' => array( 'PRIMARY' => true ),
+		),
+		'reservations' => array(
+			'columns' => array( 'release_id', 'tbl', 'start_id', 'count_ids', 'owner_key', 'created' ),
+			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
+		),
 	);
+
+	/** The tables that must be InnoDB. */
+	const TRANSACTIONAL = array( 'release_list', 'releases', 'reservations' );
 
 	public static function keys(): string {
 		return $GLOBALS['wpdb']->prefix . 'mw_keys';
@@ -35,6 +53,11 @@ final class Schema {
 
 	public static function pulls(): string {
 		return $GLOBALS['wpdb']->prefix . 'mw_pulls';
+	}
+
+	/** One of the plugin's tables by its name in EXPECTED. */
+	public static function table( string $which ): string {
+		return $GLOBALS['wpdb']->prefix . 'mw_' . $which;
 	}
 
 	/** Brings the tables up to this version, if they aren't already. */
@@ -98,6 +121,43 @@ final class Schema {
   KEY created (created),
   UNIQUE KEY request (owner_key,request_key)
 ) {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'release_list' ) . " (
+  release_id varchar(40) NOT NULL,
+  owner_key varchar(40) NOT NULL,
+  state varchar(20) NOT NULL,
+  manifest longtext NOT NULL,
+  manifest_hash char(64) NOT NULL,
+  units longtext NOT NULL,
+  token_hash char(64) NULL,
+  created datetime NOT NULL,
+  finished datetime NULL,
+  why text NULL,
+  code varchar(32) NULL,
+  refusals longtext NULL,
+  PRIMARY KEY  (release_id),
+  KEY created (created)
+) ENGINE=InnoDB {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'releases' ) . " (
+  release_id varchar(40) NOT NULL,
+  n int unsigned NOT NULL,
+  kind varchar(8) NOT NULL,
+  target text NOT NULL,
+  before_value longtext NULL,
+  after_value longtext NULL,
+  state varchar(20) NOT NULL,
+  why text NULL,
+  PRIMARY KEY  (release_id,n)
+) ENGINE=InnoDB {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'reservations' ) . " (
+  release_id varchar(40) NOT NULL,
+  tbl varchar(64) NOT NULL,
+  start_id bigint unsigned NOT NULL,
+  count_ids int unsigned NOT NULL,
+  owner_key varchar(40) NOT NULL,
+  created datetime NOT NULL,
+  PRIMARY KEY  (release_id,tbl),
+  KEY created (created)
+) ENGINE=InnoDB {$charset};" );
 		// dbDelta changes a column's type, never its collation: a request key compares exactly (abc and ABC are two keys).
 		$col = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL COLUMNS FROM `' . self::pulls() . '` LIKE %s', 'request_key' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( is_array( $col ) && 'ascii_bin' !== $col['Collation'] ) {
@@ -125,10 +185,16 @@ final class Schema {
 	public static function problem(): ?string {
 		global $wpdb;
 		foreach ( self::EXPECTED as $which => $want ) {
-			$table = 'keys' === $which ? self::keys() : self::pulls();
+			$table = self::table( $which );
 			$have  = $wpdb->get_col( 'SHOW COLUMNS FROM `' . $table . '`', 0 ); // phpcs:ignore WordPress.DB.PreparedSQL
 			if ( ! $have ) {
 				return "The table {$table} couldn't be made." . ( $wpdb->last_error ? " The database said: {$wpdb->last_error}" : '' );
+			}
+			if ( in_array( $which, self::TRANSACTIONAL, true ) ) {
+				$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', $table ) );
+				if ( 'InnoDB' !== $engine ) {
+					return "The table {$table} isn't InnoDB, so a release can't be applied in one transaction.";
+				}
 			}
 			$missing = array_diff( $want['columns'], $have );
 			if ( $missing ) {

@@ -1,0 +1,101 @@
+<?php
+/**
+ * A release that stopped part-way (its process died, a host's time limit cut it off, or it lost the site's lease) is
+ * reversed the next time the plugin runs: the option mw_release_active still names it, and the lease is no longer held
+ * by anything. Checked on every boot (the option is autoloaded, so the check costs nothing while no release is active);
+ * the first request that finds it takes the lease, reverses what the release applied, change by change, leaving whatever
+ * live changed since (Apply::reverse), marks it reversed (or partly_reversed) with why, and lets the option go. The
+ * actions after a release run once WordPress has started (init).
+ *
+ * A recovery that fails keeps the option and keeps the lease until it runs out, so the next try comes a lease's length
+ * later, not on every request meanwhile; the release's record says why.
+ */
+
+namespace ManagedWord\Plugin\Release;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Pull\Layout;
+use ManagedWord\Plugin\Pull\Out;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Refusal;
+
+final class Recovery {
+
+	/** On boot: cheap unless a release is marked active. */
+	public static function boot(): void {
+		$id = get_option( Releases::ACTIVE );
+		if ( is_string( $id ) && '' !== $id ) {
+			self::run();
+		}
+	}
+
+	/** Reverses the release marked active, when nothing holds the lease. Returns its state then, or '' when it did nothing. */
+	public static function run(): string {
+		global $wpdb;
+		$id = get_option( Releases::ACTIVE );
+		if ( ! is_string( $id ) || ! preg_match( Releases::ID_RE, $id ) ) {
+			if ( false !== $id ) {
+				delete_option( Releases::ACTIVE );
+			}
+			return '';
+		}
+		$lease = Lease::wordpress();
+		if ( null !== $lease->held( time() ) ) {
+			return ''; // the release itself still running, or other work: later
+		}
+		try {
+			$lease->take( $id, 'release.recover', Apply::LEASE, time() );
+		} catch ( Refusal $busy ) {
+			return '';
+		}
+		$db = null;
+		try {
+			$db    = Db::open();
+			$store = new Store( $db, $wpdb->prefix );
+			$r     = $store->release( $id );
+			if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
+				delete_option( Releases::ACTIVE );
+				$lease->release( $id );
+				return null === $r ? '' : (string) $r['state'];
+			}
+			$manifest = (array) json_decode( (string) $r['manifest'], true );
+			$private  = PrivateDir::path( false );
+			$apply    = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease );
+			$n        = Out::quietly( static fn() => $apply->reverse() );
+			$state    = $n['changed_since'] ? 'partly_reversed' : 'reversed';
+			$was      = 'applying' === $r['state'] ? 'The release stopped before it finished applying (its process ended, or it lost the site\'s lease)' : 'Reversing the release stopped part-way';
+			$store->set( $id, array(
+				'state'      => $state,
+				'code'       => 'stopped',
+				'why'        => $was . '; what it had applied was reversed' . ( $n['changed_since'] ? ', but for changes live made since.' : '.' ),
+				'finished'   => gmdate( 'Y-m-d H:i:s' ),
+				'token_hash' => null,
+			) );
+			PrivateDir::remove_tree( Releases::dir( $id, false ) . '/in' );
+			Changes::raise();
+			$after = (array) ( $manifest['after'] ?? array() );
+			if ( did_action( 'init' ) ) {
+				After::run( $after );
+			} else {
+				add_action( 'init', static fn() => After::run( $after ), PHP_INT_MAX );
+			}
+			delete_option( Releases::ACTIVE );
+			$lease->release( $id );
+			return $state;
+		} catch ( \Throwable $e ) {
+			// Kept active, and the lease kept until it runs out: the next try is a lease's length away.
+			if ( null !== $db ) {
+				try {
+					( new Store( $db, $wpdb->prefix ) )->set( $id, array( 'why' => 'Reversing the release after it stopped failed: ' . Releases::why( $e ) ) );
+				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+				}
+			}
+			return '';
+		} finally {
+			if ( null !== $db ) {
+				$db->close();
+			}
+		}
+	}
+}

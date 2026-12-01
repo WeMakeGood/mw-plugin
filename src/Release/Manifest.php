@@ -1,0 +1,309 @@
+<?php
+/**
+ * A release's manifest (roles/live/release.create.request's manifest): every change it makes, numbered n (each n once,
+ * across rows, files and code; changes are made in n order and reversed in the opposite order), and the WordPress
+ * actions to run after it (After). What the contract can't say is checked here, against this site, before the release
+ * is kept: each problem names its change and why, and any problem refuses the release whole (bad_manifest).
+ *
+ * Rows: the table (without the prefix) must be this install's, have a usable key (the pull's rule), be transactional
+ * (InnoDB: a release's rows are applied in one transaction, and a table outside it can't be reversed with them), and
+ * not be one of the plugin's own; the key must be one of that table's; no row is changed twice. An insert expects
+ * "absent" and gives values for its key's columns that make the same key; when its table's counter was reserved for
+ * this release, its counter column lies in that range. An update expects a fingerprint and gives the columns it sets,
+ * never another value for a key column. A delete expects a fingerprint and gives no values. A value names a stored
+ * column the table has, and is one of its type (Rows::decode).
+ *
+ * Files: a root and a path under it (never through another root nested in it, so a file has one name), not inside a
+ * code change's folder, and not twice. A put gives the new file's size, SHA-256 and mode, and expects the file now
+ * there ({size, sha256}) or "absent"; a delete expects the file now there.
+ *
+ * Code: a folder of the site's own code (a custom plugin or theme), never the Managed Word plugin itself, and holding
+ * no root and not inside another code change's folder. replace expects its own-code hash now and gives the new folder's
+ * files and hash; add expects "absent" and gives them too; remove expects the hash now. The hash given must be the
+ * own-code hash of the files given (OwnCode's: SHA-256 over "path\0sha256\n" in path order), so a folder assembled from
+ * them is checked against it; a .git folder or a private folder's name in a path can't be part of one.
+ */
+
+namespace ManagedWord\Plugin\Release;
+
+final class Manifest {
+
+	/** The most problems reported for one manifest. */
+	const MAX_PROBLEMS = 50;
+
+	/** A path's own rules beyond the contract's: no empty, . or .. part, and no NUL. */
+	const PATH_RE = '#^(?!/)(?!.*//)(?!(.*/)?\.\.?(/|$))[^\0]+(?<!/)$#';
+
+	/**
+	 * Every problem with a manifest, or none.
+	 *
+	 * @param \Closure $table    fn( string $short ): ?array, Rows::table().
+	 * @param array<string, array{start: int, count: int}> $reserved This release's reservation, by table.
+	 * @param array<string, array<string,mixed>> $roots Layout::plan()['manifest']: each root's relation to the others.
+	 * @param string   $own_plugin The Managed Word plugin's folder as "root:path", never a release's code.
+	 * @return array<int, array{n?: int, why: string, code: string}>
+	 */
+	public static function problems( array $m, \Closure $table, array $reserved, array $roots, string $own_plugin ): array {
+		$out  = array();
+		$add  = static function ( ?int $n, string $why, string $code = 'bad_manifest' ) use ( &$out ): void {
+			if ( count( $out ) < self::MAX_PROBLEMS ) {
+				$out[] = ( null === $n ? array() : array( 'n' => $n ) ) + array( 'why' => ( null === $n ? '' : "Change {$n}: " ) . $why, 'code' => $code );
+			}
+		};
+		$seen = array();
+		foreach ( array( 'rows', 'files', 'code' ) as $kind ) {
+			foreach ( (array) ( $m[ $kind ] ?? array() ) as $c ) {
+				$n = (int) $c['n'];
+				if ( isset( $seen[ $n ] ) ) {
+					$add( $n, 'its number is used by another change.' );
+				}
+				$seen[ $n ] = true;
+			}
+		}
+		if ( ! $seen ) {
+			$add( null, 'The release changes nothing.' );
+		}
+		self::rows( (array) ( $m['rows'] ?? array() ), $table, $reserved, $add );
+		$folders = array();
+		foreach ( (array) ( $m['code'] ?? array() ) as $c ) {
+			self::code( $c, $roots, $own_plugin, $folders, $add );
+		}
+		$paths = array();
+		foreach ( (array) ( $m['files'] ?? array() ) as $c ) {
+			self::file( $c, $roots, $folders, $paths, $add );
+		}
+		return $out;
+	}
+
+	private static function rows( array $rows, \Closure $table, array $reserved, \Closure $add ): void {
+		$keys = array();
+		foreach ( $rows as $c ) {
+			$n = (int) $c['n'];
+			$t = $table( (string) $c['table'] );
+			if ( null === $t ) {
+				$add( $n, "this site has no table {$c['table']}." );
+				continue;
+			}
+			if ( $t['own'] ) {
+				$add( $n, "{$c['table']} is the Managed Word plugin's own table." );
+				continue;
+			}
+			if ( 'InnoDB' !== $t['engine'] ) {
+				$add( $n, "{$c['table']} is {$t['engine']}, not InnoDB: its rows can't be applied and reversed in one transaction.", 'not_transactional' );
+				continue;
+			}
+			if ( null === $t['key'] ) {
+				$add( $n, "{$c['table']} has no usable key (a primary key, or a unique key of NOT NULL columns), so no row of it can be named." );
+				continue;
+			}
+			$key = (string) $c['key'];
+			$kv  = Rows::key_values( $key, $t['key'], $t['columns'] );
+			if ( null === $kv ) {
+				$add( $n, "the key isn't one of {$c['table']}'s (" . implode( ', ', $t['key'] ) . ').' );
+				continue;
+			}
+			if ( isset( $keys[ $c['table'] ][ $key ] ) ) {
+				$add( $n, 'the same row is changed by change ' . $keys[ $c['table'] ][ $key ] . '.' );
+				continue;
+			}
+			$keys[ $c['table'] ][ $key ] = $n;
+			$op     = (string) $c['op'];
+			$values = isset( $c['values'] ) ? (array) $c['values'] : null;
+			foreach ( (array) $values as $col => $v ) {
+				$col = (string) $col;
+				if ( ! isset( $t['columns'][ $col ] ) ) {
+					$add( $n, "{$c['table']} has no column {$col}." );
+				} elseif ( $t['columns'][ $col ]['generated'] ) {
+					$add( $n, "{$c['table']}.{$col} is a generated column: its value is MySQL's to compute." );
+				} elseif ( null !== $v && null === Rows::decode( (string) $v, $t['columns'][ $col ]['type'] ) ) {
+					$add( $n, "the value for {$c['table']}.{$col} isn't one of its type ({$t['columns'][ $col ]['type']})." );
+				} elseif ( null === $v && ! $t['columns'][ $col ]['nullable'] ) {
+					$add( $n, "{$c['table']}.{$col} can't be NULL." );
+				}
+			}
+			if ( 'options' === $c['table'] && isset( $values['option_name'] ) && preg_match( Rows::OWN_OPTIONS, (string) $values['option_name'] ) ) {
+				$add( $n, "{$values['option_name']} is one of the Managed Word plugin's own options." );
+			}
+			if ( 'insert' === $op ) {
+				$given = array();
+				foreach ( $t['key'] as $i => $col ) {
+					if ( ! array_key_exists( $col, (array) $values ) || null === $values[ $col ] ) {
+						$add( $n, "an insert gives its key's column {$col}." );
+						continue 2;
+					}
+					$given[] = Rows::decode( (string) $values[ $col ], $t['columns'][ $col ]['type'] );
+				}
+				if ( $given !== $kv ) {
+					$add( $n, "the values' key isn't the key named." );
+				}
+				$r = $reserved[ $c['table'] ] ?? null;
+				if ( null !== $r && null !== $t['auto'] ) {
+					$id = (string) ( $values[ $t['auto'] ] ?? '' );
+					if ( ! ctype_digit( $id ) || (int) $id < $r['start'] || (int) $id >= $r['start'] + $r['count'] ) {
+						$add( $n, "{$c['table']}.{$t['auto']} {$id} is outside the IDs set aside for this release ({$r['start']} to " . ( $r['start'] + $r['count'] - 1 ) . ').', 'outside_reservation' );
+					}
+				}
+			} elseif ( 'update' === $op ) {
+				foreach ( $t['key'] as $i => $col ) {
+					if ( array_key_exists( $col, (array) $values ) && Rows::decode( (string) $values[ $col ], $t['columns'][ $col ]['type'] ) !== $kv[ $i ] ) {
+						$add( $n, "an update can't change the key's column {$col}: delete the row and insert it under its new key." );
+					}
+				}
+			}
+		}
+	}
+
+	private static function code( array $c, array $roots, string $own_plugin, array &$folders, \Closure $add ): void {
+		$n    = (int) $c['n'];
+		$spec = "{$c['root']}:{$c['path']}";
+		if ( ! self::path_ok( (string) $c['path'] ) ) {
+			$add( $n, 'the path has an empty, . or .. part.' );
+			return;
+		}
+		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, true );
+		if ( null !== $why ) {
+			$add( $n, $why );
+			return;
+		}
+		if ( $spec === $own_plugin || self::under( $own_plugin, $spec ) || self::under( $spec, $own_plugin ) ) {
+			$add( $n, "it is the Managed Word plugin's own folder, which a release never changes." );
+			return;
+		}
+		foreach ( $folders as $other => $m ) {
+			if ( $other === $spec || self::under( $spec, $other ) || self::under( $other, $spec ) ) {
+				$add( $n, "its folder overlaps change {$m}'s." );
+				return;
+			}
+		}
+		$folders[ $spec ] = $n;
+		if ( 'remove' === $c['op'] ) {
+			return;
+		}
+		$list = array();
+		foreach ( (array) $c['files'] as $f ) {
+			$p = (string) $f['path'];
+			if ( ! self::path_ok( $p ) || preg_match( '#(^|/)\.git(/|$)#', $p ) || preg_match( '#(^|/)mw-private(-[0-9a-f]+)?/#', $p ) ) {
+				$add( $n, 'a file\'s path has an empty, . or .. part, or a part the own-code hash leaves out (.git, a private folder).' );
+				return;
+			}
+			if ( isset( $list[ $p ] ) ) {
+				$add( $n, 'a file is listed twice.' );
+				return;
+			}
+			$list[ $p ] = (string) $f['sha256'];
+		}
+		if ( self::hash( $list ) !== $c['hash'] ) {
+			$add( $n, "the hash isn't the own-code hash of the files given." );
+		}
+	}
+
+	private static function file( array $c, array $roots, array $folders, array &$paths, \Closure $add ): void {
+		$n    = (int) $c['n'];
+		$spec = "{$c['root']}:{$c['path']}";
+		if ( ! self::path_ok( (string) $c['path'] ) ) {
+			$add( $n, 'the path has an empty, . or .. part.' );
+			return;
+		}
+		$why = self::reaches( (string) $c['root'], (string) $c['path'], $roots, false );
+		if ( null !== $why ) {
+			$add( $n, $why );
+			return;
+		}
+		foreach ( $folders as $folder => $m ) {
+			if ( self::under( $spec, $folder ) ) {
+				$add( $n, "it is inside change {$m}'s code folder." );
+				return;
+			}
+		}
+		if ( isset( $paths[ $spec ] ) ) {
+			$add( $n, "the same file is changed by change {$paths[ $spec ]}." );
+			return;
+		}
+		$paths[ $spec ] = $n;
+	}
+
+	/** Why a path under a root can't be a release's (its root is missing or refused, or it reaches into another root), or null. */
+	private static function reaches( string $root, string $path, array $roots, bool $folder ): ?string {
+		$r = $roots[ $root ] ?? array( 'missing' => true );
+		if ( isset( $r['missing'] ) || isset( $r['refused'] ) || isset( $r['unreadable'] ) ) {
+			return "the {$root} root is missing or refused on this site.";
+		}
+		if ( isset( $r['same_as'] ) ) {
+			return "the {$root} root is the same folder as the {$r['same_as']} root: name it by that root.";
+		}
+		foreach ( $roots as $other => $o ) {
+			$in = $o['within'] ?? null;
+			if ( null === $in || $in['root'] !== $root ) {
+				continue;
+			}
+			$inner = rtrim( (string) $in['path'], '/' );
+			if ( $path === $inner || str_starts_with( $path . '/', $inner . '/' ) ) {
+				return "it is inside the {$other} root: name it by that root.";
+			}
+			if ( $folder && str_starts_with( $inner . '/', $path . '/' ) ) {
+				return "its folder holds the {$other} root.";
+			}
+		}
+		if ( preg_match( '#(^|/)mw-private(-[0-9a-f]+)?(/|$)#', $path ) ) {
+			return "it is in a folder named as the plugin's private folder.";
+		}
+		return null;
+	}
+
+	/** Whether "root:a/b/c" is inside "root:a/b". */
+	private static function under( string $inner, string $outer ): bool {
+		return str_starts_with( $inner, $outer . '/' );
+	}
+
+	public static function path_ok( string $p ): bool {
+		return '' !== $p && strlen( $p ) <= 1024 && (bool) preg_match( self::PATH_RE, $p );
+	}
+
+	/** The own-code hash of a folder's files (OwnCode::hash's): path => SHA-256. @param array<string,string> $files */
+	public static function hash( array $files ): string {
+		ksort( $files, SORT_STRING );
+		$ctx = hash_init( 'sha256' );
+		foreach ( $files as $p => $sha ) {
+			hash_update( $ctx, $p . "\0" . $sha . "\n" );
+		}
+		return hash_final( $ctx );
+	}
+
+	/**
+	 * What a release's files are pushed as: one unit per file a put brings, and per file of a code folder it brings.
+	 *
+	 * @return array<int, array{n: int, f?: int, size: int, sha256: string}>
+	 */
+	public static function units( array $m ): array {
+		$out = array();
+		foreach ( (array) ( $m['files'] ?? array() ) as $c ) {
+			if ( 'put' === $c['op'] ) {
+				$out[] = array( 'n' => (int) $c['n'], 'size' => (int) $c['size'], 'sha256' => (string) $c['sha256'] );
+			}
+		}
+		foreach ( (array) ( $m['code'] ?? array() ) as $c ) {
+			foreach ( array_values( (array) ( $c['files'] ?? array() ) ) as $f => $file ) {
+				$out[] = array( 'n' => (int) $c['n'], 'f' => $f, 'size' => (int) $file['size'], 'sha256' => (string) $file['sha256'] );
+			}
+		}
+		usort( $out, static fn( $a, $b ) => array( $a['n'], $a['f'] ?? -1 ) <=> array( $b['n'], $b['f'] ?? -1 ) );
+		return $out;
+	}
+
+	/** A unit's file name in the release's incoming folder: its numbers only, never a caller's path. */
+	public static function unit_name( int $n, ?int $f ): string {
+		return null === $f ? (string) $n : "{$n}.{$f}";
+	}
+
+	/** Every change in n order, each with its kind (row, file, code). @return array<int, array> */
+	public static function changes( array $m ): array {
+		$out = array();
+		foreach ( array( 'rows' => 'row', 'files' => 'file', 'code' => 'code' ) as $list => $kind ) {
+			foreach ( (array) ( $m[ $list ] ?? array() ) as $c ) {
+				$out[ (int) $c['n'] ] = array( 'kind' => $kind ) + $c;
+			}
+		}
+		ksort( $out );
+		return $out;
+	}
+}

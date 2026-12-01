@@ -22,10 +22,12 @@ final class Plugin {
 		Keys::register( $ops );
 		Site::register( $ops );
 		Pull\Pull::register( $ops );
+		Release\Releases::register( $ops );
 		Changes::register();
 		Admin::register();
 		add_action( 'rest_api_init', array( Request\Router::class, 'routes' ) );
 		add_action( 'rest_api_init', array( Stream\Fallback::class, 'routes' ) );
+		Release\Recovery::boot(); // a release that stopped part-way is reversed now
 	}
 
 	public static function ops(): Ops {

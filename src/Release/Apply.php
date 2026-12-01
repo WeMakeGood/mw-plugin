@@ -1,0 +1,448 @@
+<?php
+/**
+ * Applying a release, and reversing one, change by change (the agreed design: Design/System.md, Managed Word Plugin).
+ *
+ * rows(): one transaction on the release's connection. Every row the release touches is read with SELECT … FOR UPDATE,
+ * in one order (table, then key), so a write on live to any of them waits for the release and lands after it instead
+ * of being lost under it. Every expect is checked against what's there now: a row's fingerprint (any change, in any
+ * column, refuses), an insert's key free, and still inside its reservation; each file's size and SHA-256, or its
+ * absence; each code folder's own-code hash. Any problem refuses the release whole, and nothing is changed: the
+ * transaction is rolled back and no file has moved. Otherwise the plan is written in the same transaction (every change,
+ * planned, with what it found: a row's fingerprint and stored values, a file's size, SHA-256 and mode, a folder's hash),
+ * the rows are written, each is read back for what it left (after), and all of it commits together: a release whose
+ * process dies before the commit changed nothing and planned nothing.
+ *
+ * files(), then code(): each change checks its target again (it must still be as expected), keeps what it replaces in
+ * the release's folder, puts the new file or folder in, and is marked applied. A failure here, or anything after the
+ * commit, is reversed (reverse()); an apply that stops (its process dies, or its lease is lost) is reversed the next time
+ * the plugin runs (Recovery).
+ *
+ * reverse(): code, then files, then rows (one transaction), each in reverse n order. A change is undone only while its
+ * target is still what the change left (a row's fingerprint, a file's SHA-256 or absence, a folder's hash); one that is
+ * already as it was before is reversed already; anything else live changed since is left as it is, and reported
+ * changed_since. So nothing live changed after the release is overwritten. A change still planned (the apply stopped
+ * before it) is undone only if it was in fact made (its target is what it would have left); otherwise it stays planned.
+ */
+
+namespace ManagedWord\Plugin\Release;
+
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Pull\Failure;
+use ManagedWord\Plugin\Pull\PrivateDir;
+
+final class Apply {
+
+	/** How long the lease is taken for; the work extends it every TICK seconds. */
+	const LEASE = 300;
+	const TICK  = 30;
+
+	private int $last;
+
+	/** @var array<int, array> the manifest's changes, by n */
+	private array $changes;
+
+	/**
+	 * @param array<string, ?string> $roots   Layout::current()
+	 * @param string                 $dir     The release's folder (in/ what was pushed, kept/ what it replaced).
+	 * @param string[]               $private Folders never hashed as code (the private folder).
+	 */
+	public function __construct(
+		private string $id,
+		private array $manifest,
+		private Db $db,
+		private Store $store,
+		private Rows $rows,
+		private array $roots,
+		private string $dir,
+		private array $private,
+		private ?Lease $lease = null
+	) {
+		$this->last    = time();
+		$this->changes = Manifest::changes( $manifest );
+	}
+
+	/** Keeps the lease while the work goes on; a lease lost (run out, or taken) stops it. */
+	public function tick( bool $now = false ): void {
+		if ( null === $this->lease || ( ! $now && time() - $this->last < self::TICK ) ) {
+			return;
+		}
+		$this->last = time();
+		if ( ! $this->lease->extend( $this->id, self::LEASE, time() ) ) {
+			throw new Failure( 'lease_lost', "The release lost the site's lease (it ran out, or another took it), so it stopped." );
+		}
+	}
+
+	private function of( string $kind ): array {
+		return array_filter( $this->changes, static fn( $c ) => $kind === $c['kind'] );
+	}
+
+	private function root( string $role ): string {
+		$r = $this->roots[ $role ] ?? null;
+		if ( ! is_string( $r ) ) {
+			throw new Failure( 'changed', "The {$role} root is missing on this site." );
+		}
+		return $r;
+	}
+
+	/* ---------------------------------------------------------------------------------------------- rows */
+
+	/**
+	 * Checks every change and, when all pass, writes the plan and the rows in one transaction. Returns the problems
+	 * that refused it (nothing changed), or none when it committed.
+	 *
+	 * @return array<int, array{n?: int, why: string, code: string}>
+	 */
+	public function rows(): array {
+		$problems = array();
+		$no       = static function ( int $n, string $why, string $code ) use ( &$problems ): void {
+			$problems[] = array( 'n' => $n, 'why' => "Change {$n}: {$why}", 'code' => $code );
+		};
+		$rows = $this->of( 'row' );
+		uasort( $rows, static fn( $a, $b ) => array( $a['table'], $a['key'] ) <=> array( $b['table'], $b['key'] ) ); // one lock order
+		$reserved = $this->store->reservations( $this->id );
+		$found    = array();
+		$tables   = array();
+		// Files and code first, outside the transaction, so no row is held while they're hashed (each is checked
+		// again just before it's moved).
+		$file_before = array();
+		foreach ( $this->of( 'file' ) as $n => $c ) {
+			$state = Files::state( $this->root( (string) $c['root'] ), (string) $c['path'] );
+			if ( ! self::is( $state, $c['expect'] ) ) {
+				$no( $n, 'the file (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $state ? 'is no longer a file it can replace' : 'changed on live since the rebase' ) . '.', 'changed' );
+				continue;
+			}
+			$file_before[ $n ] = 'absent' === $state ? array( 'absent' => true ) : $state + array( 'mode' => $this->mode( (string) $c['root'], (string) $c['path'] ), 'kept' => "kept/{$n}" );
+		}
+		foreach ( $this->of( 'code' ) as $n => $c ) {
+			$now = Files::code_state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->private );
+			if ( $now !== $c['expect'] ) {
+				$no( $n, 'the code folder (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $now ? "can't be read whole" : 'changed on live since the rebase' ) . '.', 'changed' );
+			}
+		}
+		$this->db->begin();
+		try {
+			foreach ( $rows as $n => $c ) {
+				$t = $this->rows->table( (string) $c['table'] );
+				if ( null === $t || $t['own'] || 'InnoDB' !== $t['engine'] || null === $t['key'] || null === Rows::key_values( (string) $c['key'], $t['key'], $t['columns'] ) ) {
+					$no( $n, "its table {$c['table']} is no longer one a release can change.", 'changed' );
+					continue;
+				}
+				$tables[ $n ] = $t;
+				$now          = $this->rows->read( $t, (string) $c['key'], true );
+				$found[ $n ]  = $now;
+				if ( $this->rows->own_option( $t, $now[1] ?? null ) || $this->rows->own_option( $t, isset( $c['values'] ) ? (array) $c['values'] : null ) ) {
+					$no( $n, "it is one of the Managed Word plugin's own options.", 'bad_manifest' );
+				} elseif ( 'absent' === $c['expect'] ) {
+					if ( null !== $now ) {
+						$no( $n, "a row with its key ({$t['name']} {$c['key']}) already exists on live.", 'key_taken' );
+					}
+					$r = $reserved[ $c['table'] ] ?? null;
+					$v = (string) ( $c['values'][ $t['auto'] ?? '' ] ?? '' );
+					if ( null !== $r && null !== $t['auto'] && ( ! ctype_digit( $v ) || (int) $v < $r['start'] || (int) $v >= $r['start'] + $r['count'] ) ) {
+						$no( $n, "its {$t['auto']} is outside the IDs set aside for this release.", 'outside_reservation' );
+					}
+				} elseif ( null === $now ) {
+					$no( $n, "the row ({$t['name']} {$c['key']}) is gone from live since the rebase.", 'changed' );
+				} elseif ( ! hash_equals( (string) $c['expect'], $now[0] ) ) {
+					$no( $n, "the row ({$t['name']} {$c['key']}) changed on live since the rebase.", 'changed' );
+				}
+			}
+			if ( $problems ) {
+				$this->db->rollback();
+				usort( $problems, static fn( $a, $b ) => $a['n'] <=> $b['n'] );
+				return $problems;
+			}
+			do_action( 'mw_release_checked', $this->id ); // every row it touches held, and every check passed; nothing written yet
+			// The plan: every change, as it found its target, in the same transaction as the rows.
+			foreach ( $this->changes as $n => $c ) {
+				if ( 'row' === $c['kind'] ) {
+					$before = null === $found[ $n ] ? array( 'absent' => true ) : array( 'fingerprint' => $found[ $n ][0], 'values' => (object) $found[ $n ][1] );
+					$this->store->add_change( $this->id, $n, 'row', $tables[ $n ]['name'] . ':' . $c['key'], $before, 'planned' );
+				} elseif ( 'file' === $c['kind'] ) {
+					$this->store->add_change( $this->id, $n, 'file', "{$c['root']}:{$c['path']}", $file_before[ $n ], 'planned' );
+				} else {
+					$this->store->add_change( $this->id, $n, 'code', "{$c['root']}:{$c['path']}", 'absent' === $c['expect'] ? array( 'absent' => true ) : array( 'hash' => $c['expect'] ), 'planned' );
+				}
+			}
+			foreach ( $this->of( 'row' ) as $n => $c ) {
+				$t = $tables[ $n ];
+				if ( 'insert' === $c['op'] ) {
+					$this->rows->insert( $t, (array) $c['values'] );
+				} elseif ( 'update' === $c['op'] ) {
+					$this->rows->update( $t, (string) $c['key'], (array) $c['values'] );
+				} else {
+					$this->rows->delete( $t, (string) $c['key'] );
+				}
+				$left = $this->rows->read( $t, (string) $c['key'], false );
+				if ( ( 'delete' === $c['op'] ) !== ( null === $left ) ) {
+					throw new Failure( 'internal', "Change {$n}: the row isn't as the change left it." );
+				}
+				$this->store->mark( $this->id, $n, 'applied', null === $left ? array( 'absent' => true ) : array( 'fingerprint' => $left[0], 'values' => (object) $left[1] ) );
+			}
+			$this->tick( true ); // still the release's lease, or the commit would land under another's change
+			$this->db->commit();
+		} catch ( \Throwable $e ) {
+			$this->db->rollback();
+			throw $e;
+		}
+		return array();
+	}
+
+	/* ---------------------------------------------------------------------------------------------- files */
+
+	/** Each file change, in n order: checked again, what it replaces kept, the new file put in place. */
+	public function files(): void {
+		foreach ( $this->of( 'file' ) as $n => $c ) {
+			$this->tick();
+			$root  = $this->root( (string) $c['root'] );
+			$path  = (string) $c['path'];
+			$state = Files::state( $root, $path );
+			if ( ! self::is( $state, $c['expect'] ) ) {
+				throw new Failure( 'changed', "Change {$n}: its file changed on live after the release was checked." );
+			}
+			if ( is_array( $state ) ) {
+				Files::keep( "{$root}/{$path}", "{$this->dir}/kept/{$n}", $state['sha256'], $n );
+			}
+			if ( 'put' === $c['op'] ) {
+				$made = Files::parents( $root, $path, $n );
+				Files::place( $this->unit( $n, null ), $root, $path, (string) $c['sha256'], (string) $c['mode'], $n );
+				$after = array( 'size' => (int) $c['size'], 'sha256' => (string) $c['sha256'], 'mode' => (string) $c['mode'], 'made' => $made );
+			} else {
+				Files::unlink( "{$root}/{$path}", $n );
+				$after = array( 'absent' => true );
+			}
+			$this->store->mark( $this->id, $n, 'applied', $after );
+		}
+	}
+
+	/* ---------------------------------------------------------------------------------------------- code */
+
+	/** Each code change, in n order: checked again, the new folder assembled beside its target and swapped in. */
+	public function code(): void {
+		$any = false;
+		foreach ( $this->of( 'code' ) as $n => $c ) {
+			$this->tick();
+			$root = $this->root( (string) $c['root'] );
+			$path = (string) $c['path'];
+			if ( Files::code_state( $root, $path, $this->private ) !== $c['expect'] ) {
+				throw new Failure( 'changed', "Change {$n}: its code folder changed on live after the release was checked." );
+			}
+			$abs  = "{$root}/{$path}";
+			$kept = null;
+			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n );
+			$any  = true;
+			if ( 'add' !== $c['op'] ) {
+				$kept = Files::set_aside( $abs, "{$this->dir}/kept/{$n}", $n );
+			}
+			if ( null !== $new ) {
+				try {
+					Files::move_in( $new, $abs, $n );
+				} catch ( \Throwable $e ) {
+					if ( null !== $kept ) {
+						@rename( $kept, $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- the old folder back where it was
+					}
+					PrivateDir::remove_tree( $new );
+					throw $e;
+				}
+			}
+			$this->store->mark( $this->id, $n, 'applied', array( 'hash' => 'remove' === $c['op'] ? 'absent' : (string) $c['hash'], 'kept' => null === $kept ? null : basename( $kept ) ) );
+		}
+		if ( $any ) {
+			Files::opcache();
+		}
+	}
+
+	/* ---------------------------------------------------------------------------------------------- reverse */
+
+	/**
+	 * Reverses every change not reversed yet, in the opposite order to how they were made. Returns how many were
+	 * reversed now, and how many are left because live changed them since.
+	 *
+	 * @return array{reversed: int, changed_since: int}
+	 */
+	public function reverse(): array {
+		$plan  = $this->store->changes( $this->id );
+		$count = array( 'reversed' => 0, 'changed_since' => 0 );
+		$todo  = array_filter( $plan, static fn( $p ) => 'reversed' !== $p['state'] );
+		krsort( $todo );
+		$code = false;
+		foreach ( $todo as $n => $p ) {
+			if ( 'code' === $p['kind'] ) {
+				$this->tick();
+				$this->count( $count, $n, $this->undo_code( $n, $p ) );
+				$code = true;
+			}
+		}
+		if ( $code ) {
+			Files::opcache();
+		}
+		foreach ( $todo as $n => $p ) {
+			if ( 'file' === $p['kind'] ) {
+				$this->tick();
+				$this->count( $count, $n, $this->undo_file( $n, $p ) );
+			}
+		}
+		$rows = array_filter( $todo, static fn( $p ) => 'row' === $p['kind'] );
+		if ( $rows ) {
+			$this->db->begin();
+			try {
+				$outcomes = array();
+				foreach ( $rows as $n => $p ) {
+					$outcomes[ $n ] = $this->undo_row( $n, $p );
+				}
+				$this->tick( true );
+				foreach ( $outcomes as $n => $o ) {
+					$this->count( $count, $n, $o );
+				}
+				$this->db->commit();
+			} catch ( \Throwable $e ) {
+				$this->db->rollback();
+				throw $e;
+			}
+		}
+		return $count;
+	}
+
+	/** Records a change's outcome: '' reversed; null never applied, so nothing to undo; otherwise why it was left. */
+	private function count( array &$count, int $n, ?string $left ): void {
+		if ( null === $left ) {
+			return; // still planned: it was never made
+		}
+		if ( '' === $left ) {
+			$this->store->mark( $this->id, $n, 'reversed' );
+			++$count['reversed'];
+		} else {
+			$this->store->mark( $this->id, $n, 'changed_since', false, $left );
+			++$count['changed_since'];
+		}
+	}
+
+	private function undo_row( int $n, array $p ): ?string {
+		$c = $this->changes[ $n ] ?? null;
+		$t = null === $c ? null : $this->rows->table( (string) $c['table'] );
+		if ( null === $t || null === $t['key'] ) {
+			return "Change {$n}: its table is gone or changed, so the row was left as it is.";
+		}
+		$now    = $this->rows->read( $t, (string) $c['key'], true );
+		$before = (array) $p['before'];
+		$after  = is_array( $p['after'] ) ? $p['after'] : null;
+		$same   = static fn( ?array $row, array $s ): bool => isset( $s['absent'] ) ? null === $row : null !== $row && hash_equals( (string) $s['fingerprint'], $row[0] );
+		$never  = 'planned' === $p['state'];
+		if ( $same( $now, $before ) ) {
+			return $never ? null : ''; // as it was before: never made, or already put back
+		}
+		if ( null === $after || ! $same( $now, $after ) ) {
+			return $never ? null : "Change {$n}: the row changed on live since the release, so it was left as it is.";
+		}
+		if ( isset( $before['absent'] ) ) {
+			$this->rows->delete( $t, (string) $c['key'] );
+		} elseif ( null === $now ) {
+			$this->rows->insert( $t, (array) $before['values'] );
+		} else {
+			$this->rows->update( $t, (string) $c['key'], (array) $before['values'] );
+		}
+		if ( ! $same( $this->rows->read( $t, (string) $c['key'], false ), $before ) ) {
+			throw new Failure( 'internal', "Change {$n}: reversing it didn't bring back the row it replaced." );
+		}
+		return '';
+	}
+
+	private function undo_file( int $n, array $p ): ?string {
+		$c      = $this->changes[ $n ];
+		$root   = $this->root( (string) $c['root'] );
+		$path   = (string) $c['path'];
+		$now    = Files::state( $root, $path );
+		$before = (array) $p['before'];
+		// What it left: as recorded, or, when it stopped before recording it, as the manifest says.
+		$after = is_array( $p['after'] ) ? $p['after'] : ( 'put' === $c['op'] ? array( 'size' => (int) $c['size'], 'sha256' => (string) $c['sha256'] ) : array( 'absent' => true ) );
+		$never = 'planned' === $p['state'];
+		if ( self::is( $now, isset( $before['absent'] ) ? 'absent' : $before ) ) {
+			Files::unmake( $root, (array) ( $after['made'] ?? array() ) );
+			return $never ? null : '';
+		}
+		if ( ! self::is( $now, isset( $after['absent'] ) ? 'absent' : $after ) ) {
+			return $never ? null : "Change {$n}: the file changed on live since the release, so it was left as it is.";
+		}
+		if ( isset( $before['absent'] ) ) {
+			Files::unlink( "{$root}/{$path}", $n );
+			Files::unmake( $root, (array) ( $after['made'] ?? array() ) );
+			return '';
+		}
+		Files::parents( $root, $path, $n );
+		Files::place( "{$this->dir}/kept/{$n}", $root, $path, (string) $before['sha256'], (string) ( $before['mode'] ?? '0644' ), $n );
+		return '';
+	}
+
+	private function undo_code( int $n, array $p ): ?string {
+		$c      = $this->changes[ $n ];
+		$root   = $this->root( (string) $c['root'] );
+		$path   = (string) $c['path'];
+		$abs    = "{$root}/{$path}";
+		$before = isset( $p['before']['absent'] ) ? 'absent' : (string) $p['before']['hash'];
+		$after  = is_array( $p['after'] ) ? (string) $p['after']['hash'] : ( 'remove' === $c['op'] ? 'absent' : (string) $c['hash'] );
+		foreach ( glob( dirname( $abs ) . "/.mw-new-{$n}-*", GLOB_ONLYDIR ) ?: array() as $half ) {
+			PrivateDir::remove_tree( $half ); // a folder it was assembling when it stopped
+		}
+		$now   = Files::code_state( $root, $path, $this->private );
+		$kept  = $this->kept_folder( $n, $abs, is_array( $p['after'] ) ? ( $p['after']['kept'] ?? null ) : null );
+		$never = 'planned' === $p['state'];
+		if ( $now === $before ) {
+			return $never ? null : '';
+		}
+		if ( 'absent' === $now && 'absent' !== $before && null !== $kept ) {
+			Files::move_in( $kept, $abs, $n ); // it stopped between moving the old folder aside and the new one in
+			return Files::code_state( $root, $path, $this->private ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
+		}
+		if ( $now !== $after ) {
+			return $never ? null : "Change {$n}: the code folder changed on live since the release, so it was left as it is.";
+		}
+		if ( 'absent' !== $now ) {
+			$gone = Files::set_aside( $abs, "{$this->dir}/gone-{$n}-" . bin2hex( random_bytes( 4 ) ), $n );
+			PrivateDir::remove_tree( $gone );
+		}
+		if ( 'absent' !== $before ) {
+			if ( null === $kept ) {
+				return "Change {$n}: the folder it replaced wasn't kept, so it can't be put back.";
+			}
+			Files::move_in( $kept, $abs, $n );
+		}
+		return Files::code_state( $root, $path, $this->private ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
+	}
+
+	/** Where a code change's old folder was set aside, when it's still there. */
+	private function kept_folder( int $n, string $abs, ?string $name ): ?string {
+		$candidates = array( "{$this->dir}/kept/{$n}" );
+		if ( null !== $name ) {
+			$candidates[] = dirname( $abs ) . '/' . basename( $name );
+		}
+		foreach ( glob( dirname( $abs ) . "/.mw-old-{$n}-*", GLOB_ONLYDIR ) ?: array() as $g ) {
+			$candidates[] = $g;
+		}
+		foreach ( $candidates as $k ) {
+			if ( is_dir( $k ) && ! is_link( $k ) ) {
+				return $k;
+			}
+		}
+		return null;
+	}
+
+	/* ---------------------------------------------------------------------------------------------- helpers */
+
+	/** Where unit (n, f) was pushed, complete. */
+	public function unit( int $n, ?int $f ): string {
+		return "{$this->dir}/in/" . Manifest::unit_name( $n, $f );
+	}
+
+	private function mode( string $role, string $path ): string {
+		$p = @fileperms( $this->root( $role ) . '/' . $path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return sprintf( '%04o', false === $p ? 0644 : $p & 0777 );
+	}
+
+	/** Whether a file's state is the one expected: "absent", or {size, sha256}. */
+	public static function is( $state, $expect ): bool {
+		if ( 'absent' === $expect ) {
+			return 'absent' === $state;
+		}
+		return is_array( $state ) && is_array( $expect ) && (int) $state['size'] === (int) $expect['size'] && hash_equals( (string) $expect['sha256'], (string) $state['sha256'] );
+	}
+}

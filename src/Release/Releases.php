@@ -1,0 +1,466 @@
+<?php
+/**
+ * Releases: Staging's changes, rebased onto live as it is now, applied to live and reversed (the agreed design:
+ * Design/System.md, Managed Word Plugin, and the agreed structures). Six operations, for Staging only:
+ *   drift.get           what live holds now for the rows, files and own code a rebase needs (Drift)
+ *   reservation.create  the IDs a release's new rows need, set aside (Reservations)
+ *   release.create      a release and its manifest (Manifest), kept, with a token to push its files (Push)
+ *   release.get         its state, each change's, why it failed or was refused, and how far its push got
+ *   release.apply       applies it (Apply), under the site's lease
+ *   release.reverse     undoes it, change by change, leaving whatever live changed since (Apply::reverse)
+ *
+ * A release's ID (rel_ and a UUIDv7) is Staging's. release.create with the same ID and the same manifest answers the
+ * release already made (with a new push token, the one before stopping); another manifest under that ID is refused as
+ * request_reused. A release belongs to the key that made it: any other is answered as for a release that isn't there.
+ *
+ * The apply takes the site's lease, so nothing else changes the site meanwhile, and marks the site's change mark
+ * (Changes) when it changed anything, so a pull made before it is never streamed after it. While a release applies or
+ * reverses, the option mw_release_active names it; a release that stops part-way is reversed the next time the plugin
+ * runs (Recovery).
+ *
+ * Records are kept 90 days, with the release's folder (what was pushed, and what each change replaced), then removed by
+ * a daily cron, except while a release applies or reverses. A release never applied has what was pushed for it removed
+ * after 7 days, and can no longer be applied (failed, expired).
+ */
+
+namespace ManagedWord\Plugin\Release;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Ops;
+use ManagedWord\Plugin\Plugin;
+use ManagedWord\Plugin\Pull\Failure;
+use ManagedWord\Plugin\Pull\Layout;
+use ManagedWord\Plugin\Pull\Out;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Pull\Pull;
+use ManagedWord\Plugin\Refusal;
+use ManagedWord\Plugin\Stream\Push;
+
+final class Releases {
+
+	const ID_RE = '/^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
+
+	/** The option naming the release applying or reversing now. */
+	const ACTIVE = 'mw_release_active';
+
+	const CRON = 'mw_release_cleanup';
+
+	const KEEP_DAYS   = 90;
+	const UNUSED_DAYS = 7;
+
+	/** Failures that pass with time; anything else needs a rebase or a person. */
+	const PASSES = array( 'lock_timeout', 'stopped', 'lease_lost' );
+
+	public static function register( Ops $ops ): void {
+		$staging = array( 'staging' );
+		$ops->add( 'drift.get', $staging, static fn( array $a, array $r ): array => self::drift( $a ) );
+		$ops->add( 'reservation.create', $staging, static fn( array $a, array $r ): array => self::reserve( $a, (string) $r['key'] ) );
+		$ops->add( 'release.create', $staging, static fn( array $a, array $r ): array => self::create( $a, (string) $r['key'] ) );
+		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'] ) );
+		$ops->add( 'release.apply', $staging, static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'] ) );
+		$ops->add( 'release.reverse', $staging, static fn( array $a, array $r ): array => self::reverse( (string) $a['release'], (string) $r['key'] ) );
+		add_action( self::CRON, array( self::class, 'cleanup' ) );
+		add_action( 'init', static function (): void {
+			if ( ! wp_next_scheduled( self::CRON ) ) {
+				wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::CRON );
+			}
+		} );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the parts */
+
+	/** @return array{0: Db, 1: Store, 2: Rows} */
+	private static function open(): array {
+		global $wpdb;
+		$db = Db::open();
+		return array( $db, new Store( $db, $wpdb->prefix ), new Rows( $db, $wpdb->prefix ) );
+	}
+
+	/** The release's folder in the private folder, its real path; its ID is checked before it names a path. */
+	public static function dir( string $id, bool $make ): string {
+		if ( ! preg_match( self::ID_RE, $id ) ) {
+			throw new \InvalidArgumentException( 'Not a release ID.' );
+		}
+		$base = PrivateDir::path( $make );
+		$base = '' === $base ? '' : ( realpath( $base ) ?: $base );
+		$dir  = "{$base}/release-{$id}";
+		if ( $make ) {
+			foreach ( array( $dir, "{$dir}/in", "{$dir}/kept" ) as $d ) {
+				if ( ! is_dir( $d ) && ! @mkdir( $d, 0700, true ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+					throw new Failure( 'write_failed', "The release's folder couldn't be made." );
+				}
+			}
+		}
+		return $dir;
+	}
+
+	/** @return string[] */
+	private static function private(): array {
+		$p = PrivateDir::path( false );
+		return '' === $p ? array() : array( $p );
+	}
+
+	/** The release's record when it's this key's; otherwise, as when there's none, unknown_release. */
+	private static function mine( Store $store, string $id, string $key ): array {
+		$r = preg_match( self::ID_RE, $id ) ? $store->release( $id ) : null;
+		if ( null === $r || ! hash_equals( (string) $r['owner_key'], $key ) ) {
+			throw new Refusal( 'unknown_release', 'No such release: it was never made here, was removed, or is another key\'s.' );
+		}
+		return $r;
+	}
+
+	/**
+	 * Runs $fn with the release's connection open, closing it after. A failure no operation answers for itself (the
+	 * database refusing, a folder that can't be made) is refused as failed, with why and no path; a lock held too long
+	 * as busy, which passes.
+	 */
+	private static function with( callable $fn ) {
+		try {
+			[ $db, $store, $rows ] = self::open();
+		} catch ( Failure $e ) {
+			throw new Refusal( 'failed', self::why( $e ) );
+		}
+		try {
+			return Out::quietly( static fn() => $fn( $db, $store, $rows ) );
+		} catch ( Failure $e ) {
+			throw new Refusal( 'lock_timeout' === $e->kind ? 'busy' : 'failed', self::why( $e ) );
+		} finally {
+			$db->close();
+		}
+	}
+
+	/* ------------------------------------------------------------------------------------------ operations */
+
+	public static function drift( array $args ): array {
+		return self::with( static fn( Db $db, Store $store, Rows $rows ): array => ( new Drift( $db, $rows ) )->get( $args, Layout::current(), self::private() ) );
+	}
+
+	public static function reserve( array $args, string $key ): array {
+		$id      = (string) $args['release'];
+		$preview = ! empty( $args['preview'] );
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $args, $key, $preview ): array {
+			$reservations = new Reservations( $db, $store, $rows );
+			if ( $preview ) {
+				return (array) $reservations->create( $id, (array) $args['counters'], $key, true );
+			}
+			$lease = Lease::wordpress();
+			$lease->take( $id, 'reservation.create', 60, time() ); // busy, while anything else changes the site
+			try {
+				return (array) $reservations->create( $id, (array) $args['counters'], $key, false );
+			} finally {
+				$lease->release( $id );
+			}
+		} );
+	}
+
+	public static function create( array $args, string $key ): array {
+		$id       = (string) $args['release'];
+		$manifest = (array) $args['manifest'];
+		$hash     = Pull::args_hash( $manifest );
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $manifest, $hash, $key ): array {
+			$had = $store->release( $id );
+			if ( null === $had ) {
+				$reserved = array_map( static fn( $r ) => array( 'start' => $r['start'], 'count' => $r['count'] ), array_filter( $store->reservations( $id ), static fn( $r ) => hash_equals( $r['owner'], $key ) ) );
+				$plan     = Layout::plan( Layout::current(), self::private()[0] ?? '' )['manifest'];
+				$problems = Manifest::problems( $manifest, \Closure::fromCallable( array( $rows, 'table' ) ), $reserved, $plan, self::own_plugin() );
+				if ( $problems ) {
+					throw new Refusal( $problems[0]['code'], self::summary( $problems ) );
+				}
+				$dir   = self::dir( $id, true );
+				$token = bin2hex( random_bytes( 32 ) );
+				$made  = $store->add( array(
+					'release_id'    => $id,
+					'owner_key'     => $key,
+					'state'         => 'created',
+					'manifest'      => Out::json( $manifest ),
+					'manifest_hash' => $hash,
+					'units'         => Out::json( Manifest::units( $manifest ) ),
+					'token_hash'    => hash( 'sha256', $token ),
+					'created'       => gmdate( 'Y-m-d H:i:s' ),
+				) );
+				if ( $made ) {
+					return self::created( $id, $token, $manifest );
+				}
+				unset( $dir );
+				$had = $store->release( $id ); // the same request made it a moment ago
+			}
+			if ( null === $had || ! hash_equals( (string) $had['owner_key'], $key ) ) {
+				throw new Refusal( 'request_reused', 'This release ID is already another key\'s.' );
+			}
+			if ( ! hash_equals( (string) $had['manifest_hash'], $hash ) ) {
+				throw new Refusal( 'request_reused', 'This release ID was already made with another manifest: a new manifest is a new release.' );
+			}
+			if ( 'created' !== $had['state'] ) {
+				return array( 'release' => $id, 'state' => (string) $had['state'] );
+			}
+			$token = bin2hex( random_bytes( 32 ) );
+			$store->set( $id, array( 'token_hash' => hash( 'sha256', $token ) ), array( 'created' ) );
+			return self::created( $id, $token, $manifest );
+		} );
+	}
+
+	/** The Managed Word plugin's own folder as "root:path" (the innermost root holding it), which no release changes. */
+	public static function own_plugin(): string {
+		$mine = (string) realpath( Plugin::dir() );
+		$best = '';
+		foreach ( Layout::current() as $role => $root ) {
+			if ( is_string( $root ) && str_starts_with( $mine . '/', $root . '/' ) && $mine !== $root && strlen( $root ) > strlen( $best ) ) {
+				$best = $root;
+				$spec = $role . ':' . substr( $mine, strlen( $root ) + 1 );
+			}
+		}
+		return $spec ?? '';
+	}
+
+	private static function created( string $id, string $token, array $manifest ): array {
+		return array(
+			'release'  => $id,
+			'state'    => 'created',
+			'token'    => $token,
+			'push_max' => Push::limit(),
+			'stream'   => Pull::stream_urls(),
+			'units'    => Manifest::units( $manifest ),
+		);
+	}
+
+	/** At most a few problems, in one reason (a refusal's why holds 1000 characters). */
+	private static function summary( array $problems ): string {
+		$out = '';
+		foreach ( $problems as $i => $p ) {
+			$next = ( '' === $out ? '' : ' ' ) . $p['why'];
+			if ( strlen( $out . $next ) > 900 ) {
+				return $out . ' And ' . ( count( $problems ) - $i ) . ' more.';
+			}
+			$out .= $next;
+		}
+		return $out;
+	}
+
+	public static function get( string $id, string $key ): array {
+		return self::with( static fn( Db $db, Store $store, Rows $rows ): array => self::report( $store, self::mine( $store, $id, $key ) ) );
+	}
+
+	/** A release as release.get answers it. */
+	public static function report( Store $store, array $r ): array {
+		$id  = (string) $r['release_id'];
+		$out = array( 'release' => $id, 'state' => (string) $r['state'], 'created' => gmdate( 'c', (int) strtotime( $r['created'] . ' UTC' ) ) );
+		if ( null !== $r['finished'] ) {
+			$out['finished'] = gmdate( 'c', (int) strtotime( $r['finished'] . ' UTC' ) );
+		}
+		if ( null !== $r['code'] ) {
+			$out += array( 'code' => (string) $r['code'], 'passes' => in_array( $r['code'], self::PASSES, true ) );
+		}
+		if ( null !== $r['why'] && '' !== $r['why'] ) {
+			$out['why'] = (string) $r['why'];
+		}
+		$refusals = null === $r['refusals'] ? array() : (array) json_decode( (string) $r['refusals'], true );
+		if ( $refusals ) {
+			$out['refusals'] = $refusals;
+		}
+		$out['changes'] = array();
+		foreach ( $store->changes( $id ) as $c ) {
+			$out['changes'][] = array( 'n' => $c['n'], 'kind' => $c['kind'], 'target' => $c['target'], 'state' => $c['state'] ) + ( null === $c['why'] ? array() : array( 'why' => (string) $c['why'] ) );
+		}
+		if ( 'created' === $r['state'] ) {
+			$dir   = self::dir( $id, false ) . '/in';
+			$units = array();
+			$all   = true;
+			foreach ( (array) json_decode( (string) $r['units'], true ) as $u ) {
+				[ $have, $complete ] = Push::progress( $dir, Manifest::unit_name( (int) $u['n'], isset( $u['f'] ) ? (int) $u['f'] : null ) );
+				$units[]             = array( 'n' => (int) $u['n'] ) + ( isset( $u['f'] ) ? array( 'f' => (int) $u['f'] ) : array() ) + array( 'size' => (int) $u['size'], 'have' => $have, 'complete' => $complete );
+				$all                 = $all && $complete;
+			}
+			$out['push'] = array( 'complete' => $all, 'units' => $units );
+		}
+		return $out;
+	}
+
+	public static function apply( string $id, string $key ): array {
+		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		ignore_user_abort( true ); // a caller that hangs up doesn't stop it part-way
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
+			$r = self::mine( $store, $id, $key );
+			if ( 'applied' === $r['state'] ) {
+				return self::report( $store, $r ); // applied already: a retry is told so
+			}
+			if ( in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
+				throw new Refusal( 'busy', "The release is {$r['state']}." );
+			}
+			if ( 'created' !== $r['state'] ) {
+				throw new Refusal( 'release_state', "The release is {$r['state']}: only a release just made is applied." );
+			}
+			$manifest = (array) json_decode( (string) $r['manifest'], true );
+			$dir      = self::dir( $id, false );
+			foreach ( Manifest::units( $manifest ) as $u ) {
+				$name = Manifest::unit_name( $u['n'], $u['f'] ?? null );
+				[ $have, $complete ] = Push::progress( "{$dir}/in", $name );
+				if ( ! $complete || $have !== $u['size'] || ! hash_equals( $u['sha256'], (string) hash_file( 'sha256', "{$dir}/in/{$name}" ) ) ) {
+					throw new Refusal( 'push_incomplete', "Not every file of the release has been pushed whole (change {$u['n']}'s, first): release.get says how far each got." );
+				}
+			}
+			$lease = Lease::wordpress();
+			$lease->take( $id, 'release.apply', Apply::LEASE, time() ); // busy, while anything else changes the site
+			if ( ! $store->set( $id, array( 'state' => 'applying' ), array( 'created' ) ) ) {
+				$lease->release( $id );
+				throw new Refusal( 'busy', 'The release is being applied by another request.' );
+			}
+			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
+			$apply = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), $dir, self::private(), $lease );
+			try {
+				$problems = $apply->rows();
+			} catch ( \Throwable $e ) {
+				// Before the commit: rolled back, so nothing changed.
+				$problems = array( array( 'why' => self::why( $e ), 'code' => Failure::code( $e ) ) );
+			}
+			if ( $problems ) {
+				$code = 1 === count( $problems ) && ! isset( $problems[0]['n'] ) ? $problems[0]['code'] : 'refused';
+				$store->set( $id, array( 'state' => 'failed', 'code' => $code, 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ) );
+				PrivateDir::remove_tree( "{$dir}/in" ); // a refused push leaves nothing on the site
+				self::done( $lease, $id );
+				return self::report( $store, (array) $store->release( $id ) );
+			}
+			try {
+				do_action( 'mw_release_committed', $id ); // the rows are in; the files and code come next
+				$apply->files();
+				$apply->code();
+			} catch ( \Throwable $e ) {
+				return self::failed_after_commit( $e, $apply, $store, $lease, $id, $manifest );
+			}
+			$why = After::run( (array) ( $manifest['after'] ?? array() ) );
+			Changes::raise();
+			$store->set( $id, array( 'state' => 'applied', 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ) + ( '' === $why ? array() : array( 'why' => $why ) ) );
+			PrivateDir::remove_tree( "{$dir}/in" );
+			self::done( $lease, $id );
+			return self::report( $store, (array) $store->release( $id ) );
+		} );
+	}
+
+	/** A failure after the commit: everything applied is reversed, change by change; a lost lease leaves that to Recovery. */
+	private static function failed_after_commit( \Throwable $e, Apply $apply, Store $store, Lease $lease, string $id, array $manifest ): array {
+		$code = Failure::code( $e );
+		if ( 'lease_lost' === $code ) {
+			// Another may hold the lease now: touching anything more could race it. The next run reverses it (Recovery).
+			$store->set( $id, array( 'why' => self::why( $e ) ) );
+			return self::report( $store, (array) $store->release( $id ) );
+		}
+		$why = self::why( $e );
+		try {
+			$n    = $apply->reverse();
+			$why .= ' What it had applied was reversed' . ( $n['changed_since'] ? ', but for changes live made since.' : '.' );
+		} catch ( \Throwable $again ) {
+			$why .= ' Reversing it failed too: ' . self::why( $again ) . ' The next run tries again.';
+			$store->set( $id, array( 'state' => 'applying', 'code' => $code, 'why' => substr( $why, 0, 900 ) ) );
+			Changes::raise();
+			return self::report( $store, (array) $store->release( $id ) ); // still marked active, so Recovery finishes it
+		}
+		After::run( (array) ( $manifest['after'] ?? array() ) );
+		Changes::raise();
+		$store->set( $id, array( 'state' => 'failed', 'code' => $code, 'why' => substr( $why, 0, 900 ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ) );
+		PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
+		self::done( $lease, $id );
+		return self::report( $store, (array) $store->release( $id ) );
+	}
+
+	public static function reverse( string $id, string $key ): array {
+		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		ignore_user_abort( true );
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
+			$r = self::mine( $store, $id, $key );
+			if ( in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
+				throw new Refusal( 'busy', "The release is {$r['state']}." );
+			}
+			if ( ! in_array( $r['state'], array( 'applied', 'partly_reversed' ), true ) ) {
+				throw new Refusal( 'release_state', "The release is {$r['state']}: only an applied release is reversed." );
+			}
+			$lease = Lease::wordpress();
+			$lease->take( $id, 'release.reverse', Apply::LEASE, time() );
+			if ( ! $store->set( $id, array( 'state' => 'reversing' ), array( (string) $r['state'] ) ) ) {
+				$lease->release( $id );
+				throw new Refusal( 'busy', 'The release is being reversed by another request.' );
+			}
+			update_option( self::ACTIVE, $id, true );
+			$manifest = (array) json_decode( (string) $r['manifest'], true );
+			$apply    = new Apply( $id, $manifest, $db, $store, $rows, Layout::current(), self::dir( $id, false ), self::private(), $lease );
+			try {
+				$n = $apply->reverse();
+			} catch ( \Throwable $e ) {
+				$store->set( $id, array( 'why' => substr( 'Reversing it failed: ' . self::why( $e ) . ' The next run tries again.', 0, 900 ) ) );
+				if ( 'lease_lost' !== Failure::code( $e ) ) {
+					$lease->release( $id ); // still marked active: Recovery finishes it
+				}
+				Changes::raise();
+				return self::report( $store, (array) $store->release( $id ) );
+			}
+			After::run( (array) ( $manifest['after'] ?? array() ) );
+			Changes::raise();
+			$store->set( $id, array( 'state' => $n['changed_since'] ? 'partly_reversed' : 'reversed', 'finished' => gmdate( 'Y-m-d H:i:s' ) ) );
+			self::done( $lease, $id );
+			return self::report( $store, (array) $store->release( $id ) );
+		} );
+	}
+
+	/** The release is no longer active; the lease is given up. */
+	private static function done( Lease $lease, string $id ): void {
+		if ( get_option( self::ACTIVE ) === $id ) {
+			delete_option( self::ACTIVE );
+		}
+		$lease->release( $id );
+	}
+
+	/** A failure's reason, without any of the site's or the plugin's paths. */
+	public static function why( \Throwable $e ): string {
+		$paths = array( 'private' => PrivateDir::path( false ), 'wordpress' => ABSPATH, 'content' => WP_CONTENT_DIR );
+		if ( function_exists( 'wp_upload_dir' ) ) {
+			$paths['uploads'] = (string) ( wp_upload_dir( null, false )['basedir'] ?? '' );
+		}
+		foreach ( $paths as $label => $path ) {
+			$real = '' === $path ? false : realpath( $path );
+			if ( false !== $real && $real !== rtrim( $path, '/' ) ) {
+				$paths[ "{$label} " ] = $real;
+			}
+		}
+		return substr( trim( str_replace( ' >', '>', Out::scrub( $e->getMessage(), $paths ) ) ), 0, 900 );
+	}
+
+	/* ------------------------------------------------------------------------------------------ keeping */
+
+	/** Old code folders a release kept beside their place (on another device than the private folder), removed. */
+	private static function remove_beside( Store $store, string $id ): void {
+		$roots = Layout::current();
+		foreach ( $store->changes( $id ) as $c ) {
+			$name = is_array( $c['after'] ) ? (string) ( $c['after']['kept'] ?? '' ) : '';
+			if ( 'code' !== $c['kind'] || 'applied' !== $c['state'] || ! preg_match( '/^\.mw-old-\d+-[0-9a-f]+$/', $name ) ) {
+				continue;
+			}
+			[ $role, $path ] = explode( ':', $c['target'], 2 ) + array( '', '' );
+			$root            = $roots[ $role ] ?? null;
+			if ( is_string( $root ) && Manifest::path_ok( $path ) ) {
+				PrivateDir::remove_tree( dirname( "{$root}/{$path}" ) . "/{$name}" );
+			}
+		}
+	}
+
+	/** Releases older than KEEP_DAYS removed with their folders; never-applied ones lose their pushed files after UNUSED_DAYS. */
+	public static function cleanup( int $keep = self::KEEP_DAYS * DAY_IN_SECONDS, int $unused = self::UNUSED_DAYS * DAY_IN_SECONDS ): int {
+		return (int) self::with( static function ( Db $db, Store $store ) use ( $keep, $unused ): int {
+			$n = 0;
+			foreach ( $store->older_than( gmdate( 'Y-m-d H:i:s', time() - $keep ) ) as $id ) {
+				$r = $store->release( $id );
+				if ( preg_match( self::ID_RE, $id ) && ! in_array( $r['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
+					self::remove_beside( $store, $id );
+					$store->remove( $id );
+					PrivateDir::remove_tree( self::dir( $id, false ) );
+					++$n;
+				}
+			}
+			foreach ( $db->all( 'SELECT release_id FROM `' . $store->list_table() . "` WHERE state = 'created' AND created < " . $db->str( gmdate( 'Y-m-d H:i:s', time() - $unused ) ) ) as $r ) {
+				$id = (string) $r['release_id'];
+				if ( preg_match( self::ID_RE, $id ) && $store->set( $id, array( 'state' => 'failed', 'code' => 'expired', 'why' => 'The release was never applied, so what was pushed for it was removed.', 'token_hash' => null, 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) ) ) {
+					PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
+				}
+			}
+			return $n;
+		} );
+	}
+}
