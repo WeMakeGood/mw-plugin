@@ -1223,4 +1223,18 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( array( array( 'f' => '0', 'have' => '1000', 'complete' => '1' ), array( 'f' => '1', 'have' => '600', 'complete' => '0' ), array( 'f' => '2', 'have' => '500', 'complete' => '0' ) ), $rows );
 	}
 
+	/** The admin page shows the plugin's page even when the release records can't be read. */
+	public function test_the_admin_page_survives_the_release_records_failing(): void {
+		global $wpdb;
+		update_option( Releases::ACTIVE, $this->id(), true );
+		$this->live( "RENAME TABLE {$wpdb->prefix}mw_release_list TO {$wpdb->prefix}mw_release_list_away" );
+		try {
+			wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+			ob_start();
+			\ManagedWord\Plugin\Admin::page();
+			$this->assertStringContainsString( 'Managed Word', (string) ob_get_clean() );
+		} finally {
+			$this->live( "RENAME TABLE {$wpdb->prefix}mw_release_list_away TO {$wpdb->prefix}mw_release_list" );
+		}
+	}
 }

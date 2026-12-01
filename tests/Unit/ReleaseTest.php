@@ -235,7 +235,7 @@ final class ReleaseTest extends TestCase {
 		file_put_contents( "{$dir}/Probe.txt", 'x' );
 		$same = @stat( "{$dir}/PROBE.TXT" );
 		$this->assertSame( false !== $same && $same['ino'] === stat( "{$dir}/Probe.txt" )['ino'], \ManagedWord\Plugin\Release\Files::case_blind( $dir ), 'as this filesystem is' );
-		$this->assertFalse( \ManagedWord\Plugin\Release\Files::case_blind( "{$this->tmp}/in" ), 'nothing to tell by: taken as telling case apart' );
+		$this->assertTrue( \ManagedWord\Plugin\Release\Files::case_blind( "{$this->tmp}/in" ), 'nothing to tell by: taken as ignoring case, so two names are refused up front rather than collide after the commit' );
 	}
 
 	public function test_the_manifest_hash_is_the_own_code_hash_of_a_folder(): void {

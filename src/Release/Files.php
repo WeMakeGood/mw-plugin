@@ -321,7 +321,8 @@ final class Files {
 
 	/**
 	 * Whether a folder's filesystem ignores case: one of its entries with a letter in its name is looked up by another
-	 * case, and is found as the same file (device and inode). Without such an entry it's taken as telling case apart.
+	 * case, and is found as the same file (device and inode). Without such an entry it can't be told, and is taken as
+	 * ignoring case: two names differing only by case are then refused up front, rather than colliding after the commit.
 	 */
 	public static function case_blind( string $dir ): bool {
 		$h = @opendir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
@@ -339,7 +340,7 @@ final class Files {
 			return false !== $a && false !== $b && $a['dev'] === $b['dev'] && $a['ino'] === $b['ino'];
 		}
 		closedir( $h );
-		return false;
+		return true;
 	}
 
 	/** A hidden folder's name part for a release's change n: "<release>-<n>-", so no release ever takes another's. */

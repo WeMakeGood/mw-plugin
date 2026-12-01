@@ -21,7 +21,11 @@ final class Admin {
 		}
 		$link = Link::current();
 		echo '<div class="wrap"><h1>Managed Word</h1>';
-		$blocked = Release\Releases::blocked_by();
+		try {
+			$blocked = Release\Releases::blocked_by();
+		} catch ( \Throwable $e ) {
+			$blocked = array( 'release' => '', 'why' => "The plugin's release records couldn't be read." ); // the page is still shown
+		}
 		if ( null !== $blocked ) {
 			echo '<div class="notice notice-error inline"><p><strong>A release to this site stopped part-way, and couldn\'t be reversed yet.</strong> ' . esc_html( $blocked['why'] ) . ' Managed Word has been told; no other release is applied until it is.</p></div>';
 		}
