@@ -1,0 +1,46 @@
+#!/bin/bash
+# A pull under real PHP-FPM: pull.create answers "running" and the pull finishes after the answer is sent
+# (fastcgi_finish_request), which neither the CLI nor wp-env's Apache (mod_php) can show. Needs Docker and wp-env.
+#   bin/check-fpm          start wp-env, run the check, stop everything
+#   bin/check-fpm --keep   leave wp-env running afterwards
+# It puts nginx and the official WordPress PHP-FPM image on wp-env's network, sharing its WordPress folder and
+# database, and runs tests/Fpm/check.php inside WordPress (WP-CLI) against them over HTTP.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+KEEP=0
+[ "${1:-}" = --keep ] && KEEP=1
+PHP_IMAGE=wordpress:php8.4-fpm-alpine
+WEB_IMAGE=nginx:1.27-alpine
+npx wp-env start --auto-port >/dev/null
+WP=$(docker ps --format '{{.Names}}' | grep -E "^wp-env-$(basename "$PWD")-[0-9a-f]+-wordpress-1$" | head -1)
+[ -n "$WP" ] || { echo "wp-env's WordPress container isn't running" >&2; exit 1; }
+NET=$(docker inspect "$WP" --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+ENV=$(docker inspect "$WP" --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^WORDPRESS_' | sed 's/^/-e /' | tr '\n' ' ')
+CONF=$(mktemp -d)
+cleanup() {
+	docker rm -f mw-fpm-php mw-fpm-nginx >/dev/null 2>&1 || true
+	rm -rf "$CONF"
+	[ $KEEP = 1 ] || npx wp-env stop >/dev/null
+}
+trap cleanup EXIT
+cat > "$CONF/default.conf" <<'NGINX'
+server {
+	listen 80;
+	root /var/www/html;
+	index index.php;
+	location / { try_files $uri $uri/ /index.php?$args; }
+	location ~ \.php$ {
+		fastcgi_pass mw-fpm-php:9000;
+		include fastcgi_params;
+		fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+		fastcgi_param DOCUMENT_ROOT $document_root;
+	}
+}
+NGINX
+docker rm -f mw-fpm-php mw-fpm-nginx >/dev/null 2>&1 || true
+# shellcheck disable=SC2086
+docker run -d --name mw-fpm-php --network "$NET" --network-alias mw-fpm-php --volumes-from "$WP" $ENV "$PHP_IMAGE" >/dev/null
+docker run -d --name mw-fpm-nginx --network "$NET" --network-alias mw-fpm-nginx --volumes-from "$WP" -v "$CONF/default.conf:/etc/nginx/conf.d/default.conf:ro" "$WEB_IMAGE" >/dev/null
+sleep 2
+npx wp-env run cli wp plugin activate managedword >/dev/null
+npx wp-env run cli --env-cwd=wp-content/plugins/managedword wp eval-file tests/Fpm/check.php
