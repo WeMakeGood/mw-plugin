@@ -170,20 +170,26 @@ final class Push {
 				}
 				return $out;
 			},
-			static function ( array $got ) use ( $wpdb, $table, $id ): void {
-				$whole = array();
-				foreach ( $got as [ $n, $f, $have, $complete ] ) {
-					if ( $complete ) {
-						$whole[] = '(' . (int) $n . ',' . (int) $f . ')';
-					} else {
-						$wpdb->update( $table, array( 'have' => $have, 'complete' => 0 ), array( 'release_id' => $id, 'n' => $n, 'f' => $f ) );
-					}
-				}
-				foreach ( array_chunk( $whole, 500 ) as $chunk ) {
-					$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET have = size, complete = 1 WHERE release_id = %s AND (n, f) IN (" . implode( ',', $chunk ) . ')', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
-				}
-			}
+			static fn( array $got ) => self::record( $wpdb, $table, $id, $got )
 		);
+	}
+
+	/**
+	 * Records how far units got ([ n, f, have, complete ] each), only ever forward: a unit complete stays complete, and
+	 * a smaller count read by a slower push at once never replaces a larger one.
+	 */
+	public static function record( $wpdb, string $table, string $id, array $got ): void {
+		$whole = array();
+		foreach ( $got as [ $n, $f, $have, $complete ] ) {
+			if ( $complete ) {
+				$whole[] = '(' . (int) $n . ',' . (int) $f . ')';
+			} else {
+				$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET have = %d WHERE release_id = %s AND n = %d AND f = %d AND complete = 0 AND have < %d", $have, $id, $n, $f, $have ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			}
+		}
+		foreach ( array_chunk( $whole, 500 ) as $chunk ) {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET have = size, complete = 1 WHERE release_id = %s AND complete = 0 AND (n, f) IN (" . implode( ',', $chunk ) . ')', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+		}
 	}
 
 	/**

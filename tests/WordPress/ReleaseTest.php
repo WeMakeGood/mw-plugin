@@ -1210,4 +1210,17 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertTrue( $this->ok( 'release.get', array( 'release' => $id ) )['manifest']['checked'] );
 	}
 
+	/** A push's progress only moves forward: a slower push that read less never sets a unit back. */
+	public function test_push_progress_only_moves_forward(): void {
+		global $wpdb;
+		[ $id ] = $this->many_units( 3 );
+		$table  = $wpdb->prefix . 'mw_release_units';
+		$wpdb->query( 'COMMIT' ); // a fresh view of the units just made
+		$this->assertSame( 1, (int) $wpdb->query( "UPDATE {$table} SET have = size, complete = 1 WHERE release_id = '{$id}' AND n = 1 AND f = 0" ), $wpdb->last_error );
+		$this->assertSame( 1, (int) $wpdb->query( "UPDATE {$table} SET have = 600 WHERE release_id = '{$id}' AND n = 1 AND f = 1" ), $wpdb->last_error );
+		Push::record( $wpdb, $table, $id, array( array( 1, 0, 400, false ), array( 1, 1, 300, false ), array( 1, 2, 500, false ) ) );
+		$rows = $wpdb->get_results( "SELECT f, have, complete FROM {$table} WHERE release_id = '{$id}' AND n = 1 ORDER BY f", ARRAY_A );
+		$this->assertSame( array( array( 'f' => '0', 'have' => '1000', 'complete' => '1' ), array( 'f' => '1', 'have' => '600', 'complete' => '0' ), array( 'f' => '2', 'have' => '500', 'complete' => '0' ) ), $rows );
+	}
+
 }
