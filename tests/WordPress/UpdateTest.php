@@ -338,6 +338,68 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertTrue( $report['changes'][0]['before']['kept'], 'the folder it replaced is kept, as a release keeps it' );
 	}
 
+	/** A must-use plugin for one test (removed after it), with these lines of PHP. */
+	private function mu( string $name, string $php ): string {
+		wp_mkdir_p( WPMU_PLUGIN_DIR );
+		$file = WPMU_PLUGIN_DIR . "/mw-test-{$name}.php";
+		file_put_contents( $file, "<?php\n{$php}\n" );
+		return $file;
+	}
+
+	public function test_every_check_is_one_no_page_cache_answers(): void {
+		$log = WP_CONTENT_DIR . '/mw-test-seen.log';
+		@unlink( $log );
+		$mu = $this->mu( 'seen', "if ( isset( \$_SERVER['HTTP_X_MW_PASS'] ) && 'GET' === \$_SERVER['REQUEST_METHOD'] ) {\n\tfile_put_contents( " . var_export( $log, true ) . ", wp_json_encode( array( 'uri' => \$_SERVER['REQUEST_URI'], 'cookies' => array_keys( \$_COOKIE ), 'donotcache' => defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) ) . \"\\n\", FILE_APPEND );\n}" );
+		try {
+			$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2, array( '/?s=hours' ) ) ) );
+		} finally {
+			unlink( $mu );
+		}
+		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+		$seen = array_map( static fn( $l ) => json_decode( $l, true ), array_filter( explode( "\n", (string) file_get_contents( $log ) ) ) );
+		@unlink( $log );
+		$this->assertCount( 8, $seen, 'four checks before the update and four after' );
+		foreach ( $seen as $r ) {
+			$this->assertMatchesRegularExpression( '/[?&]mw-check=[0-9a-f]{16}(&|$)/', $r['uri'] );
+			$this->assertContains( 'wordpress_no_cache', $r['cookies'], $r['uri'] );
+			$this->assertContains( 'comment_author_mwcheck', $r['cookies'], $r['uri'] );
+			$this->assertTrue( $r['donotcache'], $r['uri'] );
+		}
+		$this->assertSame( 8, count( array_unique( array_column( $seen, 'uri' ) ) ), 'each with its own argument' );
+	}
+
+	public function test_a_home_page_that_redirects_on_its_own_host_is_followed_once_and_another_host_fails(): void {
+		$mu  = $this->mu( 'lang', "add_action( 'template_redirect', static function () {\n\tif ( is_front_page() && ! isset( \$_GET['lang'] ) && empty( \$_GET['s'] ) ) {\n\t\twp_redirect( add_query_arg( 'lang', 'en', home_url( '/' ) ) );\n\t\texit;\n\t}\n}, 0 );" );
+		try {
+			$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2 ) ) );
+		} finally {
+			unlink( $mu );
+		}
+		$this->assertSame( array( 'applied', 200 ), array( $got['state'], $got['checks']['home'] ?? null ), 'a language prefix on the site\'s own host: ' . wp_json_encode( $got ) );
+		sleep( 3 );
+		$this->install( self::v( 1 ) );
+		update_option( 'mw_test_upd_db', '1' );
+		$mu = $this->mu( 'away', "add_action( 'template_redirect', static function () {\n\tif ( is_front_page() ) {\n\t\twp_redirect( 'https://elsewhere.example/' );\n\t\texit;\n\t}\n}, 0 );" );
+		try {
+			$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2 ) ) );
+		} finally {
+			unlink( $mu );
+		}
+		$this->assertSame( array( 'failed', 'check_failed', 'home' ), array( $got['state'], $got['code'] ?? null, $got['failed_check']['check'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringContainsString( 'another host', $got['failed_check']['why'] );
+		$this->assertStringContainsString( 'Nothing was changed', $got['why'] );
+	}
+
+	public function test_an_admin_that_redirects_fails_its_check(): void {
+		$mu = $this->mu( 'admin', "add_action( 'admin_init', static function () {\n\tif ( str_contains( \$_SERVER['REQUEST_URI'], 'profile.php' ) ) {\n\t\twp_redirect( admin_url( 'index.php' ) );\n\t\texit;\n\t}\n} );" );
+		try {
+			$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2 ) ) );
+		} finally {
+			unlink( $mu );
+		}
+		$this->assertSame( array( 'failed', 'check_failed', 'admin', 302 ), array( $got['state'], $got['code'] ?? null, $got['failed_check']['check'] ?? null, $got['failed_check']['status'] ?? null ), wp_json_encode( $got ) );
+	}
+
 	public function test_an_update_that_breaks_the_site_is_rolled_back_to_exactly_what_was_there(): void {
 		$before = $this->tables();
 		$code   = OwnCode::hash( $this->folder )['hash'];

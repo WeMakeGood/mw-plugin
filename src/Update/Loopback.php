@@ -21,10 +21,10 @@ final class Loopback {
 	const LIMIT = 4194304;
 
 	/**
-	 * One request. Returns [ status (0: no answer), body, why when there was no answer ].
+	 * One request. Returns [ status (0: no answer), body, why when there was no answer, its Location header ].
 	 *
 	 * @param array<string,string> $headers
-	 * @return array{0: int, 1: string, 2: string}
+	 * @return array{0: int, 1: string, 2: string, 3: string}
 	 */
 	public static function send( string $method, string $url, string $pass, array $headers = array(), ?array $body = null, int $timeout = 60 ): array {
 		$to = (array) apply_filters( 'mw_update_loopback', array( 'url' => $url, 'headers' => array( Maintenance::HEADER => $pass, 'Cache-Control' => 'no-cache' ) + $headers ) );
@@ -39,9 +39,10 @@ final class Loopback {
 			'blocking'            => true,
 		) );
 		if ( is_wp_error( $r ) ) {
-			return array( 0, '', 'no answer (' . preg_replace( '/[^a-z0-9_]/', '', strtolower( (string) $r->get_error_code() ) ) . ')' );
+			return array( 0, '', 'no answer (' . preg_replace( '/[^a-z0-9_]/', '', strtolower( (string) $r->get_error_code() ) ) . ')', '' );
 		}
-		return array( (int) wp_remote_retrieve_response_code( $r ), (string) wp_remote_retrieve_body( $r ), '' );
+		$location = wp_remote_retrieve_header( $r, 'location' );
+		return array( (int) wp_remote_retrieve_response_code( $r ), (string) wp_remote_retrieve_body( $r ), '', is_array( $location ) ? (string) end( $location ) : (string) $location );
 	}
 
 	/** What in an answer shows PHP failed: its fatal error printed, or WordPress's critical-error page. */
