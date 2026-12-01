@@ -374,6 +374,9 @@ final class Releases {
 	/** The most of a release.get answer's changes, in bytes of JSON, before it pages (next says where to go on from). */
 	const PAGE_BYTES = 1048576;
 
+	/** How long a token to read a release's kept files lasts; release.get renews it. */
+	const READ_TOKEN_LIFE = 3600;
+
 	/** How many changes are read from the database at a time. */
 	const BATCH = 200;
 
@@ -385,8 +388,8 @@ final class Releases {
 			$r   = self::check( $store, $rows, self::mine( $store, $id, $key ), $key );
 			$out = self::report( $store, $r, $from );
 			if ( $read && in_array( $r['state'], self::KEPT_STATES, true ) ) {
-				$token = bin2hex( random_bytes( 32 ) ); // replaces any before it
-				$store->set( $id, array( 'read_token_hash' => hash( 'sha256', $token ) ) );
+				$token = bin2hex( random_bytes( 32 ) ); // replaces any before it, for an hour
+				$store->set( $id, array( 'read_token_hash' => hash( 'sha256', $token ), 'read_token_until' => gmdate( 'Y-m-d H:i:s', time() + self::READ_TOKEN_LIFE ) ) );
 				$out['read_token'] = $token;
 			}
 			return $out;
@@ -415,7 +418,19 @@ final class Releases {
 		if ( 'absent' === ( $v['hash'] ?? '' ) ) {
 			return array( 'absent' => true );
 		}
-		return array( 'hash' => (string) $v['hash'] ) + ( $before ? array( 'kept' => is_dir( "{$dir}/kept/{$c['n']}" ) ) : array() );
+		return array( 'hash' => (string) $v['hash'] ) + ( $before ? array( 'kept' => is_dir( "{$dir}/kept/{$c['n']}" ) || null !== self::beside( $id, $c ) ) : array() );
+	}
+
+	/** The folder a code change kept beside its place (on another device than the private folder), when it's there. */
+	private static function beside( string $id, array $c ): ?string {
+		$name = is_array( $c['after'] ) ? (string) ( $c['after']['kept'] ?? '' ) : '';
+		if ( ! str_starts_with( $name, '.mw-old-' . Files::tag( $id, (int) $c['n'] ) ) ) {
+			return null;
+		}
+		[ $role, $path ] = explode( ':', (string) $c['target'], 2 ) + array( '', '' );
+		$root            = Layout::current()[ $role ] ?? null;
+		$dir             = is_string( $root ) && Manifest::path_ok( $path ) ? dirname( "{$root}/{$path}" ) . '/' . basename( $name ) : '';
+		return '' !== $dir && is_dir( $dir ) && ! is_link( $dir ) ? $dir : null;
 	}
 
 	/**

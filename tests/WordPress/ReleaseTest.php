@@ -1030,4 +1030,36 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 2, 3 ), array_keys( $store->changes( $id, 2 ) ) );
 		$db->close();
 	}
+
+	/** A read token for kept files lasts an hour; release.get renews it. */
+	public function test_a_read_token_expires_after_an_hour_and_is_renewed(): void {
+		global $wpdb;
+		$id = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $id );
+		$this->release( $manifest, $bytes, $id );
+		$this->ok( 'release.apply', array( 'release' => $id ) );
+		$token = $this->ok( 'release.get', array( 'release' => $id, 'read_token' => true ) )['read_token'];
+		$this->assertSame( array( 8 => "last year's menu\n" ), $this->kept( $id, $token, array( array( 8, 8 ) ) ) );
+		$this->live( "UPDATE {$wpdb->prefix}mw_release_list SET read_token_until = UTC_TIMESTAMP() - INTERVAL 1 SECOND WHERE release_id = '{$id}'" );
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$out = '';
+		( new \ManagedWord\Plugin\Stream\Stream( static function ( int $s ): void {}, static function ( string $b ) use ( &$out ): void {
+			$out .= $b;
+		} ) )->serve( (string) wp_json_encode( array( 'release' => $id, 'list' => 'kept' ) ), $token );
+		$this->assertStringContainsString( '"refused":"bad_token"', $out, 'an hour on, the token is spent' );
+		$again = $this->ok( 'release.get', array( 'release' => $id, 'read_token' => true ) )['read_token'];
+		$this->assertSame( array( 8 => "last year's menu\n" ), $this->kept( $id, $again, array( array( 8, 8 ) ) ) );
+	}
+
+	/** A code folder kept beside its place (another device than the private folder) is reported kept too. */
+	public function test_a_code_folder_kept_beside_its_place_is_reported_kept(): void {
+		global $wpdb;
+		$id = $this->release( array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) ), self::code_bytes( 1, $this->acme_v2() ) );
+		$this->ok( 'release.apply', array( 'release' => $id ) );
+		$name = ".mw-old-{$id}-1-0c0c0c";
+		rename( Releases::dir( $id, false ) . '/kept/1', WP_CONTENT_DIR . "/plugins/{$name}" ); // as set_aside() leaves it across devices
+		$this->live( "UPDATE {$wpdb->prefix}mw_releases SET after_value = JSON_SET(after_value, '$.kept', '{$name}') WHERE release_id = '{$id}' AND n = 1" );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		$this->assertTrue( $got['changes'][0]['before']['kept'] );
+	}
 }

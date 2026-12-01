@@ -24,7 +24,8 @@
  * seconds, as PHP gives them: a write in the same second as the check, that leaves the size unchanged, can't be seen. A pull made before the site's change mark moved (Changes) is refused as site_changed.
  *
  * A release's kept files (what its file changes replaced) are read the same way, with the read token release.get
- * gave: list "kept", entry i being change i's kept file, found only in that release's own kept folder, by its number.
+ * gave (it lasts an hour): list "kept", entry i being change i's kept file, found only in that release's own kept
+ * folder, by its number. Kept code folders aren't served.
  *
  * An answer: the line "MWSTREAM 1", then frames, each one line of JSON:
  *   {"part":{list,i,path,size,mtime,mode,offset,length}}, then exactly length raw bytes, then {"sum":{"crc32":…}};
@@ -198,8 +199,8 @@ final class Stream {
 			return;
 		}
 		if ( isset( $req['release'] ) ) {
-			$r = $wpdb->get_row( $wpdb->prepare( 'SELECT state, read_token_hash FROM ' . $wpdb->prefix . 'mw_release_list WHERE release_id = %s', $req['release'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-			if ( ! is_array( $r ) || null === $r['read_token_hash'] || ! hash_equals( (string) $r['read_token_hash'], hash( 'sha256', $token ) ) ) {
+			$r = $wpdb->get_row( $wpdb->prepare( 'SELECT state, read_token_hash, read_token_until FROM ' . $wpdb->prefix . 'mw_release_list WHERE release_id = %s', $req['release'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+			if ( ! is_array( $r ) || null === $r['read_token_hash'] || ! hash_equals( (string) $r['read_token_hash'], hash( 'sha256', $token ) ) || (int) strtotime( $r['read_token_until'] . ' UTC' ) <= time() ) {
 				$this->refuse( 403, 'bad_token', 'No release has this token.' );
 				return;
 			}
