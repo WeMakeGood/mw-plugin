@@ -628,6 +628,36 @@ final class PullTest extends \WP_UnitTestCase {
 		}
 	}
 
+	/** Two retries at once: the second's insert meets the unique key; that's handled, and wpdb prints nothing. */
+	public function test_a_duplicate_request_key_is_handled_quietly(): void {
+		global $wpdb;
+		$this->link();
+		[ , $first ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'two-at-once-000001' ) );
+		// The second request's first lookup misses (as if the first's record weren't written yet), so it inserts.
+		$missed = false;
+		$miss   = static function ( string $q ) use ( &$missed ): string {
+			if ( ! $missed && str_contains( $q, 'mw_pulls WHERE owner_key' ) && str_contains( $q, 'two-at-once-000001' ) ) {
+				$missed = true;
+				return $q . ' AND 1 = 0';
+			}
+			return $q;
+		};
+		add_filter( 'query', $miss );
+		$shown = $wpdb->show_errors( true ); // as WP_DEBUG_DISPLAY has it
+		ob_start();
+		try {
+			[ $status, $second ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup', 'request' => 'two-at-once-000001' ) );
+		} finally {
+			$printed = (string) ob_get_clean();
+			$wpdb->show_errors( $shown );
+			remove_filter( 'query', $miss );
+		}
+		$this->assertTrue( $missed );
+		$this->assertSame( '', $printed, 'wpdb printed nothing' );
+		$this->assertSame( array( 200, $first['result'] ), array( $status, $second['result'] ), 'the first request\'s pull, not a second' );
+		Pull::delete( $first['result']['pull'], $this->callers['backups']['key'] );
+	}
+
 	public function test_the_keys_are_a_table_made_at_activation(): void {
 		global $wpdb;
 		$this->assertSame( $wpdb->prefix . 'mw_keys', $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->prefix . 'mw_keys' ) ) );

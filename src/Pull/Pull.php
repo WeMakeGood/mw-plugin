@@ -129,7 +129,10 @@ final class Pull {
 		}
 		try {
 			$mark = Changes::current();
-			$made = $wpdb->insert( Schema::pulls(), array(
+			// A duplicate request key is expected here (two retries at once) and handled below, so wpdb mustn't print
+			// it into the answer (under WP_DEBUG_DISPLAY) or log it as if something were wrong.
+			$quiet = $wpdb->suppress_errors( true );
+			$made  = $wpdb->insert( Schema::pulls(), array(
 				'pull_id'     => $id,
 				'owner_key'   => $key,
 				'level'       => $level,
@@ -140,6 +143,7 @@ final class Pull {
 				'request_key' => $request,
 				'request_hash' => null === $request ? null : $hash,
 			) );
+			$wpdb->suppress_errors( $quiet );
 			if ( 1 !== $made ) {
 				$other = null === $request ? null : self::requested( $key, $request, $hash );
 				if ( null !== $other ) { // the same request made its pull meanwhile: that one is the answer
