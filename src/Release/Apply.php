@@ -130,6 +130,8 @@ final class Apply {
 			$now = Files::code_state( $this->root( (string) $c['root'] ), (string) $c['path'], $this->private, $this->ticker() );
 			if ( $now !== $c['expect'] ) {
 				$no( $n, 'the code folder (' . $c['root'] . ':' . $c['path'] . ') ' . ( null === $now ? "can't be read whole" : 'changed on live since the rebase' ) . '.', 'changed' );
+			} elseif ( 'absent' !== $now && null !== ( $why = Files::uncovered( $this->root( (string) $c['root'] ) . '/' . $c['path'] ) ) ) {
+				$no( $n, "the code folder ({$c['root']}:{$c['path']}): {$why}, which its hash doesn't cover and a swap would lose. A person handles it.", 'not_covered' );
 			}
 		}
 		$this->db->begin();
@@ -239,15 +241,28 @@ final class Apply {
 			$this->tick();
 			$root = $this->root( (string) $c['root'] );
 			$path = (string) $c['path'];
-			if ( Files::code_state( $root, $path, $this->private, $this->ticker() ) !== $c['expect'] ) {
-				throw new Failure( 'changed', "Change {$n}: its code folder changed on live after the release was checked." );
-			}
 			$abs  = "{$root}/{$path}";
 			$kept = null;
 			$made = array();
 			$new  = 'remove' === $c['op'] ? null : Files::assemble( $root, $path, (array) $c['files'], fn( int $f ): string => $this->unit( $n, $f ), (string) $c['hash'], $this->private, $n, $this->ticker(), $made );
 			$any  = true;
-			$this->tick( true ); // still the release's, just before it swaps the folder
+			do_action( 'mw_release_assembled', $this->id, $n );
+			try {
+				// Checked just before the swap, after the (perhaps long) assembling: what it sets aside is what was expected.
+				if ( Files::code_state( $root, $path, $this->private, $this->ticker() ) !== $c['expect'] ) {
+					throw new Failure( 'changed', "Change {$n}: its code folder changed on live after the release was checked." );
+				}
+				if ( 'add' !== $c['op'] && null !== ( $why = Files::uncovered( $abs ) ) ) {
+					throw new Failure( 'not_covered', "Change {$n}: its code folder: {$why}, which its hash doesn't cover and a swap would lose." );
+				}
+				$this->tick( true ); // still the release's, just before it swaps the folder
+			} catch ( \Throwable $e ) {
+				if ( null !== $new ) {
+					PrivateDir::remove_tree( $new );
+					Files::unmake( $root, $made );
+				}
+				throw $e;
+			}
 			if ( 'add' !== $c['op'] ) {
 				$kept = Files::set_aside( $abs, "{$this->dir}/kept/{$n}", $n );
 			}
@@ -413,8 +428,8 @@ final class Apply {
 		if ( $now === $before ) {
 			return $never ? null : '';
 		}
-		if ( 'absent' === $now && 'absent' !== $before && null !== $kept ) {
-			Files::move_in( $kept, $abs, $n ); // it stopped between moving the old folder aside and the new one in
+		if ( $never && 'absent' === $now && 'absent' !== $before && null !== $kept ) {
+			Files::move_in( $kept, $abs, $n ); // it stopped between moving the old folder aside and the new one in (never marked)
 			return Files::code_state( $root, $path, $this->private, $this->ticker() ) === $before ? '' : "Change {$n}: the code folder put back isn't the one it replaced.";
 		}
 		if ( $now !== $after ) {

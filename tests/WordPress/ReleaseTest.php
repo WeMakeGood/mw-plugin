@@ -754,4 +754,43 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 'failed', 'cascades' ), array( $got['state'], $got['refusals'][0]['code'] ?? null ), wp_json_encode( $got ) );
 		$this->assertSame( 'three', $this->db()->query( "SELECT v FROM {$p}mw_t_rel WHERE id = 3" )->fetch_row()[0] );
 	}
+
+	/** Live changes the folder while the new one is assembled: the swap is refused, and live's change stays. */
+	public function test_a_code_folder_is_checked_again_just_before_it_is_set_aside(): void {
+		$id = $this->release( array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) ), self::code_bytes( 1, $this->acme_v2() ) );
+		add_action( 'mw_release_assembled', function (): void {
+			file_put_contents( "{$this->acme}/acme.php", "<?php // edited on live meanwhile\n" );
+		} );
+		$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'failed', 'changed' ), array( $got['state'], $got['code'] ), wp_json_encode( $got ) );
+		$this->assertSame( "<?php // edited on live meanwhile\n", file_get_contents( "{$this->acme}/acme.php" ), 'live\'s edit stands' );
+		$this->assertFileDoesNotExist( "{$this->acme}/inc/b.php" );
+		$this->assertEmpty( glob( WP_CONTENT_DIR . '/plugins/.mw-*' ) );
+	}
+
+	/** What the own-code hash leaves out (a repository, an empty folder, a link) would be lost by a swap: refused. */
+	public function test_a_code_folder_holding_what_its_hash_skips_is_refused(): void {
+		foreach ( array(
+			'.git'         => fn() => mkdir( "{$this->acme}/.git" ) && file_put_contents( "{$this->acme}/.git/HEAD", "ref\n" ),
+			'empty folder' => fn() => mkdir( "{$this->acme}/cache" ),
+			'link'         => fn() => symlink( "{$this->acme}/acme.php", "{$this->acme}/linked.php" ),
+		) as $what => $make ) {
+			$make();
+			$id  = $this->release( array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) ), self::code_bytes( 1, $this->acme_v2() ) );
+			$got = $this->ok( 'release.apply', array( 'release' => $id ) );
+			$this->assertSame( array( 'failed', 'not_covered' ), array( $got['state'], $got['refusals'][0]['code'] ?? null ), "{$what}: " . wp_json_encode( $got ) );
+			$this->assertStringContainsString( '<?php', file_get_contents( "{$this->acme}/acme.php" ) );
+			$this->assertFileDoesNotExist( "{$this->acme}/inc/b.php", "{$what}: nothing swapped" );
+			exec( 'rm -rf ' . escapeshellarg( "{$this->acme}/.git" ) . ' ' . escapeshellarg( "{$this->acme}/cache" ) . ' ' . escapeshellarg( "{$this->acme}/linked.php" ) );
+		}
+	}
+
+	/** A code folder live removed after the release isn't brought back by a reversal. */
+	public function test_reversing_leaves_a_code_folder_live_removed_since(): void {
+		$id = $this->release( array( 'code' => array( $this->code_change( 1, $this->acme_v2() ) ) ), self::code_bytes( 1, $this->acme_v2() ) );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
+		exec( 'rm -rf ' . escapeshellarg( $this->acme ) );
+		$this->assertSame( array( 1 => 'changed_since' ), $this->undo( $id ) );
+		$this->assertDirectoryDoesNotExist( $this->acme, 'live removed it: it stays removed' );
+	}
 }

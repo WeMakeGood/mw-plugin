@@ -221,6 +221,51 @@ final class Files {
 	}
 
 	/**
+	 * Why a code folder holds something its own-code hash doesn't cover, and a swap would therefore lose without anyone
+	 * having seen it: a repository's history (.git), a folder named as a private folder, a link, an empty folder, a pipe
+	 * or device, or something that can't be read. Null when the hash covers all of it.
+	 */
+	public static function uncovered( string $abs ): ?string {
+		$stack = array( $abs );
+		while ( $stack ) {
+			$dir = array_pop( $stack );
+			$h   = @opendir( $dir ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( false === $h ) {
+				return 'a folder in it can\'t be read';
+			}
+			$any = false;
+			while ( false !== ( $name = readdir( $h ) ) ) {
+				if ( '.' === $name || '..' === $name ) {
+					continue;
+				}
+				$any = true;
+				$p   = "{$dir}/{$name}";
+				$st  = @lstat( $p ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				$t   = false === $st ? 0 : $st['mode'] & 0170000;
+				if ( 0120000 === $t ) {
+					closedir( $h );
+					return 'it holds a link (' . substr( $p, strlen( $abs ) + 1 ) . ')';
+				}
+				if ( 0040000 === $t ) {
+					if ( '.git' === $name || preg_match( '#^mw-private#', $name ) ) {
+						closedir( $h );
+						return "it holds a folder the own-code hash leaves out ({$name})";
+					}
+					$stack[] = $p;
+				} elseif ( 0100000 !== $t || ! is_readable( $p ) ) {
+					closedir( $h );
+					return 'it holds something that isn\'t a readable file (' . substr( $p, strlen( $abs ) + 1 ) . ')';
+				}
+			}
+			closedir( $h );
+			if ( ! $any && $dir !== $abs ) {
+				return 'it holds an empty folder (' . substr( $dir, strlen( $abs ) + 1 ) . ')';
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * Assembles a code folder beside its target from the release's pushed files, and checks it against its hash.
 	 * Returns the hidden folder's path. The target's own missing parent folders are made first ($made: as parents()
 	 * says), never the target itself, which is moved in whole.
