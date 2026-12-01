@@ -1,13 +1,13 @@
 {
 	"level": "backup",
 	"leave_out_files": [
-		"wp-config.php",
-		"wp-content/cache/",
-		"**/.git/",
-		"**/*.log"
+		"wordpress:wp-config.php",
+		"content:cache/",
+		"*:**/.git/",
+		"content:**/*.log"
 	],
 	"own": [
-		"wp-content/plugins/acme-custom",
-		"wp-content/themes/acme"
+		"content:plugins/acme-custom",
+		"content:themes/acme"
 	]
 }

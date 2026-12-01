@@ -24,13 +24,21 @@ final class Gzip {
 
 	public function write( string $data ): void {
 		if ( '' !== $data ) {
-			Out::write( $this->fh, (string) deflate_add( $this->z, $data, ZLIB_NO_FLUSH ), $this->name );
+			Out::write( $this->fh, $this->deflate( $data, ZLIB_NO_FLUSH ), $this->name );
 		}
 	}
 
 	public function close(): void {
-		Out::write( $this->fh, (string) deflate_add( $this->z, '', ZLIB_FINISH ), $this->name );
+		Out::write( $this->fh, $this->deflate( '', ZLIB_FINISH ), $this->name );
 		Out::close( $this->fh, $this->name );
+	}
+
+	private function deflate( string $data, int $flush ): string {
+		$out = deflate_add( $this->z, $data, $flush );
+		if ( false === $out ) {
+			throw new \RuntimeException( "Compressing {$this->name} failed." );
+		}
+		return $out;
 	}
 
 	/** Lets go of the file without finishing it (after a failure). */

@@ -58,24 +58,29 @@ final class StreamTest extends \WP_UnitTestCase {
 		// Every file of the site, but the plugin repository's own node_modules (half a gigabyte of test tooling mapped in).
 		$want = array();
 		foreach ( $list as $i => $e ) {
-			if ( ! str_contains( $e[0], '/node_modules/' ) ) {
+			if ( ! str_contains( $e[1], '/node_modules/' ) ) {
 				$want[] = array( $i, $i );
 			}
 		}
+		$want  = Stream::ranges( $want, count( $list ) );
+		$this->assertLessThanOrEqual( Stream::MAX_RANGES, count( $want ) );
+		$roots = \ManagedWord\Plugin\Pull\Layout::current();
 		$r = new StreamReader( false );
 		$this->read_all( fn( $req ) => $this->answer( $req, $this->token, $status, 262144 ), array( 'pull' => $this->pull, 'list' => 'files', 'want' => $want, 'seconds' => 20 ), $r );
 		$this->assertGreaterThan( 10, $r->answers, 'the budget cut the stream into many answers' );
 		$got     = $r->sha256();
 		$checked = 0;
-		foreach ( $want as [ $i ] ) {
-			[ $path, $size, $mtime ] = $list[ $i ];
-			$abs = ABSPATH . $path;
-			clearstatcache();
-			if ( str_ends_with( $path, '/' ) || filemtime( $abs ) !== $mtime || filesize( $abs ) !== $size ) {
-				continue; // an empty folder, or a file changed since it was listed
+		foreach ( $want as [ $a, $b ] ) {
+			for ( $i = $a; $i <= $b; $i++ ) {
+				[ $root, $path, $size, $mtime ] = $list[ $i ];
+				$abs = $roots[ $root ] . '/' . $path;
+				clearstatcache();
+				if ( str_ends_with( $path, '/' ) || filemtime( $abs ) !== $mtime || filesize( $abs ) !== $size ) {
+					continue; // an empty folder, or a file changed since it was listed
+				}
+				$this->assertSame( hash_file( 'sha256', $abs ), $got[ "{$root}:{$path}" ] ?? null, "{$root}:{$path}" );
+				++$checked;
 			}
-			$this->assertSame( hash_file( 'sha256', $abs ), $got[ $path ] ?? null, $path );
-			++$checked;
 		}
 		$this->assertGreaterThan( 1000, $checked );
 
@@ -121,19 +126,21 @@ final class StreamTest extends \WP_UnitTestCase {
 		$dir  = "{$root}-pull";
 		mkdir( $root );
 		mkdir( $dir );
+		$root = realpath( $root );
 		$name = "caf\xe9.txt"; // Latin-1, as an old FTP upload might name it
 		file_put_contents( "{$root}/{$name}", 'latin' );
 		try {
-			[ $list ] = \ManagedWord\Plugin\Pull\FileList::walk( $root );
-			$json     = \ManagedWord\Plugin\Pull\Out::json( $list );
-			$this->assertSame( array( 'base64' => base64_encode( $name ) ), json_decode( $json, true )[0][0] );
+			[ $list ] = \ManagedWord\Plugin\Pull\FileList::walk( array( 'uploads' => array( 'path' => $root, 'skip' => array() ) ) );
+			\ManagedWord\Plugin\Pull\FilesIndex::write( "{$dir}/files.json", "{$dir}/files.idx", $list );
+			$json = (string) file_get_contents( "{$dir}/files.json" );
+			$this->assertSame( array( 'base64' => base64_encode( $name ) ), json_decode( $json, true )[0][1] );
 			$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'files/files', json_decode( $json ) )['ok'] );
-			file_put_contents( "{$dir}/files.json", $json );
 			$out = '';
-			( new Stream( static function () {}, static function ( string $b ) use ( &$out ) { $out .= $b; } ) )->send( array( 'list' => 'files' ), $dir, $root );
+			( new Stream( static function () {}, static function ( string $b ) use ( &$out ) { $out .= $b; } ) )->send( array( 'list' => 'files' ), $dir, array( 'uploads' => $root ) );
 			$r = new StreamReader();
 			$this->assertSame( array( 'end' ), $r->read( $out ) );
 			$this->assertSame( array( 'base64' => base64_encode( $name ) ), $r->frames[0]['part']['path'] );
+			$this->assertSame( 'latin', $r->files[ 'uploads:' . json_encode( array( 'base64' => base64_encode( $name ) ) ) ] );
 		} finally {
 			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( $root );
 			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( $dir );
@@ -142,7 +149,7 @@ final class StreamTest extends \WP_UnitTestCase {
 
 	public function test_no_path_reaches_the_logs_when_a_file_cant_be_read(): void {
 		$list = json_decode( (string) file_get_contents( Pull::dir( $this->pull, false ) . '/files.json' ), true );
-		$i    = array_search( 'wp-content/plugins/managedword/stream.php', array_column( $list, 0 ), true );
+		$i    = array_search( 'plugins/managedword/stream.php', array_column( $list, 1 ), true );
 		$log  = tempnam( sys_get_temp_dir(), 'log' );
 		$was  = array( ini_get( 'error_log' ), ini_get( 'log_errors' ) );
 		ini_set( 'error_log', $log );

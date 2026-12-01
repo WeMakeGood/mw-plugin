@@ -47,21 +47,35 @@
 		}
 	},
 	"own": {
-		"wp-content/plugins/acme-custom": {
+		"content:plugins/acme-custom": {
 			"hash": "abababababababababababababababababababababababababababababababab",
 			"files": 12,
 			"bytes": 40211
 		},
-		"wp-content/themes/gone": {
+		"content:themes/gone": {
 			"missing": true
 		}
 	},
-	"layout": {
-		"wordpress": "",
-		"content": "wp-content/",
-		"uploads": "wp-content/uploads/"
-	},
 	"leave_out_files": [
-		"wp-config.php"
+		"wordpress:wp-config.php",
+		"content:cache/"
+	],
+	"roots": {
+		"wordpress": {},
+		"content": {
+			"within": {
+				"root": "wordpress",
+				"path": "wp-content/"
+			}
+		},
+		"uploads": {
+			"within": {
+				"root": "content",
+				"path": "uploads/"
+			}
+		}
+	},
+	"leave_out_files_unmatched": [
+		"content:cache/"
 	]
 }

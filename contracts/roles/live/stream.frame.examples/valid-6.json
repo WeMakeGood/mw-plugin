@@ -3,12 +3,13 @@
 		"list": "files",
 		"i": 12,
 		"path": {
-			"base64": "d3AtY29udGVudC91cGxvYWRzL2NhZukuanBn"
+			"base64": "Y2Fm6S5qcGc="
 		},
 		"size": 10,
 		"mtime": 1764583200,
 		"mode": "0644",
 		"offset": 0,
-		"length": 10
+		"length": 10,
+		"root": "uploads"
 	}
 }

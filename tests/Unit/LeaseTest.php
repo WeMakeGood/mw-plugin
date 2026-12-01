@@ -37,4 +37,16 @@ final class LeaseTest extends TestCase {
 		$lease->release( 'bkp_1' );
 		$this->assertNull( $lease->held( 1801 ) );
 	}
+
+	public function test_a_lease_is_extended_only_while_its_holder_still_has_it(): void {
+		$lease = new Lease( new MemoryLeaseStore() );
+		$this->assertFalse( $lease->extend( 'pull_1', 300, 1000 ), 'nothing held' );
+		$lease->take( 'pull_1', 'pull.create', 300, 1000 );
+		$this->assertTrue( $lease->extend( 'pull_1', 300, 1000 ), 'the same second' );
+		$this->assertTrue( $lease->extend( 'pull_1', 300, 1100 ) );
+		$this->assertSame( 1400, $lease->held( 1100 )['until'] );
+		$this->assertFalse( $lease->extend( 'rel_1', 300, 1100 ), 'not its holder' );
+		$this->assertFalse( $lease->extend( 'pull_1', 300, 1400 ), 'expired: never taken back' );
+		$this->assertNull( $lease->held( 1400 ) );
+	}
 }

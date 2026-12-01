@@ -2,11 +2,18 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/files/v1",
 	"title": "files",
-	"description": "files.json, a pull's list of the site's files under the pull's root (the manifest's layout says where WordPress, its content folder and its uploads are under it), sorted by path: one entry per file and per empty folder (its path ends in /), as [path, size in bytes, modification time in Unix seconds, \"code\" or \"uploads\" (under the uploads folder), permissions as 4 octal digits]. A path that isn't valid UTF-8 is carried as {\"base64\": its bytes}. Left out: what the caller's leave_out_files matched, symbolic links, the plugin's private folder, and anything the plugin couldn't read; the manifest counts each by reason.",
+	"description": "files.json, a pull's list of the site's files, one JSON entry per line: one per file and per empty folder (its path ends in /), by root (wordpress, content, uploads, in that order) then path, as [root, path from it, size in bytes, modification time in Unix seconds, permissions as 4 octal digits]. A path that isn't valid UTF-8 is carried as {\"base64\": its bytes}. A root inside another is listed as itself and left out of the other's entries. Left out: what the caller's leave_out_files matched, symbolic links, the plugin's private folder, and anything the plugin couldn't read (a folder with something unreadable in it is never listed as empty); the manifest counts each by reason.",
 	"type": "array",
 	"items": {
 		"type": "array",
 		"prefixItems": [
+			{
+				"enum": [
+					"wordpress",
+					"content",
+					"uploads"
+				]
+			},
 			{
 				"oneOf": [
 					{
@@ -34,12 +41,6 @@
 			},
 			{
 				"type": "integer"
-			},
-			{
-				"enum": [
-					"code",
-					"uploads"
-				]
 			},
 			{
 				"type": "string",

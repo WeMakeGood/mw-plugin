@@ -1,0 +1,6 @@
+{
+	"level": "move",
+	"leave_out_files": [
+		"/etc/passwd"
+	]
+}

@@ -44,6 +44,19 @@ final class Lease {
 		throw new Refusal( 'busy', 'The site is busy.' );
 	}
 
+	/**
+	 * Extends the lease, only if this holder still has it and it hasn't expired. Unlike take(), it never takes a
+	 * lease back once it has run out (someone else may have held it meanwhile): work that finds it gone must stop.
+	 */
+	public function extend( string $holder, int $seconds, int $now ): bool {
+		$held = $this->store->read();
+		if ( null === $held || $held['holder'] !== $holder || (int) $held['until'] <= $now ) {
+			return false;
+		}
+		$want = array( 'holder' => $holder, 'op' => $held['op'], 'until' => max( (int) $held['until'], $now + $seconds ) );
+		return $held == $want || $this->store->replace( $held, $want ); // phpcs:ignore Universal.Operators.StrictComparisons -- unchanged within the second: still held
+	}
+
 	/** Gives the lease up, if this holder still has it. */
 	public function release( string $holder ): void {
 		$held = $this->store->read();

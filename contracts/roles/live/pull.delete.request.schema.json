@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.delete.request/v1",
 	"title": "pull.delete.request",
-	"description": "Deletes a pull's files and record. A pull still running is busy until it ends.",
+	"description": "Deletes a pull's files and record. A pull still running is busy until it ends. Another key's pull is answered exactly as one that isn't there (already_gone), and left as it is.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [

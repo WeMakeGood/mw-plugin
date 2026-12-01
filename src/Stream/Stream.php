@@ -7,8 +7,10 @@
  *
  * The pull's token (X-MW-Token, 64 hex) is the permission; a token that isn't a pull's, and a pull that isn't there,
  * are refused alike. A path is never taken from a request: entries are named by list and index, the pull's outputs by
- * their place in Pull::OUTPUTS and the site's files by their place in the pull's own files.json, under the root the
- * pull recorded; a file that resolves outside that root, or is a link, is answered as gone.
+ * their place in Pull::OUTPUTS and the site's files by their place in the pull's own files.json, read through its
+ * index (FilesIndex) so an answer reads only the entries it serves. Each file is found under the named root (Layout)
+ * the pull recorded, and only when it really is there: within that root and through no link at any level
+ * (Layout::resolve); otherwise it's answered as gone.
  *
  * A file that is no longer as files.json lists it (another size or modification time) is answered as changed, before
  * its first part and before each later one, in an answer and on resume: its bytes would no longer be the ones the
@@ -28,6 +30,8 @@ namespace ManagedWord\Plugin\Stream;
 
 use ManagedWord\Plugin\Changes;
 use ManagedWord\Plugin\Pull\FileList;
+use ManagedWord\Plugin\Pull\FilesIndex;
+use ManagedWord\Plugin\Pull\Layout;
 use ManagedWord\Plugin\Pull\Out;
 use ManagedWord\Plugin\Pull\PrivateDir;
 use ManagedWord\Plugin\Pull\Pull;
@@ -48,6 +52,9 @@ final class Stream {
 	/** The time budget when none is asked, and the most honoured. */
 	const SECONDS     = 30;
 	const MAX_SECONDS = 120;
+
+	/** The most index ranges a request may name. */
+	const MAX_RANGES = 100;
 
 	public int $part_max = self::PART_MAX;
 
@@ -119,8 +126,8 @@ final class Stream {
 			return 'list is "pull" or "files".';
 		}
 		if ( isset( $req['want'] ) ) {
-			if ( ! is_array( $req['want'] ) || ! $req['want'] || ! array_is_list( $req['want'] ) || count( $req['want'] ) > 10000 ) {
-				return 'want is a list of index ranges.';
+			if ( ! is_array( $req['want'] ) || ! $req['want'] || ! array_is_list( $req['want'] ) || count( $req['want'] ) > self::MAX_RANGES ) {
+				return 'want is a list of at most ' . self::MAX_RANGES . ' index ranges.';
 			}
 			foreach ( $req['want'] as $r ) {
 				if ( ! is_array( $r ) || 2 !== count( $r ) || ! is_int( $r[0] ?? null ) || ! is_int( $r[1] ?? null ) || $r[0] < 0 || $r[1] < $r[0] ) {
@@ -180,128 +187,140 @@ final class Stream {
 			$this->refuse( 403, 'not_ready', "The pull isn't ready, or its files are gone." );
 			return;
 		}
-		if ( Changes::mark() !== (string) $p['change_mark'] ) {
+		if ( ! Changes::unchanged( (string) $p['change_mark'] ) ) {
 			$this->refuse( 409, 'site_changed', 'The site has changed since this pull was made: make a new pull.' );
 			return;
 		}
-		$this->send( $req, $dir, (string) $p['root'] );
+		$roots = json_decode( (string) $p['root'], true );
+		$this->send( $req, $dir, is_array( $roots ) ? $roots : array() );
 	}
 
-	/** Sends the entries wanted, from where the request resumes, until done or out of time. */
-	public function send( array $req, string $dir, string $root ): void {
+	/**
+	 * Sends the entries wanted, from where the request resumes, until done or out of time.
+	 *
+	 * @param array<string, ?string> $roots The pull's roots, by name (Layout::roots()).
+	 */
+	public function send( array $req, string $dir, array $roots ): void {
 		$list = (string) $req['list'];
 		if ( 'pull' === $list ) {
-			$entries = array_map( static fn( $n ) => array( $n, null, null ), Pull::OUTPUTS );
+			$index = null;
+			$count = count( Pull::OUTPUTS );
 		} else {
-			$entries = json_decode( (string) @file_get_contents( "{$dir}/files.json" ), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			if ( ! is_array( $entries ) ) {
+			$index = FilesIndex::open( $dir );
+			if ( null === $index ) {
 				$this->refuse( 403, 'not_ready', 'This pull has no file list.' );
 				return;
 			}
+			$count = $index->count();
 		}
-		$count = count( $entries );
-		$want  = array();
-		foreach ( (array) ( $req['want'] ?? array( array( 0, max( 0, $count - 1 ) ) ) ) as [ $a, $b ] ) {
-			for ( $i = $a; $i <= min( $b, $count - 1 ); $i++ ) {
-				$want[ $i ] = true;
-			}
-		}
-		ksort( $want );
-		$from  = array( (int) ( $req['from']['i'] ?? 0 ), (int) ( $req['from']['offset'] ?? 0 ) );
-		$limit = self::budget( $req['seconds'] ?? null );
-		$root  = rtrim( $root, '/' );
-		$real  = realpath( $root ) ?: $root; // a root behind a symlink (/var → /private/var) compares as resolved
-		$t0    = ( $this->clock )();
-		$parts = 0;
+		$ranges = self::ranges( (array) ( $req['want'] ?? array( array( 0, PHP_INT_MAX ) ) ), $count );
+		$from   = array( (int) ( $req['from']['i'] ?? 0 ), (int) ( $req['from']['offset'] ?? 0 ) );
+		$limit  = self::budget( $req['seconds'] ?? null );
+		$t0     = ( $this->clock )();
+		$parts  = 0;
 		( $this->start )( 200 );
 		( $this->emit )( self::MAGIC );
-		foreach ( array_keys( $want ) as $i ) {
-			if ( $i < $from[0] ) {
-				continue;
-			}
-			$off  = $i === $from[0] ? $from[1] : 0;
-			$as   = $entries[ $i ][0];            // the path as files.json carries it (a string, or {base64})
-			$rel  = FileList::bytes( $as );
-			$base = array( 'list' => $list, 'i' => $i );
-			if ( $parts > 0 && ( $this->clock )() - $t0 >= $limit ) {
-				$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
-				return;
-			}
-			if ( null === $rel ) {
-				$this->frame( 'gone', $base );
-				continue;
-			}
-			$abs = 'pull' === $list ? "{$dir}/{$rel}" : "{$root}/{$rel}";
-			clearstatcache();
-			if ( str_ends_with( $rel, '/' ) ) { // an empty folder: a part of length 0, so the receiver makes it
-				$d = rtrim( $abs, '/' );
-				if ( ! is_dir( $d ) || is_link( $d ) || ! self::inside( $d, $real ) ) {
-					$this->frame( 'gone', $base );
-					continue;
-				}
-				$this->frame( 'part', $base + array( 'path' => $as, 'size' => 0, 'mtime' => (int) filemtime( $d ), 'mode' => self::mode( $d ), 'offset' => 0, 'length' => 0 ) );
-				$this->frame( 'sum', array( 'crc32' => hash( 'crc32b', '' ) ) );
-				++$parts;
-				continue;
-			}
-			if ( is_link( $abs ) || ! is_file( $abs ) || ( 'files' === $list && ! self::inside( $abs, $real ) ) ) {
-				$this->frame( 'gone', $base );
-				continue;
-			}
-			$listed = 'files' === $list ? array( (int) $entries[ $i ][1], (int) $entries[ $i ][2] ) : null;
-			$fh     = @fopen( $abs, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			if ( false === $fh ) {
-				$this->frame( 'gone', $base );
-				continue;
-			}
-			do {
-				clearstatcache();
-				$st   = fstat( $fh );
-				$size = (int) $st['size'];
-				if ( null !== $listed && array( $size, (int) $st['mtime'] ) !== $listed ) {
-					$this->frame( 'changed', $base ); // no longer the file the pull listed
-					break;
-				}
-				if ( $off > $size ) {
-					$this->frame( 'changed', $base );
-					break;
-				}
+		foreach ( $ranges as [ $a, $b ] ) {
+			for ( $i = max( $a, $from[0] ); $i <= $b; $i++ ) {
+				$off  = $i === $from[0] ? $from[1] : 0;
+				$base = array( 'list' => $list, 'i' => $i );
 				if ( $parts > 0 && ( $this->clock )() - $t0 >= $limit ) {
-					fclose( $fh );
 					$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
 					return;
 				}
-				$len = (int) min( $size - $off, $this->part_max );
-				$this->frame( 'part', $base + array( 'path' => $as, 'size' => $size, 'mtime' => (int) $st['mtime'], 'mode' => sprintf( '%04o', $st['mode'] & 0777 ), 'offset' => $off, 'length' => $len ) );
-				fseek( $fh, $off );
-				$h    = hash_init( 'crc32b' );
-				$left = $len;
-				while ( $left > 0 ) {
-					$piece = (string) fread( $fh, (int) min( self::PIECE, $left ) );
-					if ( '' === $piece ) {
+				if ( 'pull' === $list ) {
+					$entry = array( null, Pull::OUTPUTS[ $i ], null, null );
+					$abs   = "{$dir}/" . Pull::OUTPUTS[ $i ];
+					$abs   = is_file( $abs ) && ! is_link( $abs ) ? $abs : null;
+				} else {
+					$entry = $index->entry( $i );
+					$rel   = null === $entry ? null : FileList::bytes( $entry[1] );
+					$root  = null === $entry ? null : ( $roots[ (string) $entry[0] ] ?? null );
+					$abs   = null === $rel || ! is_string( $root ) ? null : Layout::resolve( $root, $rel );
+				}
+				if ( null === $abs ) {
+					$this->frame( 'gone', $base );
+					continue;
+				}
+				$named = 'pull' === $list ? array( 'path' => $entry[1] ) : array( 'root' => $entry[0], 'path' => $entry[1] );
+				clearstatcache();
+				if ( 'files' === $list && str_ends_with( (string) FileList::bytes( $entry[1] ), '/' ) ) { // an empty folder: a part of length 0, so the receiver makes it
+					if ( ! is_dir( $abs ) ) {
+						$this->frame( 'gone', $base );
+						continue;
+					}
+					$this->frame( 'part', $base + $named + array( 'size' => 0, 'mtime' => (int) filemtime( $abs ), 'mode' => self::mode( $abs ), 'offset' => 0, 'length' => 0 ) );
+					$this->frame( 'sum', array( 'crc32' => hash( 'crc32b', '' ) ) );
+					++$parts;
+					continue;
+				}
+				$fh = is_file( $abs ) ? @fopen( $abs, 'rb' ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( false === $fh ) {
+					$this->frame( 'gone', $base );
+					continue;
+				}
+				$listed = 'files' === $list ? array( (int) $entry[2], (int) $entry[3] ) : null;
+				do {
+					clearstatcache();
+					$st   = fstat( $fh );
+					$size = (int) $st['size'];
+					if ( ( null !== $listed && array( $size, (int) $st['mtime'] ) !== $listed ) || $off > $size ) {
+						$this->frame( 'changed', $base ); // no longer the file the pull listed
 						break;
 					}
-					hash_update( $h, $piece );
-					( $this->emit )( $piece );
-					$left -= strlen( $piece );
-				}
-				if ( $left > 0 ) { // it shrank while being read: keep the part's length, and say so
-					( $this->emit )( str_repeat( "\0", $left ) );
-					$this->frame( 'changed', $base );
-					break;
-				}
-				$this->frame( 'sum', array( 'crc32' => hash_final( $h ) ) );
-				$off += $len;
-				++$parts;
-			} while ( $off < $size );
-			fclose( $fh );
+					if ( $parts > 0 && ( $this->clock )() - $t0 >= $limit ) {
+						fclose( $fh );
+						$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
+						return;
+					}
+					$len = (int) min( $size - $off, $this->part_max );
+					$this->frame( 'part', $base + $named + array( 'size' => $size, 'mtime' => (int) $st['mtime'], 'mode' => sprintf( '%04o', $st['mode'] & 0777 ), 'offset' => $off, 'length' => $len ) );
+					fseek( $fh, $off );
+					$h    = hash_init( 'crc32b' );
+					$left = $len;
+					while ( $left > 0 ) {
+						$piece = (string) fread( $fh, (int) min( self::PIECE, $left ) );
+						if ( '' === $piece ) {
+							break;
+						}
+						hash_update( $h, $piece );
+						( $this->emit )( $piece );
+						$left -= strlen( $piece );
+					}
+					if ( $left > 0 ) { // it shrank while being read: keep the part's length, and say so
+						( $this->emit )( str_repeat( "\0", $left ) );
+						$this->frame( 'changed', $base );
+						break;
+					}
+					$this->frame( 'sum', array( 'crc32' => hash_final( $h ) ) );
+					$off += $len;
+					++$parts;
+				} while ( $off < $size );
+				fclose( $fh );
+			}
 		}
 		$this->frame( 'end', array() );
 	}
 
-	private static function inside( string $path, string $real ): bool {
-		$r = realpath( $path );
-		return false !== $r && str_starts_with( $r, $real . '/' );
+	/** Index ranges, inclusive, clipped to the list and merged, in order. @return array<int, array{0: int, 1: int}> */
+	public static function ranges( array $want, int $count ): array {
+		$r = array();
+		foreach ( $want as [ $a, $b ] ) {
+			$b = min( (int) $b, $count - 1 );
+			if ( (int) $a <= $b ) {
+				$r[] = array( (int) $a, $b );
+			}
+		}
+		usort( $r, static fn( $x, $y ) => $x[0] <=> $y[0] );
+		$out = array();
+		foreach ( $r as [ $a, $b ] ) {
+			if ( $out && $a <= $out[ count( $out ) - 1 ][1] + 1 ) {
+				$out[ count( $out ) - 1 ][1] = max( $out[ count( $out ) - 1 ][1], $b );
+			} else {
+				$out[] = array( $a, $b );
+			}
+		}
+		return $out;
 	}
 
 	private static function mode( string $path ): string {

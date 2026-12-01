@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/manifest/v1",
 	"title": "manifest",
-	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, the layout (where WordPress's folder, its content folder and its uploads are under the pull's root: '' for the root itself, else a path ending in /), each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out of the database and the files, the file list's totals and what it left out by reason (leave_out_files, link, private, unreadable), and the site's own code at each path the caller named in own: the hash over path NUL sha256 newline of its files in path order, without .git or symbolic links, or missing when nothing is there.",
+	"description": "manifest.json, a pull's description: its format (mw-pull-1), the pull, the site and its address, the level, when, the table prefix, the roots (for each of wordpress, content and uploads: {} when it's walked on its own, within another root at a path, the same folder as another, or missing; never an absolute path), each table with its rows exported (and whether it came as structure only, or with columns left out), the tables outside the snapshot (not InnoDB), the tables not fingerprinted (no usable key), the prefixes of other WordPress installs in the same database whose tables were left out, what the caller asked to leave out of the database and the files, the leave_out_files patterns that matched nothing, the file list's totals and what it left out by reason (leave_out_files, link, private, unreadable), and the site's own code at each root:path the caller named in own: the hash over path NUL sha256 newline of its files in path order, without .git, symbolic links or the plugin's private folder, with how many files it couldn't read, or missing when nothing is there.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -13,7 +13,6 @@
 		"level",
 		"at",
 		"prefix",
-		"layout",
 		"tables",
 		"not_consistent",
 		"not_fingerprinted",
@@ -21,7 +20,9 @@
 		"leave_out",
 		"leave_out_files",
 		"files",
-		"own"
+		"own",
+		"roots",
+		"leave_out_files_unmatched"
 	],
 	"properties": {
 		"format": {
@@ -168,6 +169,10 @@
 							},
 							"bytes": {
 								"type": "integer"
+							},
+							"unreadable": {
+								"type": "integer",
+								"minimum": 1
 							}
 						}
 					},
@@ -184,9 +189,18 @@
 						}
 					}
 				]
+			},
+			"propertyNames": {
+				"pattern": "^(wordpress|content|uploads):"
 			}
 		},
-		"layout": {
+		"leave_out_files": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
+		"roots": {
 			"type": "object",
 			"additionalProperties": false,
 			"required": [
@@ -196,20 +210,209 @@
 			],
 			"properties": {
 				"wordpress": {
-					"type": "string",
-					"pattern": "^(|.*/)$"
+					"oneOf": [
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"maxProperties": 0
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"missing"
+							],
+							"properties": {
+								"missing": {
+									"const": true
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"same_as"
+							],
+							"properties": {
+								"same_as": {
+									"enum": [
+										"wordpress",
+										"content",
+										"uploads"
+									]
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"within"
+							],
+							"properties": {
+								"within": {
+									"type": "object",
+									"additionalProperties": false,
+									"required": [
+										"root",
+										"path"
+									],
+									"properties": {
+										"root": {
+											"enum": [
+												"wordpress",
+												"content",
+												"uploads"
+											]
+										},
+										"path": {
+											"type": "string",
+											"pattern": "^.+/$"
+										}
+									}
+								}
+							}
+						}
+					]
 				},
 				"content": {
-					"type": "string",
-					"pattern": "^(|.*/)$"
+					"oneOf": [
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"maxProperties": 0
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"missing"
+							],
+							"properties": {
+								"missing": {
+									"const": true
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"same_as"
+							],
+							"properties": {
+								"same_as": {
+									"enum": [
+										"wordpress",
+										"content",
+										"uploads"
+									]
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"within"
+							],
+							"properties": {
+								"within": {
+									"type": "object",
+									"additionalProperties": false,
+									"required": [
+										"root",
+										"path"
+									],
+									"properties": {
+										"root": {
+											"enum": [
+												"wordpress",
+												"content",
+												"uploads"
+											]
+										},
+										"path": {
+											"type": "string",
+											"pattern": "^.+/$"
+										}
+									}
+								}
+							}
+						}
+					]
 				},
 				"uploads": {
-					"type": "string",
-					"pattern": "^(|.*/)$"
+					"oneOf": [
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"maxProperties": 0
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"missing"
+							],
+							"properties": {
+								"missing": {
+									"const": true
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"same_as"
+							],
+							"properties": {
+								"same_as": {
+									"enum": [
+										"wordpress",
+										"content",
+										"uploads"
+									]
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"within"
+							],
+							"properties": {
+								"within": {
+									"type": "object",
+									"additionalProperties": false,
+									"required": [
+										"root",
+										"path"
+									],
+									"properties": {
+										"root": {
+											"enum": [
+												"wordpress",
+												"content",
+												"uploads"
+											]
+										},
+										"path": {
+											"type": "string",
+											"pattern": "^.+/$"
+										}
+									}
+								}
+							}
+						}
+					]
 				}
 			}
 		},
-		"leave_out_files": {
+		"leave_out_files_unmatched": {
 			"type": "array",
 			"items": {
 				"type": "string"

@@ -63,7 +63,7 @@ final class StreamReader {
 				if ( hash( 'crc32b', $bytes ) !== $sum['sum']['crc32'] ) {
 					throw new \RuntimeException( 'CRC-32 mismatch at ' . json_encode( $f['path'] ) . " offset {$f['offset']}" );
 				}
-				$p = is_array( $f['path'] ) ? json_encode( $f['path'] ) : $f['path']; // {base64} for a name that isn't UTF-8
+				$p = ( isset( $f['root'] ) ? "{$f['root']}:" : '' ) . ( is_array( $f['path'] ) ? json_encode( $f['path'] ) : $f['path'] ); // root:path; {base64} for a name that isn't UTF-8
 				$this->sums[ $p ] ??= array( hash_init( 'sha256' ), 0 );
 				if ( $this->sums[ $p ][1] !== $f['offset'] ) {
 					throw new \RuntimeException( "Out of order at {$p}: have {$this->sums[ $p ][1]}, part at {$f['offset']}" );

@@ -36,6 +36,8 @@ if ( ! function_exists( 'get_option' ) || ! isset( $GLOBALS['wpdb'] ) ) {
 require_once __DIR__ . '/src/Schema.php';
 require_once __DIR__ . '/src/Changes.php';
 require_once __DIR__ . '/src/Pull/FileList.php';
+require_once __DIR__ . '/src/Pull/FilesIndex.php';
+require_once __DIR__ . '/src/Pull/Layout.php';
 require_once __DIR__ . '/src/Pull/PrivateDir.php';
 require_once __DIR__ . '/src/Pull/Pull.php';
 

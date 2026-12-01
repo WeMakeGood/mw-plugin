@@ -48,8 +48,11 @@ final class Out {
 
 	/** @param resource $fh */
 	public static function close( $fh, string $name ): void {
-		$ok = @fflush( $fh ) && @fclose( $fh ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		if ( ! $ok ) {
+		if ( ! @fflush( $fh ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			@fclose( $fh ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new \RuntimeException( "Finishing {$name} failed (the disk may be full)." );
+		}
+		if ( ! @fclose( $fh ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new \RuntimeException( "Finishing {$name} failed (the disk may be full)." );
 		}
 	}

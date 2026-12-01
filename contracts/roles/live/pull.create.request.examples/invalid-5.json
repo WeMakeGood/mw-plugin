@@ -1,0 +1,6 @@
+{
+	"level": "move",
+	"leave_out_files": [
+		"content:**a**a**a**a**a"
+	]
+}

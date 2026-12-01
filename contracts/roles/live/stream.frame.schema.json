@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/stream.frame/v1",
 	"title": "stream.frame",
-	"description": "One frame of a stream answer, a line of JSON after the first line \"MWSTREAM 1\" (content type application/vnd.managedword.stream). part is followed by exactly length raw bytes, then a sum frame with the part's CRC-32 (8 hex, as zlib's crc32). Its path is files.json's (a string, or {base64} for a name that isn't UTF-8). An empty folder is a part of length 0 whose path ends in /. gone: the entry is no longer there as a file or folder. changed: the file is no longer as files.json lists it (another size or modification time), or it shrank while a part was read (that part's bytes were padded with zeros to length, and no sum follows). The receiver then discards everything it has received of that file in this pull, and takes it from a later pull: asking again gives changed again. more: the time budget ran out; ask again from here. end: everything wanted was sent. refused or unavailable come alone, after the first line, in place of everything else. refused is final: malformed; bad_token (a token that isn't a pull's, and a pull that isn't there, are refused alike); not_ready; site_changed (an operation changed the site under its lease, a release, update, restore or resume, since the pull was made: make a new pull). Changes made directly on live, such as an upload, don't refuse the stream; files.json's size and modification time catch a file they changed (changed), not one they added. unavailable means the endpoint couldn't start WordPress's database layer, so the fallback route may answer. An answer without the first line is the host's, not the plugin's.",
+	"description": "One frame of a stream answer, a line of JSON after the first line \"MWSTREAM 1\" (content type application/vnd.managedword.stream). part is followed by exactly length raw bytes, then a sum frame with the part's CRC-32 (8 hex, as zlib's crc32). A part of list files names its root and its path as files.json does (a string, or {base64} for a name that isn't UTF-8); one of list pull names the output. An empty folder is a part of length 0 whose path ends in /. gone: the entry is no longer there as a file or folder. changed: the file is no longer as files.json lists it (another size or modification time), or it shrank while a part was read (that part's bytes were padded with zeros to length, and no sum follows). The receiver then discards everything it has received of that file in this pull, and takes it from a later pull: asking again gives changed again. more: the time budget ran out; ask again from here. end: everything wanted was sent. refused or unavailable come alone, after the first line, in place of everything else. refused is final: malformed; bad_token (a token that isn't a pull's, and a pull that isn't there, are refused alike); not_ready; site_changed (an operation changed the site under its lease, a release, update, restore or resume, since the pull was made: make a new pull). Changes made directly on live, such as an upload, don't refuse the stream; files.json's size and modification time catch a file they changed (changed), not one they added. unavailable means the endpoint couldn't start WordPress's database layer, so the fallback route may answer. An answer without the first line is the host's, not the plugin's.",
 	"type": "object",
 	"minProperties": 1,
 	"maxProperties": 1,
@@ -70,8 +70,38 @@
 				"length": {
 					"type": "integer",
 					"minimum": 0
+				},
+				"root": {
+					"enum": [
+						"wordpress",
+						"content",
+						"uploads"
+					]
 				}
-			}
+			},
+			"allOf": [
+				{
+					"if": {
+						"properties": {
+							"list": {
+								"const": "files"
+							}
+						}
+					},
+					"then": {
+						"required": [
+							"root"
+						]
+					},
+					"else": {
+						"not": {
+							"required": [
+								"root"
+							]
+						}
+					}
+				}
+			]
 		},
 		"sum": {
 			"type": "object",

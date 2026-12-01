@@ -1,6 +1,6 @@
 {
 	"level": "move",
 	"own": [
-		"../../etc"
+		"content:../../etc"
 	]
 }

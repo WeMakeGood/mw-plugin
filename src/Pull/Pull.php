@@ -6,17 +6,18 @@
  *
  * Each caller pulls at its own level: Staging at staging, Backups at backup, hosting at move. backup and move take
  * the whole database; staging takes it but for what the caller's leave_out names (tables as structure only, columns
- * at their stand-in value). Every level takes the files but for what leave_out_files names, and hashes the site's own
- * code at the paths own names. The plugin holds no rules of its own about a site's data or files: the caller sends
- * what each pull needs.
+ * at their stand-in value). Every level takes the files of the site's three roots (Layout: wordpress, content,
+ * uploads) but for what leave_out_files names, and hashes the site's own code at the paths own names. The plugin
+ * holds no rules of its own about a site's data or files: the caller sends what each pull needs.
  *
- * A pull belongs to the key that made it: pull.get and pull.delete answer only that key, and any other is told there
- * is no such pull.
+ * A pull belongs to the key that made it: pull.get and pull.delete answer only that key, and answer any other exactly
+ * as for a pull that isn't there.
  *
  * A pull takes the site's lease (holder the pull's ID, op pull.create) before it starts and keeps it until its outputs
  * are written, so no release, update or restore changes the site mid-copy; a pull asked for while the lease is held is
- * refused as busy, which passes with time. The lease is extended as the export, the file walk and the hashing go, so a
- * pull that dies leaves the site locked for at most LEASE seconds, and pull.get then reports it failed.
+ * refused as busy, which passes with time. The lease is extended as the export, the file walk and the hashing go, but
+ * only while it's still the pull's (Lease::extend): a pull that outlived its lease fails rather than taking it back.
+ * A pull that dies leaves the site locked for at most LEASE seconds, and pull.get then reports it failed.
  *
  * Under PHP-FPM, pull.create answers "running" at once and the work carries on after the answer is sent; under the
  * CLI or mod_php it runs before answering. Running after the answer isn't proof against every host limit: PHP-FPM's
@@ -25,8 +26,8 @@
  *
  * Each pull's record is a row in {prefix}mw_pulls. Its token (64 hex) is made when pull.get first finds the pull
  * ready, or when the pull's own key asks for a new one (renew_token, when a token was lost); only its SHA-256 is kept.
- * The outputs are written only while the pull is still running and its lease still held: a pull deleted part-way
- * stays deleted, and a failed pull leaves no partial outputs. Pull folders older than a day, and their records, are
+ * The outputs are recorded ready only while the pull is still running, its lease still held and the site's change
+ * mark still the one it recorded: a pull deleted part-way stays deleted, and a failed pull leaves no partial outputs. Pull folders older than a day, and their records, are
  * removed by an hourly cron.
  */
 
@@ -87,28 +88,48 @@ final class Pull {
 				throw new Refusal( 'bad_leave_out', $why );
 			}
 		}
-		$layout = Layout::current();
-		$id     = Ids::make( 'pull' );
-		Lease::wordpress()->take( $id, 'pull.create', self::LEASE, time() ); // busy, if another holds it
-		$wpdb->insert( Schema::pulls(), array(
-			'pull_id'     => $id,
-			'owner_key'   => $key,
-			'level'       => $level,
-			'state'       => 'running',
-			'created'     => gmdate( 'Y-m-d H:i:s' ),
-			'root'        => $layout['root'],
-			'change_mark' => Changes::mark(),
-		) );
+		$roots = Layout::current();
+		$id    = Ids::make( 'pull' );
+		$lease = Lease::wordpress();
+		$lease->take( $id, 'pull.create', self::LEASE, time() ); // busy, if another holds it
+		try {
+			$mark = Changes::current();
+			$made = $wpdb->insert( Schema::pulls(), array(
+				'pull_id'     => $id,
+				'owner_key'   => $key,
+				'level'       => $level,
+				'state'       => 'running',
+				'created'     => gmdate( 'Y-m-d H:i:s' ),
+				'root'        => Out::json( $roots ),
+				'change_mark' => $mark,
+			) );
+			if ( 1 !== $made ) {
+				throw new \RuntimeException( "The pull's record couldn't be written: " . $wpdb->last_error );
+			}
+		} catch ( \Throwable $e ) {
+			$lease->release( $id );
+			return array( 'pull' => $id, 'state' => 'failed', 'why' => self::why( $e, '' ) );
+		}
 		$background ??= function_exists( 'fastcgi_finish_request' ) && 'cli' !== PHP_SAPI;
 		if ( $background ) {
-			register_shutdown_function( static function () use ( $id, $level, $args, $layout ): void {
+			register_shutdown_function( static function () use ( $id, $level, $args, $roots, $mark ): void {
 				fastcgi_finish_request(); // the answer has been written: send it, then work
 				ignore_user_abort( true );
-				self::run( $id, $level, $args, $layout );
+				try {
+					self::run( $id, $level, $args, $roots, $mark );
+				} catch ( \Throwable $e ) { // nothing may escape into the site's logs with its paths
+					self::fail( $id, self::why( $e, '' ) );
+					Lease::wordpress()->release( $id );
+				}
 			} );
 			return array( 'pull' => $id, 'state' => 'running' );
 		}
-		return array( 'pull' => $id, 'state' => self::run( $id, $level, $args, $layout ) );
+		$state = self::run( $id, $level, $args, $roots, $mark );
+		$out   = array( 'pull' => $id, 'state' => 'ready' === $state ? 'ready' : 'failed' );
+		if ( 'ready' !== $state ) {
+			$out['why'] = 'deleted' === $state ? 'The pull was deleted, or lost its record, before it finished.' : (string) ( self::record( $id )['why'] ?? 'The pull failed.' );
+		}
+		return $out;
 	}
 
 	/** pull.get: running, ready (with a token when one is made now), or failed with why. */
@@ -154,10 +175,9 @@ final class Pull {
 	public static function delete( string $id, string $key ): array {
 		global $wpdb;
 		$p = self::record( $id );
-		if ( null === $p ) {
-			return array( 'pull' => $id, 'outcome' => 'already_gone' );
+		if ( null === $p || ! hash_equals( (string) $p['owner_key'], $key ) ) {
+			return array( 'pull' => $id, 'outcome' => 'already_gone' ); // another key's pull is answered as one that isn't there
 		}
-		self::mine( $id, $key );
 		if ( 'running' === $p['state'] && self::holds_lease( $id ) ) {
 			throw new Refusal( 'busy', 'The pull is still running; delete it once pull.get says it has ended.' );
 		}
@@ -170,26 +190,31 @@ final class Pull {
 	/* ------------------------------------------------------------------------------------------ the work */
 
 	/** Writes the pull's outputs and records the outcome; the lease is given up after. Returns ready, failed or deleted. */
-	public static function run( string $id, string $level, array $args, array $layout ): string {
-		return Out::quietly( static fn(): string => self::work( $id, $level, $args, $layout ) );
+	public static function run( string $id, string $level, array $args, array $roots, string $mark ): string {
+		return Out::quietly( static fn(): string => self::work( $id, $level, $args, $roots, $mark ) );
 	}
 
-	private static function work( string $id, string $level, array $args, array $layout ): string {
+	private static function work( string $id, string $level, array $args, array $roots, string $mark ): string {
 		global $wpdb;
 		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( function_exists( 'wp_raise_memory_limit' ) ) {
 			wp_raise_memory_limit( 'admin' );
 		}
 		$lease = Lease::wordpress();
-		$last  = time();
-		$tick  = static function () use ( $lease, $id, &$last ): void {
-			if ( time() - $last >= self::TICK ) {
-				$last = time();
-				$lease->take( $id, 'pull.create', self::LEASE, $last ); // busy (and the pull fails) if it was lost
+		$keep  = static function () use ( $lease, $id ): void {
+			if ( ! $lease->extend( $id, self::LEASE, time() ) ) {
+				throw new \RuntimeException( "The pull lost the site's lease (it ran out, or another took it), so its copy may not be one moment's." );
 			}
 		};
-		$dir  = '';
-		$root = $layout['root'];
+		$last  = time();
+		$tick  = static function () use ( $keep, &$last ): void {
+			if ( time() - $last >= self::TICK ) {
+				$last = time();
+				$keep();
+			}
+		};
+		$dir   = '';
+		$state = 'failed';
 		try {
 			$dir = self::dir( $id, true );
 			$db  = Export::connect();
@@ -200,54 +225,84 @@ final class Pull {
 			} finally {
 				$db->close();
 			}
-			$private                    = PrivateDir::path( false );
-			[ $list, $skipped, $bytes ] = FileList::walk( $root, (array) ( $args['leave_out_files'] ?? array() ), $layout['uploads'], array( $private ), array( WP_CONTENT_DIR, dirname( rtrim( ABSPATH, '/' ) ) ), $tick );
-			Out::put( "{$dir}/files.json", Out::json( $list ) );
+			$private = array( PrivateDir::path( false ) );
+			$plan    = Layout::plan( $roots );
+			[ $list, $skipped, $bytes, $unmatched ] = FileList::walk( $plan['walk'], (array) ( $args['leave_out_files'] ?? array() ), $private, $tick );
+			FilesIndex::write( "{$dir}/files.json", "{$dir}/files.idx", $list );
 			$own = array();
-			foreach ( (array) ( $args['own'] ?? array() ) as $rel ) {
-				$abs         = Layout::inside( $root, (string) $rel );
-				$own[ $rel ] = null === $abs || is_link( $abs ) || ! file_exists( $abs ) ? array( 'missing' => true ) : OwnCode::hash( $abs, $tick );
+			foreach ( (array) ( $args['own'] ?? array() ) as $spec ) {
+				$p            = Layout::parse( (string) $spec );
+				$abs          = null !== $p && null !== ( $roots[ $p[0] ] ?? null ) ? Layout::resolve( $roots[ $p[0] ], $p[1] ) : null;
+				$own[ $spec ] = null === $abs ? array( 'missing' => true ) : OwnCode::hash( $abs, $tick, $private );
 			}
 			$manifest = array(
-				'format'            => 'mw-pull-1',
-				'pull'              => $id,
-				'site'              => Link::site(),
-				'home'              => home_url(),
-				'level'             => $level,
-				'at'                => $at,
-				'prefix'            => $wpdb->prefix,
-				'layout'            => array( 'wordpress' => $layout['wordpress'], 'content' => $layout['content'], 'uploads' => $layout['uploads'] ),
-				'tables'            => (object) $report['tables'],
-				'not_consistent'    => $report['not_consistent'],
-				'not_fingerprinted' => $report['not_fingerprinted'],
-				'left_out'          => $report['left_out'],
-				'leave_out'         => (object) ( $args['leave_out'] ?? array() ),
-				'leave_out_files'   => array_values( (array) ( $args['leave_out_files'] ?? array() ) ),
-				'files'             => array( 'count' => count( $list ), 'bytes' => $bytes, 'left_out' => (object) $skipped ),
-				'own'               => (object) $own,
+				'format'                    => 'mw-pull-1',
+				'pull'                      => $id,
+				'site'                      => Link::site(),
+				'home'                      => home_url(),
+				'level'                     => $level,
+				'at'                        => $at,
+				'prefix'                    => $wpdb->prefix,
+				'roots'                     => (object) array_map( static fn( $r ) => (object) $r, $plan['manifest'] ),
+				'tables'                    => (object) $report['tables'],
+				'not_consistent'            => $report['not_consistent'],
+				'not_fingerprinted'         => $report['not_fingerprinted'],
+				'left_out'                  => $report['left_out'],
+				'leave_out'                 => (object) ( $args['leave_out'] ?? array() ),
+				'leave_out_files'           => array_values( (array) ( $args['leave_out_files'] ?? array() ) ),
+				'leave_out_files_unmatched' => $unmatched,
+				'files'                     => array( 'count' => count( $list ), 'bytes' => $bytes, 'left_out' => (object) $skipped ),
+				'own'                       => (object) $own,
 			);
 			Out::put( "{$dir}/manifest.json", Out::json( $manifest, JSON_PRETTY_PRINT ) );
 			$files = array();
 			foreach ( self::OUTPUTS as $f ) {
 				$files[ $f ] = array( 'size' => (int) filesize( "{$dir}/{$f}" ), 'sha256' => Out::sha256( "{$dir}/{$f}", $tick ) );
 			}
-			$lease->take( $id, 'pull.create', self::LEASE, time() ); // still ours, or busy: the outputs may no longer be the site's
+			$keep(); // still the pull's lease, or the outputs may not be one moment's
+			if ( ! Changes::unchanged( $mark ) ) {
+				throw new \RuntimeException( 'The site changed while the pull ran: make a new pull.' );
+			}
 			$set = $wpdb->update(
 				Schema::pulls(),
 				array( 'state' => 'ready', 'files' => Out::json( $files ), 'not_consistent' => Out::json( $report['not_consistent'] ), 'finished' => gmdate( 'Y-m-d H:i:s' ) ),
 				array( 'pull_id' => $id, 'state' => 'running' )
 			);
-			$state = 1 === (int) $set ? 'ready' : 'deleted';
+			if ( false === $set ) {
+				throw new \RuntimeException( "The pull's record couldn't be updated: " . $wpdb->last_error );
+			}
+			$state = 1 === $set ? 'ready' : 'deleted';
 		} catch ( \Throwable $e ) {
-			$why   = Out::scrub( $e->getMessage(), array( 'pull' => $dir, 'private' => PrivateDir::path( false ), 'root' => $root, 'wordpress' => ABSPATH, 'content' => WP_CONTENT_DIR ) );
-			$set   = $wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => substr( $why, 0, 900 ), 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
-			$state = 1 === (int) $set ? 'failed' : 'deleted';
+			$state = self::fail( $id, self::why( $e, $dir ) ) ? 'failed' : 'deleted';
+		} finally {
+			if ( 'ready' !== $state && '' !== $dir ) {
+				PrivateDir::remove_tree( $dir ); // no partial outputs, and nothing written for a pull deleted meanwhile
+			}
+			$lease->release( $id );
 		}
-		if ( 'ready' !== $state && '' !== $dir ) {
-			PrivateDir::remove_tree( $dir ); // no partial outputs, and nothing written for a pull deleted meanwhile
-		}
-		$lease->release( $id );
 		return $state;
+	}
+
+	/** Records a running pull as failed; false when there's no running record left (deleted meanwhile). */
+	private static function fail( string $id, string $why ): bool {
+		global $wpdb;
+		return 1 === $wpdb->update( Schema::pulls(), array( 'state' => 'failed', 'why' => substr( $why, 0, 900 ), 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'pull_id' => $id, 'state' => 'running' ) );
+	}
+
+	/** A failure's reason, without any of the site's or the plugin's paths. */
+	private static function why( \Throwable $e, string $dir ): string {
+		$paths = array( 'pull' => $dir, 'private' => PrivateDir::path( false ), 'wordpress' => ABSPATH, 'content' => WP_CONTENT_DIR );
+		if ( function_exists( 'wp_upload_dir' ) ) {
+			$paths['uploads'] = (string) ( wp_upload_dir( null, false )['basedir'] ?? '' );
+		}
+		foreach ( $paths as $label => $path ) { // and each as it resolves, when a link leads there
+			$real = '' === $path ? false : realpath( $path );
+			if ( false !== $real && $real !== rtrim( $path, '/' ) ) {
+				$paths[ "{$label} " ] = $real;
+			}
+		}
+		$paths['wordpress parent'] = dirname( rtrim( ABSPATH, '/' ) );
+		return trim( str_replace( ' >', '>', Out::scrub( $e->getMessage(), $paths ) ) );
 	}
 
 	/* ------------------------------------------------------------------------------------------ records */

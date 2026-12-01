@@ -258,9 +258,11 @@ final class PullTest extends \WP_UnitTestCase {
 		$pull = $this->create( 'backups', array( 'level' => 'backup' ) );
 		[ $status, $data ] = $this->call( 'staging', 'pull.get', array( 'pull' => $pull['pull'] ) );
 		$this->assertSame( array( 409, 'unknown_pull' ), array( $status, $data['refused'] ), 'another key is told there is no such pull' );
-		[ , $data ] = $this->call( 'staging', 'pull.delete', array( 'pull' => $pull['pull'] ) );
-		$this->assertSame( 'unknown_pull', $data['refused'] );
-		$this->assertNotNull( Pull::record( $pull['pull'] ) );
+		[ $status, $data ] = $this->call( 'staging', 'pull.delete', array( 'pull' => $pull['pull'] ) );
+		[ , $none ]         = $this->call( 'staging', 'pull.delete', array( 'pull' => 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ' ) );
+		$this->assertSame( array( 200, 'already_gone' ), array( $status, $data['result']['outcome'] ), 'another key\'s pull is answered as one that isn\'t there' );
+		$this->assertSame( $none['result']['outcome'], $data['result']['outcome'] );
+		$this->assertNotNull( Pull::record( $pull['pull'] ), 'and left as it is' );
 		[ , $data ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'] ) );
 		$this->assertSame( 'ready', $data['result']['state'] );
 		Pull::delete( $pull['pull'], $this->callers['backups']['key'] );
@@ -285,19 +287,20 @@ final class PullTest extends \WP_UnitTestCase {
 
 	public function test_a_pull_deleted_while_it_runs_stays_deleted_and_a_pull_that_lost_its_lease_writes_nothing(): void {
 		global $wpdb;
-		$layout = \ManagedWord\Plugin\Pull\Layout::current();
+		$roots  = \ManagedWord\Plugin\Pull\Layout::current();
+		$mark   = \ManagedWord\Plugin\Changes::current();
 		$id     = 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ';
 		// Deleted part-way: the record is gone when the run ends, so its outputs go too.
 		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) ) );
 		$this->assertSame( 'removed', Pull::delete( $id, 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV' )['outcome'], 'its lease is gone, so it can be deleted' );
-		$this->assertSame( 'deleted', Pull::run( $id, 'backup', array(), $layout ) );
+		$this->assertSame( 'deleted', Pull::run( $id, 'backup', array(), $roots, $mark ) );
 		$this->assertDirectoryDoesNotExist( Pull::dir( $id, false ) );
 		$this->assertNull( Pull::record( $id ) );
 		// Another holder has the lease by the end: the pull fails and leaves nothing.
 		$wpdb->insert( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) ) );
 		Lease::wordpress()->take( 'rel_1', 'release.apply', 600, time() );
-		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $layout ) );
-		$this->assertStringContainsString( 'busy', Pull::record( $id )['why'] );
+		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $roots, $mark ) );
+		$this->assertStringContainsString( 'lost the site\'s lease', Pull::record( $id )['why'] );
 		$this->assertDirectoryDoesNotExist( Pull::dir( $id, false ) );
 		Lease::wordpress()->release( 'rel_1' );
 		// A running pull whose lease is still held can't be deleted.
@@ -378,18 +381,82 @@ final class PullTest extends \WP_UnitTestCase {
 
 	public function test_own_code_and_file_leave_outs_come_from_the_caller(): void {
 		$this->link();
-		$own  = array( 'wp-content/plugins/managedword/src', 'wp-content/themes/no-such-theme' );
-		$pull = $this->create( 'backups', array( 'level' => 'backup', 'own' => $own, 'leave_out_files' => array( 'wp-config.php', 'wp-content/plugins/managedword/node_modules/' ) ) );
+		$own  = array( 'content:plugins/managedword/src', 'content:themes/no-such-theme', 'wordpress:wp-content/plugins/managedword/src' );
+		$pull = $this->create( 'backups', array( 'level' => 'backup', 'own' => $own, 'leave_out_files' => array( 'wordpress:wp-config.php', 'content:plugins/managedword/node_modules/', 'uploads:nothing-here/' ) ) );
 		$dir  = Pull::dir( $pull['pull'], false );
 		$m    = json_decode( (string) file_get_contents( "{$dir}/manifest.json" ), true );
-		$this->assertSame( \ManagedWord\Plugin\Pull\OwnCode::hash( ABSPATH . 'wp-content/plugins/managedword/src' ), $m['own']['wp-content/plugins/managedword/src'] );
-		$this->assertSame( array( 'missing' => true ), $m['own']['wp-content/themes/no-such-theme'] );
-		$this->assertSame( array( 'wordpress' => '', 'content' => 'wp-content/', 'uploads' => 'wp-content/uploads/' ), $m['layout'] );
+		$this->assertSame( \ManagedWord\Plugin\Pull\OwnCode::hash( WP_CONTENT_DIR . '/plugins/managedword/src' ), $m['own']['content:plugins/managedword/src'] );
+		$this->assertSame( array( 'missing' => true ), $m['own']['content:themes/no-such-theme'] );
+		$this->assertSame( $m['own']['content:plugins/managedword/src'], $m['own']['wordpress:wp-content/plugins/managedword/src'] );
+		$this->assertSame( array( 'wordpress' => array(), 'content' => array( 'within' => array( 'root' => 'wordpress', 'path' => 'wp-content/' ) ), 'uploads' => array( 'within' => array( 'root' => 'content', 'path' => 'uploads/' ) ) ), $m['roots'] );
 		$this->assertSame( 2, $m['files']['left_out']['leave_out_files'] );
-		$paths = array_column( json_decode( (string) file_get_contents( "{$dir}/files.json" ), true ), 0 );
-		$this->assertNotContains( 'wp-config.php', $paths );
-		$this->assertContains( 'wp-content/plugins/managedword/stream.php', $paths );
+		$this->assertSame( array( 'uploads:nothing-here/' ), $m['leave_out_files_unmatched'] );
+		$names = array_map( static fn( $e ) => "{$e[0]}:{$e[1]}", json_decode( (string) file_get_contents( "{$dir}/files.json" ), true ) );
+		$this->assertNotContains( 'wordpress:wp-config.php', $names );
+		$this->assertContains( 'content:plugins/managedword/stream.php', $names );
+		$this->assertEmpty( preg_grep( '#^wordpress:wp-content/#', $names ), 'the content root is listed as itself, not inside WordPress\'s' );
 		Pull::delete( $pull['pull'], $this->callers['backups']['key'] );
+	}
+
+	public function test_a_pull_that_outlives_its_lease_or_sees_the_site_change_is_never_ready(): void {
+		global $wpdb;
+		$roots = \ManagedWord\Plugin\Pull\Layout::current();
+		$id    = 'pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ';
+		$mark  = \ManagedWord\Plugin\Changes::current();
+		$row   = array( 'pull_id' => $id, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'level' => 'backup', 'state' => 'running', 'created' => gmdate( 'Y-m-d H:i:s' ) );
+		// Its lease ran out before it finished: it may not take it back.
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', $row );
+		Lease::wordpress()->take( $id, 'pull.create', 1, time() - 100 );
+		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $roots, $mark ) );
+		$this->assertStringContainsString( 'lost the site\'s lease', Pull::record( $id )['why'] );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+		// The site changed while it ran.
+		$wpdb->delete( $wpdb->prefix . 'mw_pulls', array( 'pull_id' => $id ) );
+		$wpdb->insert( $wpdb->prefix . 'mw_pulls', $row );
+		Lease::wordpress()->take( $id, 'pull.create', 300, time() );
+		do_action( \ManagedWord\Plugin\Changes::ACTION );
+		$this->assertSame( 'failed', Pull::run( $id, 'backup', array(), $roots, $mark ) );
+		$this->assertStringContainsString( 'changed while the pull ran', Pull::record( $id )['why'] );
+		$this->assertDirectoryDoesNotExist( Pull::dir( $id, false ) );
+	}
+
+	public function test_the_change_mark_is_never_empty_for_a_pull_and_an_empty_one_matches_nothing(): void {
+		global $wpdb;
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", \ManagedWord\Plugin\Changes::OPTION ) ); // as after a restore from a pull
+		$this->assertSame( '', \ManagedWord\Plugin\Changes::mark() );
+		$this->assertFalse( \ManagedWord\Plugin\Changes::unchanged( '' ), 'an empty mark matches nothing' );
+		$this->link();
+		$pull = $this->create( 'backups', array( 'level' => 'backup' ) );
+		$this->assertMatchesRegularExpression( '/^[0-9a-f]{16}$/', Pull::record( $pull['pull'] )['change_mark'] );
+		$this->assertSame( \ManagedWord\Plugin\Changes::mark(), Pull::record( $pull['pull'] )['change_mark'] );
+		$was = \ManagedWord\Plugin\Changes::mark();
+		get_option( \ManagedWord\Plugin\Changes::OPTION ); // cached
+		\ManagedWord\Plugin\Changes::raise();
+		$this->assertNotSame( $was, get_option( \ManagedWord\Plugin\Changes::OPTION ), 'the cache is cleared too' );
+		Pull::delete( $pull['pull'], $this->callers['backups']['key'] );
+	}
+
+	public function test_pull_create_answers_failed_with_a_reason_when_the_database_refuses(): void {
+		$this->link();
+		$GLOBALS['wpdb']->suppress_errors( true ); // the errors below are the test's own
+		$break = static fn( string $q ): string => str_starts_with( $q, 'INSERT INTO `' . $GLOBALS['wpdb']->prefix . 'mw_pulls`' ) ? 'INSERT INTO mw_no_such_table VALUES (1)' : $q;
+		add_filter( 'query', $break );
+		[ $status, $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup' ) );
+		remove_filter( 'query', $break );
+		$this->assertSame( array( 200, 'failed' ), array( $status, $data['result']['state'] ) );
+		$this->assertStringContainsString( "record couldn't be written", $data['result']['why'] );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.create.response', $data['result'] )['ok'] );
+		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease is given back' );
+
+		$break = static fn( string $q ): string => str_contains( $q, "SET `state` = 'ready'" ) ? 'UPDATE mw_no_such_table SET x = 1' : $q;
+		add_filter( 'query', $break );
+		[ $status, $data ] = $this->call( 'backups', 'pull.create', array( 'level' => 'backup' ) );
+		remove_filter( 'query', $break );
+		$this->assertSame( array( 200, 'failed' ), array( $status, $data['result']['state'] ) );
+		$this->assertStringContainsString( "record couldn't be updated", $data['result']['why'] );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/pull.create.response', $data['result'] )['ok'] );
+		$this->assertDirectoryDoesNotExist( Pull::dir( $data['result']['pull'], false ) );
+		$GLOBALS['wpdb']->suppress_errors( false );
 	}
 
 	public function test_the_keys_are_a_table_made_at_activation(): void {
