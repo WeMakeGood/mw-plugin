@@ -36,12 +36,30 @@ final class Recovery {
 		if ( is_string( $id ) && '' !== $id ) {
 			if ( str_starts_with( $id, 'upd_' ) && ! did_action( 'plugins_loaded' ) ) {
 				add_action( 'plugins_loaded', static function (): void {
-					self::run();
+					if ( '' !== self::run() ) {
+						self::stop_here();
+					}
 				}, PHP_INT_MIN );
 				return;
 			}
 			self::run();
 		}
+	}
+
+	/**
+	 * After this request rolled an update back: one that isn't the plugin's own (a visitor's, cron's) has already loaded
+	 * the plugins' files as they were before, the update's new code among them, so it ends here, as maintenance would
+	 * have answered it, and the next request runs the site as it is again. The plugin's own requests (let through
+	 * maintenance: they load no other plugin) and the command line go on.
+	 */
+	public static function stop_here(): void {
+		if ( 'cli' === PHP_SAPI || ( defined( 'MW_MAINTENANCE' ) && 'closed' !== MW_MAINTENANCE ) ) {
+			return;
+		}
+		if ( ! headers_sent() ) {
+			header( 'Retry-After: 60' );
+		}
+		wp_die( 'Briefly unavailable for scheduled maintenance. Check back in a minute.', 'Maintenance', array( 'response' => 503 ) );
 	}
 
 	/** Reverses the release marked active, when nothing holds the lease. Returns its state then, or '' when it did nothing. */

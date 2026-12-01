@@ -285,6 +285,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 
 	private function assert_ended( string $id ): void {
 		clearstatcache();
+		wp_cache_flush(); // as the database holds it: another process may have ended it
 		$this->assertFileDoesNotExist( Maintenance::path(), 'maintenance is off' );
 		$this->assertFileDoesNotExist( Releases::dir( $id, false ) . '/' . RestorePoint::FILE, 'the restore point is gone once the update has ended' );
 		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease is given back' );
@@ -456,6 +457,36 @@ final class UpdateTest extends \WP_UnitTestCase {
 		wp_cache_flush();
 		$this->assertSame( $before, $this->tables() );
 		$this->assert_ended( $id );
+	}
+
+	public function test_a_visitor_whose_request_rolls_back_a_stopped_update_gets_maintenance_not_the_new_code(): void {
+		$code = OwnCode::hash( $this->folder )['hash'];
+		$id   = $this->plugin_update( 2 );
+		add_action( 'mw_update_migrated', static function (): void {
+			throw new Failure( 'lease_lost', 'The test: the process is gone.' );
+		} );
+		$this->ok( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_migrated' );
+		// Its lease has run out, and so has the maintenance WordPress honours: the next request is a visitor's.
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
+		touch( Maintenance::path(), time() - 601 );
+		$mu = WPMU_PLUGIN_DIR . '/mw-test-loopback.php'; // the web server reaches itself at localhost, for the rollback's checks
+		wp_mkdir_p( WPMU_PLUGIN_DIR );
+		file_put_contents( $mu, "<?php\nadd_filter( 'mw_update_loopback', static fn( array \$to ): array => array( 'url' => 'http://localhost' . substr( \$to['url'], strlen( " . var_export( self::origin(), true ) . " ) ), 'headers' => \$to['headers'] + array( 'Host' => " . var_export( substr( self::origin(), strpos( self::origin(), '//' ) + 2 ), true ) . " ) ) );\n" );
+		try {
+			$r = wp_remote_get( 'http://wordpress/', array( 'headers' => array( 'Host' => substr( self::origin(), strpos( self::origin(), '//' ) + 2 ) ), 'redirection' => 0, 'timeout' => 120 ) );
+		} finally {
+			unlink( $mu );
+		}
+		$this->assertSame( 503, (int) wp_remote_retrieve_response_code( $r ), 'the request that rolled it back ends there: ' . substr( (string) wp_remote_retrieve_body( $r ), 0, 300 ) );
+		$this->assertNotEmpty( wp_remote_retrieve_header( $r, 'retry-after' ) );
+		$got = $this->report( $id );
+		$this->assertSame( array( 'reversed', 'rolled_back' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		$this->assert_ended( $id );
+		sleep( 3 );
+		$this->assertSame( 200, $this->get( '/' )[0], 'and the next visitor gets the site' );
 	}
 
 	public function test_maintenance_lets_only_its_pass_through_and_ends_by_itself(): void {
