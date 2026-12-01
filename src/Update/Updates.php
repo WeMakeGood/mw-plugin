@@ -58,7 +58,7 @@ final class Updates {
 			}
 			$dir      = Releases::dir( $id, false );
 			$problems = Releases::recheck( $store, $rows, $id, $key, Releases::items( $r ) ); // the site may have changed since
-			$why      = $problems ? null : RestorePoint::uncovered( $db->db, $GLOBALS['wpdb']->prefix ); // what a restore point can't bring back
+			$why      = $problems ? null : RestorePoint::preflight( $GLOBALS['wpdb']->prefix ); // what a restore point couldn't bring back
 			if ( null !== $why ) {
 				$problems = array( array( 'why' => "The database: {$why}. A person handles it.", 'code' => 'not_covered' ) );
 			}

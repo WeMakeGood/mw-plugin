@@ -80,7 +80,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
-		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent" );
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_keyless, {$p}mw_t_big" );
 		$c->query( "DELETE FROM {$p}mw_keys" );
 		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_upd_db', 'mw\\_nonce\\_%' ) );
 		$c->close();
@@ -264,7 +264,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c   = $this->db();
 		$out = array();
 		foreach ( array_keys( ( new Export( $c, $wpdb->prefix ) )->tables() ) as $t ) {
-			if ( in_array( substr( $t, strlen( $wpdb->prefix ) ), Rows::OWN_TABLES, true ) ) {
+			if ( Rows::own_table( substr( $t, strlen( $wpdb->prefix ) ) ) ) {
 				continue;
 			}
 			$create = preg_replace( '/ AUTO_INCREMENT=\d+/', '', $c->query( "SHOW CREATE TABLE `{$t}`" )->fetch_row()[1] );
@@ -463,6 +463,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c->query( "INSERT INTO {$p}mw_t_parent VALUES (1), (2)" );
 		$c->query( "INSERT INTO {$p}mw_t_child VALUES (10, 1), (20, 2)" );
 		$c->query( "INSERT INTO {$p}postmeta (post_id, meta_key, meta_value) SELECT 1, CONCAT('mw_k', seq), REPEAT('v', 100) FROM (SELECT @r := @r + 1 AS seq FROM information_schema.COLUMNS, (SELECT @r := 0) z LIMIT 3000) s" );
+		$c->query( "CREATE TABLE {$p}mw_t_keyless ( a int NULL, b varchar(10) NULL ) ENGINE=InnoDB" );
+		$c->query( "INSERT INTO {$p}mw_t_keyless VALUES (1, 'x'), (1, 'x'), (NULL, NULL)" );
 		$before = $this->tables();
 		$dir    = Releases::dir( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ', true );
 		$point  = new RestorePoint( $dir, $p );
@@ -479,7 +481,23 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c->query( "UPDATE {$p}options SET option_value = 'changed' WHERE option_name = 'blogname'" );
 		$c->query( "DELETE FROM {$p}postmeta WHERE meta_key LIKE 'mw\\_k%' LIMIT 100" );
 		$this->assertNotSame( $before, $this->tables() );
-		$made = $point->restore();
+		$watch   = $this->db();
+		$count   = static fn( string $t ): int => (int) ( ( $r = $watch->query( "SELECT COUNT(*) FROM {$p}{$t}" ) ) ? $r->fetch_row()[0] : -1 );
+		$had     = array();
+		foreach ( array( 'posts', 'postmeta', 'options', 'mw_t_restore', 'mw_t_parent' ) as $t ) {
+			$had[ $t ] = $count( $t );
+		}
+		$missing = array();
+		$made    = $point->restore( static function () use ( $count, $had, &$missing ): void {
+			// While it loads, every table of the site is there whole: nothing is dropped or emptied before what replaces it is.
+			foreach ( $had as $t => $n ) {
+				if ( $count( $t ) < $n ) {
+					$missing[ $t ] = true;
+				}
+			}
+		} );
+		$watch->close();
+		$this->assertSame( array(), array_keys( $missing ), 'no table was missing or part-filled while the restore point loaded' );
 		$this->assertSame( 1, $made['dropped'], 'the table made since is gone' );
 		wp_cache_flush();
 		$this->assertSame( $before, $this->tables(), 'every table, its structure and its rows, as at the restore point' );
@@ -635,6 +653,44 @@ final class UpdateTest extends \WP_UnitTestCase {
 				exec( 'cp -a ' . escapeshellarg( $back ) . '/. ' . escapeshellarg( rtrim( ABSPATH, '/' ) ) );
 			}
 		}
+	}
+
+	public function test_a_database_the_restore_point_cant_bring_back_refuses_the_update_with_nothing_changed(): void {
+		global $wpdb;
+		$p    = $wpdb->prefix;
+		$code = OwnCode::hash( $this->folder )['hash'];
+		$c    = $this->db();
+		// A table without a primary key, on a server that requires one for every table it makes.
+		$c->query( "CREATE TABLE {$p}mw_t_keyless ( a int NULL ) ENGINE=InnoDB" );
+		$this->assertTrue( $c->query( 'SET GLOBAL innodb_force_primary_key = ON' ), $c->error );
+		try {
+			$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2 ) ) );
+		} finally {
+			$c->query( 'SET GLOBAL innodb_force_primary_key = OFF' );
+		}
+		$this->assertSame( array( 'failed', 'refused' ), array( $got['state'], $got['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringContainsString( 'mw_t_keyless', $got['why'] );
+		$this->assertArrayNotHasKey( 'outcome', $got, 'nothing was changed' );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		$this->assertSame( array(), $c->query( "SHOW TABLES LIKE '{$p}mw\\_restor%'" )->fetch_all(), 'no trial table left' );
+		$c->query( "DROP TABLE {$p}mw_t_keyless" );
+
+		// A value larger than the database takes in one statement: the restore point couldn't be loaded back.
+		$c->query( "CREATE TABLE {$p}mw_t_big ( id int NOT NULL PRIMARY KEY, v longtext ) ENGINE=InnoDB" );
+		$c->query( "INSERT INTO {$p}mw_t_big VALUES (1, REPEAT('b', 2000000))" );
+		$packet = (int) $c->query( 'SELECT @@GLOBAL.max_allowed_packet' )->fetch_row()[0];
+		$this->assertTrue( $c->query( 'SET GLOBAL max_allowed_packet = 1048576' ), $c->error );
+		try {
+			$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2 ) ) );
+		} finally {
+			$c->query( "SET GLOBAL max_allowed_packet = {$packet}" );
+		}
+		$this->assertSame( array( 'failed', 'not_covered' ), array( $got['state'], $got['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringContainsString( 'Nothing was changed', $got['why'] );
+		$this->assertArrayNotHasKey( 'outcome', $got );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		$this->assert_ended( $got['release'] );
+		$c->close();
 	}
 
 	public function test_what_an_update_may_change_is_checked_when_it_is_made(): void {

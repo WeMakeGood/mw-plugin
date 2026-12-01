@@ -8,6 +8,9 @@ final class Inserts {
 	private string $head;
 	private string $buf = '';
 	private int $rows   = 0;
+
+	/** The longest statement written, in bytes. */
+	public int $largest = 0;
 	private \Closure $escape;
 
 	/** @param ?Gzip $gz Null when only fingerprints are wanted. */
@@ -33,6 +36,7 @@ final class Inserts {
 
 	public function flush(): void {
 		if ( $this->rows && null !== $this->gz ) {
+			$this->largest = max( $this->largest, strlen( $this->head ) + strlen( $this->buf ) );
 			$this->gz->write( $this->head . $this->buf . ";\n" );
 		}
 		$this->buf  = '';

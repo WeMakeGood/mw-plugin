@@ -22,7 +22,12 @@ use ManagedWord\Plugin\Pull\Sql;
 final class Rows {
 
 	/** The plugin's own tables, never changed by a release. */
-	const OWN_TABLES = array( 'mw_keys', 'mw_pulls', 'mw_releases', 'mw_release_list', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_restoring', 'mw_restored' );
+	const OWN_TABLES = array( 'mw_keys', 'mw_pulls', 'mw_releases', 'mw_release_list', 'mw_reservations', 'mw_release_items', 'mw_release_units' );
+
+	/** Whether a table (without the prefix) is the plugin's own: one of OWN_TABLES, or an update's restore at work. */
+	public static function own_table( string $short ): bool {
+		return in_array( $short, self::OWN_TABLES, true ) || (bool) preg_match( Export::RESTORING_RE, $short );
+	}
 
 	/** The plugin's own options, never changed by a release. */
 	const OWN_OPTIONS = '/^(mw_lease|mw_link|mw_link_code|mw_private_dir|mw_change|mw_schema|mw_schema_problem|mw_release_active|mw_nonce_.*)$/';
@@ -68,7 +73,7 @@ final class Rows {
 			'columns' => $columns,
 			'key'     => $export->key( $name, $columns ),
 			'auto'     => $auto,
-			'own'      => in_array( $short, self::OWN_TABLES, true ),
+			'own'      => self::own_table( $short ),
 			'cascades' => $this->cascades( $name ),
 		);
 	}

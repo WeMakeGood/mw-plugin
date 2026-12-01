@@ -51,7 +51,10 @@ final class Export {
 	 * The plugin's own tables whose rows never travel (a pull's records, a release's, and the working tables of an
 	 * update's restore): each comes as structure only.
 	 */
-	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_restoring', 'mw_restored' );
+	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' );
+
+	/** An update's restore at work: the tables it loads beside the site's, and those it swaps out. Never exported. */
+	const RESTORING_RE = '/^mw_restor(ing|ed)_[0-9a-f]+_\d+$/';
 
 	/**
 	 * @param array{tables?: string[], columns?: array<string,string[]>} $leave_out Table names without the prefix.
@@ -230,13 +233,15 @@ final class Export {
 	/**
 	 * Writes the dump (when $sql_gz isn't null) and fingerprints.json (when $fingerprints isn't), inside one snapshot.
 	 *
-	 * @return array{tables: array<string, array<string,mixed>>, not_consistent: string[], not_fingerprinted: string[], left_out: string[]}
+	 * largest: the longest statement written, in bytes.
+	 *
+	 * @return array{tables: array<string, array<string,mixed>>, not_consistent: string[], not_fingerprinted: string[], left_out: string[], largest: int}
 	 */
 	public function run( ?string $sql_gz, ?string $fingerprints, string $heading = '' ): array {
 		$stand_ins = $this->stand_ins();
 		$gz        = null;
 		$fp        = null === $fingerprints ? null : Out::open( $fingerprints );
-		$report    = array( 'tables' => array(), 'not_consistent' => array(), 'not_fingerprinted' => array(), 'left_out' => $this->other_installs() );
+		$report    = array( 'tables' => array(), 'not_consistent' => array(), 'not_fingerprinted' => array(), 'left_out' => $this->other_installs(), 'largest' => 0 );
 		$this->q( 'SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ' );
 		$this->q( 'START TRANSACTION WITH CONSISTENT SNAPSHOT' );
 		try {
@@ -247,14 +252,15 @@ final class Export {
 			self::put( $fp, '{"format":"mw-fingerprints-1","hash":"' . self::HASH . '","tables":{' );
 			$first = true;
 			foreach ( $this->tables() as $table => $engine ) {
-				if ( in_array( substr( $table, strlen( $this->prefix ) ), $this->skip, true ) ) {
+				$short = substr( $table, strlen( $this->prefix ) );
+				if ( in_array( $short, $this->skip, true ) || preg_match( self::RESTORING_RE, $short ) ) {
 					continue;
 				}
 				if ( 'InnoDB' !== $engine ) {
 					$report['not_consistent'][] = $table;
 				}
 				try {
-					$report['tables'][ $table ] = $this->table( $table, $gz, $fp, $first, $stand_ins[ $table ] ?? array(), $report['not_fingerprinted'] );
+					$report['tables'][ $table ] = $this->table( $table, $gz, $fp, $first, $stand_ins[ $table ] ?? array(), $report['not_fingerprinted'], $report['largest'] );
 				} catch ( \RuntimeException $e ) {
 					throw new Failure( Failure::code( $e ), "Exporting {$table}: " . $e->getMessage(), $e );
 				}
@@ -281,13 +287,14 @@ final class Export {
 	}
 
 	/** One table: its structure, then its rows; its fingerprints as it goes. */
-	private function table( string $table, ?Gzip $gz, $fp, bool &$first, array $stand_ins, array &$not_fingerprinted ): array {
+	private function table( string $table, ?Gzip $gz, $fp, bool &$first, array $stand_ins, array &$not_fingerprinted, int &$largest = 0 ): array {
 		$name    = substr( $table, strlen( $this->prefix ) );
 		$columns = $this->columns( $table );
 		$key     = $this->key( $table, $columns );
 		$only    = in_array( $name, (array) ( $this->leave_out['tables'] ?? array() ), true ) || in_array( $name, self::OWN_TABLES, true );
 		if ( null !== $gz ) {
-			$create = $this->all( 'SHOW CREATE TABLE ' . Sql::name( $table ), MYSQLI_NUM )[0][1];
+			$create  = $this->all( 'SHOW CREATE TABLE ' . Sql::name( $table ), MYSQLI_NUM )[0][1];
+			$largest = max( $largest, strlen( $create ) );
 			$gz->write( "\nDROP TABLE IF EXISTS " . Sql::name( $table ) . ";\n{$create};\n" );
 		}
 		$report = array( 'rows' => 0 ) + ( $only ? array( 'structure_only' => true ) : array() ) + ( $stand_ins ? array( 'columns_left_out' => array_keys( $stand_ins ) ) : array() );
@@ -339,6 +346,7 @@ final class Export {
 				$this->whole( $table, $select, $each );
 			}
 			$out->flush();
+			$largest = max( $largest, $out->largest );
 		}
 		if ( null !== $key ) {
 			self::put( $fp, '}}' );

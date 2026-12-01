@@ -4,17 +4,26 @@
  * maintenance (so nothing is written meanwhile and it's one moment), and put back if the update is rolled back.
  *
  * take(): the pull's own export (Pull\Export: one consistent snapshot, its dump format) of every table of this install
- * but the plugin's own (Release\Rows::OWN_TABLES: its keys, pulls and releases, the update's own record among them, are
- * never put back), written as restore.sql.gz into the update's folder in the private folder. No fingerprints.
+ * but the plugin's own (Release\Rows::own_table: its keys, pulls and releases, the update's own record among them, are
+ * never put back), written as restore.sql.gz into the update's folder in the private folder. No fingerprints. It
+ * answers the longest statement it wrote, which must fit the database's max_allowed_packet (fits()) to be loaded back.
  *
  * restore(): reads that dump back with Statements, a statement at a time, and runs only what the export writes: its
- * SET lines (each the export's own), DROP TABLE IF EXISTS and CREATE TABLE for a table of this install that isn't the
- * plugin's own (never another install's sharing the database), and INSERT INTO a table this restore made. So each table
- * is dropped and made again from the dump, with foreign key checks off, as mysqldump's output is loaded. A table of this
- * install the dump doesn't hold (one the update's migration made) is dropped. The options table is loaded beside it
- * (mw_restoring) and swapped in by one RENAME TABLE, with the plugin's own rows (the lease, the link, the change mark,
- * the update running now, one-use values: Rows::OWN_OPTIONS) copied from the live table just before, so the lease is
- * never absent or old. A restore stopped part-way is simply run again: every step makes the same table from the dump.
+ * SET lines (each the export's own), CREATE TABLE for a table of this install that isn't the plugin's own (never
+ * another install's sharing the database), and INSERT INTO a table this restore made. Nothing live is dropped while it
+ * loads: each table is made beside the site's under a working name (mw_restoring_<tag>_<n>, its foreign keys under
+ * working names too, since a constraint's name is the database's to keep unique) and filled there; the dump's own DROP
+ * TABLE lines are taken as where a table begins, never run. Once every table is whole, the plugin's own option rows (the
+ * lease, the link, the change mark, the update running now, one-use values: Rows::OWN_OPTIONS) are copied from the live
+ * options table into the loaded one, and every table is swapped in by one RENAME TABLE, the live ones moved aside
+ * (mw_restored_<tag>_<n>) and then dropped; each foreign key gets its own name back. A table of this install the dump
+ * doesn't hold (one the update's migration made) is dropped. A restore stopped part-way is simply run again: working
+ * tables left from it are dropped first, and every step makes the same tables from the dump.
+ *
+ * preflight(): before an update puts the site in maintenance, each table's CREATE is tried under a working name exactly
+ * as restore() would make it (and dropped), so a server that refuses one (sql_require_primary_key, MariaDB's
+ * innodb_force_primary_key on a table without a key; a trigger, which DROP TABLE would lose and the dump doesn't hold)
+ * refuses the update before anything changes.
  *
  * Kept only while it can be used: a restore point is valid only until the site takes writes again, so it's removed
  * when the update ends (applied or rolled back). It holds the site's personal data; a backup of the site (Backups takes
@@ -32,18 +41,20 @@ final class RestorePoint {
 
 	const FILE = 'restore.sql.gz';
 
-	/** Where the options table is loaded before it's swapped in, and where the one it replaces goes. */
-	const LOADING = 'mw_restoring';
-	const OLD     = 'mw_restored';
-
 	/** The SET lines the export writes at the top of a dump, and only these. */
 	const SETS = array( 'SET NAMES utf8mb4', "SET TIME_ZONE='+00:00'", 'SET FOREIGN_KEY_CHECKS=0', 'SET UNIQUE_CHECKS=0', "SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO'" );
 
 	/** Statements between calls to the tick. */
 	const TICK_EVERY = 20;
 
-	/** Seconds a DROP or RENAME waits for another connection's hold on a table. */
+	/** Seconds a RENAME or DROP waits for another connection's hold on a table. */
 	const WAIT = 60;
+
+	/** What a statement needs beyond its own bytes in a packet. */
+	const PACKET_SPARE = 1024;
+
+	/** @var ?string[] other installs' prefixes in this database */
+	private ?array $others = null;
 
 	/** @param string $dir The update's folder (Releases::dir). */
 	public function __construct( private string $dir, private string $prefix ) {}
@@ -66,26 +77,12 @@ final class RestorePoint {
 		}
 	}
 
-	/**
-	 * Why this site's database can't have a restore point that brings it back exactly, or null: a trigger on one of its
-	 * tables (DROP TABLE drops it, and the dump doesn't hold it).
-	 */
-	public static function uncovered( \mysqli $db, string $prefix ): ?string {
-		$res = $db->query( 'SELECT EVENT_OBJECT_TABLE AS t FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE LIKE \'' . $db->real_escape_string( addcslashes( $prefix, '\\%_' ) ) . '%\' LIMIT 1' );
-		if ( false === $res ) {
-			throw new Failure( 'database', "The site's triggers couldn't be read: " . $db->error );
-		}
-		$row = $res->fetch_row();
-		$res->free();
-		return null === $row ? null : "the table {$row[0]} has a trigger, which a restore point doesn't keep";
-	}
-
-	/** Takes the restore point: the export, written beside and renamed in once whole. */
-	public function take( string $id, ?\Closure $tick = null ): void {
+	/** Takes the restore point: the export, written beside and renamed in once whole. Returns its longest statement. */
+	public function take( string $id, ?\Closure $tick = null ): int {
 		$this->remove();
 		$db = Export::connect();
 		try {
-			( new Export( $db, $this->prefix, array(), $tick, Rows::OWN_TABLES ) )->run( $this->path() . '.part', null, "Managed Word restore point for {$id}, " . gmdate( 'c' ) );
+			$report = ( new Export( $db, $this->prefix, array(), $tick, Rows::OWN_TABLES ) )->run( $this->path() . '.part', null, "Managed Word restore point for {$id}, " . gmdate( 'c' ) );
 		} catch ( \Throwable $e ) {
 			$this->remove();
 			throw $e;
@@ -95,6 +92,110 @@ final class RestorePoint {
 		if ( ! @rename( $this->path() . '.part', $this->path() ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			$this->remove();
 			throw new Failure( 'write_failed', "The restore point couldn't be kept." );
+		}
+		return (int) $report['largest'];
+	}
+
+	/** Why a statement this long can't be loaded back (the database's max_allowed_packet), or null. */
+	public static function fits( int $largest ): ?string {
+		$db = Export::connect();
+		try {
+			$res = $db->query( 'SELECT @@max_allowed_packet' );
+			$max = false === $res ? 0 : (int) $res->fetch_row()[0];
+		} finally {
+			$db->close();
+		}
+		return $max > 0 && $largest + self::PACKET_SPARE > $max ? "the restore point holds a statement of {$largest} bytes, and the database takes at most {$max} (max_allowed_packet), so it couldn't be loaded back" : null;
+	}
+
+	/** Why this site's database can't have a restore point that brings it back exactly, or null (see the top). */
+	public static function preflight( string $prefix ): ?string {
+		$db = Export::connect();
+		try {
+			$res = $db->query( 'SELECT EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE LIKE \'' . $db->real_escape_string( addcslashes( $prefix, '\\%_' ) ) . '%\' LIMIT 1' );
+			if ( false === $res ) {
+				throw new Failure( 'database', "The site's triggers couldn't be read: " . $db->error );
+			}
+			$row = $res->fetch_row();
+			$res->free();
+			if ( null !== $row ) {
+				return "the table {$row[0]} has a trigger, which a restore point doesn't keep";
+			}
+			$point = new self( '', $prefix );
+			$point->clear( $db );
+			$tag = bin2hex( random_bytes( 3 ) );
+			$n   = 0;
+			foreach ( array_keys( ( new Export( $db, $prefix ) )->tables() ) as $t ) {
+				if ( ! $point->ours( $db, $t ) ) {
+					continue;
+				}
+				$res = $db->query( 'SHOW CREATE TABLE ' . Sql::name( $t ) );
+				if ( false === $res ) {
+					return "the table {$t} couldn't be read: {$db->error}";
+				}
+				$create = (string) $res->fetch_row()[1];
+				$res->free();
+				[ $sql ] = self::beside( $create, $t, $prefix . "mw_restoring_{$tag}_" . ++$n, "mwr{$tag}_{$n}" );
+				$db->query( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
+				$ok  = $db->query( $sql );
+				$why = $db->error;
+				$db->query( 'DROP TABLE IF EXISTS ' . Sql::name( $prefix . "mw_restoring_{$tag}_{$n}" ) );
+				if ( ! $ok ) {
+					return "the database won't make the table {$t} again as the restore point would ({$why})";
+				}
+			}
+			return null;
+		} finally {
+			$db->close();
+		}
+	}
+
+	/**
+	 * A CREATE TABLE made for a working name: the table's name, and each foreign key's, replaced. Returns the statement
+	 * and each foreign key's own definition, by the working name it was given, to give back once swapped in.
+	 *
+	 * @return array{0: string, 1: array<string, string>}
+	 */
+	public static function beside( string $create, string $table, string $side, string $fk_tag ): array {
+		$head = 'CREATE TABLE ' . Sql::name( $table ) . ' (';
+		if ( ! str_starts_with( $create, $head ) ) {
+			throw new Failure( 'internal', "The restore point makes a table it doesn't name ({$table})." );
+		}
+		$sql  = 'CREATE TABLE ' . Sql::name( $side ) . ' (' . substr( $create, strlen( $head ) );
+		$keys = array();
+		$k    = 0;
+		$sql  = (string) preg_replace_callback( '/^(\s*)CONSTRAINT `((?:[^`]|``)+)` (FOREIGN KEY .*?)(,?)$/m', static function ( array $m ) use ( &$keys, &$k, $fk_tag ): string {
+			$name          = "{$fk_tag}_" . ++$k;
+			$keys[ $name ] = 'CONSTRAINT `' . $m[2] . '` ' . $m[3];
+			return "{$m[1]}CONSTRAINT `{$name}` {$m[3]}{$m[4]}";
+		}, $sql );
+		return array( $sql, $keys );
+	}
+
+	/** Whether a table is this install's and not the plugin's own (nor another install's sharing the database). */
+	private function ours( \mysqli $db, string $t ): bool {
+		$this->others ??= ( new Export( $db, $this->prefix ) )->other_installs();
+		if ( ! str_starts_with( $t, $this->prefix ) || strlen( $t ) > 64 || Rows::own_table( substr( $t, strlen( $this->prefix ) ) ) ) {
+			return false;
+		}
+		foreach ( $this->others as $o ) {
+			if ( str_starts_with( $t, $o ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Working tables a restore (or a preflight) stopped part-way left, dropped. */
+	private function clear( \mysqli $db ): void {
+		$res = $db->query( "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '" . $db->real_escape_string( addcslashes( $this->prefix, '\\%_' ) ) . "mw\\\\_restor%'" );
+		foreach ( false === $res ? array() : $res->fetch_all( MYSQLI_NUM ) as [ $t ] ) {
+			if ( preg_match( Export::RESTORING_RE, substr( (string) $t, strlen( $this->prefix ) ) ) ) {
+				$db->query( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
+				if ( false === $db->query( 'DROP TABLE IF EXISTS ' . Sql::name( (string) $t ) ) ) {
+					throw new Failure( 'database', 'A table a restore left part-way couldn\'t be dropped: ' . $db->error );
+				}
+			}
 		}
 	}
 
@@ -122,58 +223,15 @@ final class RestorePoint {
 			}
 		};
 		$q( 'SET SESSION lock_wait_timeout = ' . self::WAIT );
-		$export  = new Export( $db, $this->prefix );
-		$before  = array_keys( $export->tables() );
-		$others  = $export->other_installs();
+		$this->clear( $db );
+		$before  = array_keys( ( new Export( $db, $this->prefix ) )->tables() );
 		$options = $this->prefix . 'options';
-		$loading = $this->prefix . self::LOADING;
-		$old     = $this->prefix . self::OLD;
-		$q( 'DROP TABLE IF EXISTS ' . Sql::name( $loading ) . ', ' . Sql::name( $old ) ); // a restore stopped part-way
-		$ours = function ( string $t ) use ( $others ): bool {
-			if ( ! str_starts_with( $t, $this->prefix ) || strlen( $t ) > 64 || in_array( substr( $t, strlen( $this->prefix ) ), Rows::OWN_TABLES, true ) ) {
-				return false;
-			}
-			foreach ( $others as $o ) {
-				if ( str_starts_with( $t, $o ) ) {
-					return false;
-				}
-			}
-			return true;
-		};
+		$tag     = bin2hex( random_bytes( 3 ) );
 		$name    = static fn( string $quoted ): string => str_replace( '``', '`', $quoted );
-		$made    = array(); // tables made again from the dump
+		$side    = array(); // table => its working name
+		$keys    = array(); // table => its foreign keys' own definitions, by working name
 		$current = null;    // the table whose statements come now
 		$n       = 0;
-		$swap    = function () use ( $q, $db, $options, $loading, $old ): void {
-			// The plugin's own rows as live holds them now, then the loaded table swapped in, in one statement.
-			$keep = array();
-			$res  = $db->query( 'SELECT option_id, option_name FROM ' . Sql::name( $options ) . " WHERE option_name LIKE 'mw\\_%'" );
-			if ( false === $res ) {
-				throw new Failure( 'database', 'Putting the database back failed: ' . $db->error );
-			}
-			foreach ( $res->fetch_all( MYSQLI_NUM ) as [ $oid, $oname ] ) {
-				if ( Rows::own_name( (string) $oname ) ) {
-					$keep[] = (int) $oid;
-				}
-			}
-			$res->free();
-			$res = $db->query( 'SELECT option_name FROM ' . Sql::name( $loading ) . " WHERE option_name LIKE 'mw\\_%'" );
-			if ( false === $res ) {
-				throw new Failure( 'database', 'Putting the database back failed: ' . $db->error );
-			}
-			foreach ( $res->fetch_all( MYSQLI_NUM ) as [ $oname ] ) {
-				if ( Rows::own_name( (string) $oname ) ) {
-					$q( 'DELETE FROM ' . Sql::name( $loading ) . " WHERE option_name = '" . $db->real_escape_string( (string) $oname ) . "'" );
-				}
-			}
-			$res->free();
-			if ( $keep ) {
-				$cols = '(option_id, option_name, option_value, autoload)';
-				$q( 'INSERT INTO ' . Sql::name( $loading ) . " {$cols} SELECT option_id, option_name, option_value, autoload FROM " . Sql::name( $options ) . ' WHERE option_id IN (' . implode( ',', $keep ) . ')' );
-			}
-			$q( 'RENAME TABLE ' . Sql::name( $options ) . ' TO ' . Sql::name( $old ) . ', ' . Sql::name( $loading ) . ' TO ' . Sql::name( $options ) );
-			$q( 'DROP TABLE ' . Sql::name( $old ) );
-		};
 		foreach ( Statements::read( $this->path() ) as $sql ) {
 			if ( 0 === ++$n % self::TICK_EVERY && null !== $tick ) {
 				$tick();
@@ -183,47 +241,89 @@ final class RestorePoint {
 				continue;
 			}
 			if ( preg_match( '/^DROP TABLE IF EXISTS `((?:[^`]|``)+)`$/D', $sql, $m ) ) {
-				if ( $options === $current ) {
-					$swap();
-				}
 				$t = $name( $m[1] );
-				if ( ! $ours( $t ) || isset( $made[ $t ] ) ) {
+				if ( ! $this->ours( $db, $t ) || isset( $side[ $t ] ) ) {
 					throw new Failure( 'internal', "The restore point names a table it can't put back ({$t})." );
 				}
-				$current = $t;
-				if ( $options !== $t ) {
-					$q( 'DROP TABLE IF EXISTS ' . Sql::name( $t ) );
-				}
+				$current = $t; // where the table begins: nothing live is dropped
 				continue;
 			}
 			if ( preg_match( '/^CREATE TABLE `((?:[^`]|``)+)` \(/', $sql, $m ) ) {
 				$t = $name( $m[1] );
-				if ( $t !== $current || isset( $made[ $t ] ) ) {
+				if ( $t !== $current || isset( $side[ $t ] ) ) {
 					throw new Failure( 'internal', "The restore point makes a table out of order ({$t})." );
 				}
-				$q( $options === $t ? 'CREATE TABLE ' . Sql::name( $loading ) . substr( $sql, strlen( $m[0] ) - 2 ) : $sql );
-				$made[ $t ] = true;
+				$side[ $t ] = $this->prefix . "mw_restoring_{$tag}_" . count( $side );
+				[ $create, $keys[ $t ] ] = self::beside( $sql, $t, $side[ $t ], "mwr{$tag}_" . count( $side ) );
+				$q( $create );
 				continue;
 			}
 			if ( preg_match( '/^INSERT INTO `((?:[^`]|``)+)` \(/', $sql, $m ) ) {
 				$t = $name( $m[1] );
-				if ( $t !== $current || ! isset( $made[ $t ] ) ) {
+				if ( $t !== $current || ! isset( $side[ $t ] ) ) {
 					throw new Failure( 'internal', "The restore point fills a table it didn't make ({$t})." );
 				}
-				$q( $options === $t ? 'INSERT INTO ' . Sql::name( $loading ) . substr( $sql, strlen( $m[0] ) - 2 ) : $sql );
+				$q( 'INSERT INTO ' . Sql::name( $side[ $t ] ) . substr( $sql, strlen( $m[0] ) - 2 ) );
 				continue;
 			}
 			throw new Failure( 'internal', 'The restore point holds a statement a restore point never has.' );
 		}
-		if ( $options === $current ) {
-			$swap();
+		if ( ! isset( $side[ $options ] ) ) {
+			throw new Failure( 'internal', 'The restore point has no options table, so nothing was put back.' );
 		}
-		if ( ! isset( $made[ $options ] ) ) {
-			throw new Failure( 'internal', 'The restore point has no options table, so nothing more was put back.' );
+		if ( null !== $tick ) {
+			$tick();
+		}
+		// Every table whole beside the site's. The plugin's own option rows as live holds them now, then one swap.
+		$own = array();
+		$res = $db->query( 'SELECT option_id, option_name FROM ' . Sql::name( $options ) . " WHERE option_name LIKE 'mw\\_%'" );
+		if ( false === $res ) {
+			throw new Failure( 'database', 'Putting the database back failed: ' . $db->error );
+		}
+		foreach ( $res->fetch_all( MYSQLI_NUM ) as [ $oid, $oname ] ) {
+			if ( Rows::own_name( (string) $oname ) ) {
+				$own[] = (int) $oid;
+			}
+		}
+		$res->free();
+		$loaded = Sql::name( $side[ $options ] );
+		$res    = $db->query( "SELECT option_name FROM {$loaded} WHERE option_name LIKE 'mw\\_%'" );
+		if ( false === $res ) {
+			throw new Failure( 'database', 'Putting the database back failed: ' . $db->error );
+		}
+		foreach ( $res->fetch_all( MYSQLI_NUM ) as [ $oname ] ) {
+			if ( Rows::own_name( (string) $oname ) ) {
+				$q( "DELETE FROM {$loaded} WHERE option_name = '" . $db->real_escape_string( (string) $oname ) . "'" );
+			}
+		}
+		$res->free();
+		if ( $own ) {
+			$q( "INSERT INTO {$loaded} (option_id, option_name, option_value, autoload) SELECT option_id, option_name, option_value, autoload FROM " . Sql::name( $options ) . ' WHERE option_id IN (' . implode( ',', $own ) . ')' );
+		}
+		$pairs = array();
+		$old   = array();
+		$i     = 0;
+		foreach ( $side as $t => $s ) {
+			if ( in_array( $t, $before, true ) ) {
+				$old[ $t ] = $this->prefix . "mw_restored_{$tag}_" . $i++;
+				$pairs[]   = Sql::name( $t ) . ' TO ' . Sql::name( $old[ $t ] );
+			}
+			$pairs[] = Sql::name( $s ) . ' TO ' . Sql::name( $t );
+		}
+		$q( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
+		$q( 'RENAME TABLE ' . implode( ', ', $pairs ) ); // every table at once
+		foreach ( $old as $o ) {
+			$q( 'DROP TABLE ' . Sql::name( $o ) );
+		}
+		foreach ( $keys as $t => $defs ) { // each foreign key its own name again, pointing where the dump said
+			foreach ( $defs as $working => $own_def ) {
+				$q( 'ALTER TABLE ' . Sql::name( $t ) . ' DROP FOREIGN KEY ' . Sql::name( $working ) );
+				$q( 'ALTER TABLE ' . Sql::name( $t ) . ' ADD ' . $own_def );
+			}
 		}
 		$dropped = 0;
 		foreach ( $before as $t ) {
-			if ( ! isset( $made[ $t ] ) && $ours( $t ) && $t !== $loading && $t !== $old ) {
+			if ( ! isset( $side[ $t ] ) && $this->ours( $db, $t ) ) {
 				$q( 'DROP TABLE IF EXISTS ' . Sql::name( $t ) ); // made since the restore point: by the update
 				++$dropped;
 			}
@@ -231,6 +331,6 @@ final class RestorePoint {
 		if ( null !== $tick ) {
 			$tick();
 		}
-		return array( 'tables' => count( $made ), 'statements' => $n, 'dropped' => $dropped );
+		return array( 'tables' => count( $side ), 'statements' => $n, 'dropped' => $dropped );
 	}
 }

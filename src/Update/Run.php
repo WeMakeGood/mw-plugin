@@ -137,7 +137,11 @@ final class Run {
 				}
 				return;
 			}
-			$this->point->take( $this->id, fn() => $this->tick() );
+			$largest = $this->point->take( $this->id, fn() => $this->tick() );
+			$why     = RestorePoint::fits( $largest );
+			if ( null !== $why ) {
+				throw new Failure( 'not_covered', ucfirst( $why ) . '. A person handles it.' );
+			}
 			$this->set( array( 'step' => 'restore_point' ) );
 			$this->admin = Loopback::admin();
 			do_action( 'mw_update_restore_point', $this->id );
