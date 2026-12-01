@@ -193,18 +193,23 @@ final class Releases {
 			if ( null === $had ) {
 				self::dir( $id, true );
 				$token = bin2hex( random_bytes( 32 ) );
-				$made  = $store->add( array(
-					'release_id'    => $id,
-					'owner_key'     => $key,
-					'state'         => 'created',
-					'manifest_hash' => $hash,
-					'summary'       => Out::json( $summary ),
-					'units'         => Out::json( array( self::manifest_unit( $summary ) ) ),
-					'token_hash'    => hash( 'sha256', $token ),
-					'created'       => gmdate( 'Y-m-d H:i:s' ),
-				) );
+				$made  = $store->transaction( static function () use ( $store, $id, $key, $hash, $summary, $token ): bool { // the record and unit 0 together
+					$added = $store->add( array(
+						'release_id'    => $id,
+						'owner_key'     => $key,
+						'state'         => 'created',
+						'manifest_hash' => $hash,
+						'summary'       => Out::json( $summary ),
+						'units'         => Out::json( array( self::manifest_unit( $summary ) ) ),
+						'token_hash'    => hash( 'sha256', $token ),
+						'created'       => gmdate( 'Y-m-d H:i:s' ),
+					) );
+					if ( $added ) {
+						$store->add_units( $id, array( self::manifest_unit( $summary ) ) );
+					}
+					return $added;
+				} );
 				if ( $made ) {
-					$store->add_units( $id, array( self::manifest_unit( $summary ) ) );
 					return self::created( $id, $token, $summary );
 				}
 				$had = $store->release( $id ); // the same request made it a moment ago
@@ -217,6 +222,10 @@ final class Releases {
 			}
 			if ( 'created' !== $had['state'] ) {
 				return array( 'release' => $id, 'state' => (string) $had['state'] );
+			}
+			$first = $store->units( $id, 0, 1 )[0] ?? null;
+			if ( null === $first || 0 !== $first['n'] ) {
+				$store->add_units( $id, array( self::manifest_unit( $summary ) ) ); // repaired: a create stopped part-way
 			}
 			$token = bin2hex( random_bytes( 32 ) );
 			$store->set( $id, array( 'token_hash' => hash( 'sha256', $token ) ), array( 'created' ) );

@@ -1196,4 +1196,18 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 4, count( $got['push']['units'] ), 'the manifest and its three code files' );
 	}
 
+	/** A retried create repairs a release whose unit 0 is missing. */
+	public function test_a_retried_create_repairs_a_missing_manifest_unit(): void {
+		global $wpdb;
+		$manifest = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) );
+		[ $bytes, $summary ] = self::summary( $manifest );
+		$id = $this->id();
+		$this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
+		$this->live( "DELETE FROM {$wpdb->prefix}mw_release_units WHERE release_id = '{$id}'" ); // as a create stopped between its two writes
+		$again = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
+		[ , $frames ] = $this->push( $id, $again['token'], array( array( 0, null, $bytes ) ) );
+		$this->assertTrue( $frames[0]['have']['complete'] ?? false, wp_json_encode( $frames ) );
+		$this->assertTrue( $this->ok( 'release.get', array( 'release' => $id ) )['manifest']['checked'] );
+	}
+
 }
