@@ -1,0 +1,8 @@
+{
+	"after": [
+		{
+			"action": "run_php",
+			"code": "phpinfo();"
+		}
+	]
+}

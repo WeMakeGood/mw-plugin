@@ -61,7 +61,7 @@ final class Recovery {
 				return null === $r ? '' : (string) $r['state'];
 			}
 			$store->set( $id, array( 'holder' => $holder ), array( (string) $r['state'] ) );
-			$manifest = (array) json_decode( (string) $r['manifest'], true );
+			$manifest = Releases::manifest( $store, $r );
 			$private  = PrivateDir::path( false );
 			$apply    = new Apply( $id, $manifest, $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $id, false ), '' === $private ? array() : array( $private ), $lease, $holder );
 			$n        = Out::quietly( static fn() => $apply->reverse() );

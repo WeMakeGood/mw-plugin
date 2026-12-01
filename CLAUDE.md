@@ -20,11 +20,15 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `Pull\Out`, `Pull\FileList`, `Pull\FilesIndex`, `Pull\Layout`, `Pull\PrivateDir`, `Pull\Pull`'s constants,
   `Release\Manifest::unit_name`) must work with only `$wpdb` and `get_option`.
 - Releases (`src/Release/`): their rows are read, locked and written on a connection of their own (`Release\Db`), never
-  through `$wpdb`, so their fingerprints are the pull's and their transaction is theirs alone. The WordPress tests
+  through `$wpdb`, so their fingerprints are the pull's and their transaction is theirs alone. Each process works under
+  its own lease holder (`Lease::holder()`). A release's manifest comes by the push (unit 0), checked against
+  `contracts/files/release-manifest`. A live release is never reversed by request: undoing it is a new release Staging
+  builds from `release.get`'s before and after and the kept files (stream list `kept`). The WordPress tests
   commit what a release touches and remove it by hand (`tests/WordPress/ReleaseTest.php`).
 - `bin/check-fpm`: a pull under real PHP-FPM (nginx and the official WordPress FPM image on wp-env's network), which
   shows `pull.create` answering before the pull finishes; wp-env's own Apache (mod_php) and the CLI can't. It also
-  pushes a release's file through `stream.php` and the fallback route, and applies and reverses it, over HTTP.
+  makes a release (its manifest pushed as unit 0), pushes its file through `stream.php` and the fallback route,
+  applies it, and undoes it with a second release, over HTTP.
 - `vendor/bin/phpunit`: the unit tests, no WordPress. `bin/check-wordpress`: WordPress's own suite under wp-env
   (needs Docker; `npm install` first).
 - Each piece of work is a branch off `main`, merged back fast-forward when tagged, then deleted.

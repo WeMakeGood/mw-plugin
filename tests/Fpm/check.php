@@ -80,32 +80,43 @@ echo "stream.php under PHP-FPM: manifest.json byte-identical\n";
 [ , $del ] = $send( 'pull.delete', array( 'pull' => $id ), $backups );
 echo 'pull.delete: ' . ( $del['result']['outcome'] ?? wp_json_encode( $del ) ) . "\n";
 
-// A release: one new upload, pushed in two requests (stream.php, then the fallback route), applied, reversed.
-$bytes = str_repeat( "a release's file\n", 4000 );
-$path  = 'mw-fpm-check/' . bin2hex( random_bytes( 4 ) ) . '.txt';
-$rel   = \ManagedWord\Plugin\Ids::make( 'rel' );
-[ $code, $made, , $raw ] = $send( 'release.create', array( 'release' => $rel, 'manifest' => array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => '0644' ) ) ) ), $staging );
-200 === $code || $fail( "release.create answered {$code}: {$raw}" );
-$push = static function ( string $url, int $offset, string $part ) use ( $post, $rel, $made ): array {
-	$body = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $rel ) ) ) . "\n" . wp_json_encode( array( 'part' => array( 'n' => 1, 'offset' => $offset, 'length' => strlen( $part ) ) ) ) . "\n" . $part . wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $part ) ) ) ) . "\n{\"end\":{}}\n";
-	[ $code, $answer ] = $post( $url, $body, array( "X-MW-Token: {$made['result']['token']}", 'Content-Type: ' . Stream::TYPE ) );
-	return array( $code, $answer );
+// A release: its manifest pushed as unit 0, then one new upload pushed in two requests (stream.php, then the
+// fallback route), applied; then undone by a second release.
+$make = static function ( array $manifest ) use ( $send, $staging, $fail ): array {
+	$rel  = \ManagedWord\Plugin\Ids::make( 'rel' );
+	$json = (string) wp_json_encode( $manifest );
+	$sum  = array( 'size' => strlen( $json ), 'sha256' => hash( 'sha256', $json ), 'rows' => count( $manifest['rows'] ?? array() ), 'files' => count( $manifest['files'] ?? array() ), 'code' => count( $manifest['code'] ?? array() ) );
+	[ $code, $made, , $raw ] = $send( 'release.create', array( 'release' => $rel, 'summary' => $sum ), $staging );
+	200 === $code || $fail( "release.create answered {$code}: {$raw}" );
+	return array( $rel, $made['result']['token'], $json );
 };
+$push = static function ( string $url, string $rel, string $token, int $n, int $offset, string $part ) use ( $post ): array {
+	$body = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $rel ) ) ) . "\n" . wp_json_encode( array( 'part' => array( 'n' => $n, 'offset' => $offset, 'length' => strlen( $part ) ) ) ) . "\n" . $part . wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $part ) ) ) ) . "\n{\"end\":{}}\n";
+	return $post( $url, $body, array( "X-MW-Token: {$token}", 'Content-Type: ' . Stream::TYPE ) );
+};
+$direct   = "{$base}/wp-content/plugins/managedword/stream.php";
+$fallback = "{$base}/?rest_route=/managedword/v1/stream";
+$bytes    = str_repeat( "a release's file\n", 4000 );
+$path     = 'mw-fpm-check/' . bin2hex( random_bytes( 4 ) ) . '.txt';
+[ $rel, $token, $json ] = $make( array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => $path, 'op' => 'put', 'expect' => 'absent', 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => '0644' ) ) ) );
+[ $code, $answer ] = $push( $direct, $rel, $token, 0, 0, $json );
+str_contains( $answer, '"have":{"n":0,' ) && str_contains( $answer, '"complete":true' ) || $fail( "the manifest's push to stream.php answered {$code}: " . substr( $answer, 0, 300 ) );
+[ $code, $got, , $raw ] = $send( 'release.get', array( 'release' => $rel ), $staging );
+true === ( $got['result']['manifest']['checked'] ?? null ) || $fail( "release.get didn't check the manifest ({$code}): {$raw}" );
 $half = intdiv( strlen( $bytes ), 2 );
-[ $code, $answer ] = $push( "{$base}/wp-content/plugins/managedword/stream.php", 0, substr( $bytes, 0, $half ) );
+[ $code, $answer ] = $push( $direct, $rel, $token, 1, 0, substr( $bytes, 0, $half ) );
 str_contains( $answer, '"have":{"n":1,"offset":' . $half . ',' ) || $fail( "a push to stream.php under PHP-FPM answered {$code}: " . substr( $answer, 0, 300 ) );
-[ $code, $answer ] = $push( "{$base}/?rest_route=/managedword/v1/stream", $half, substr( $bytes, $half ) );
+[ $code, $answer ] = $push( $fallback, $rel, $token, 1, $half, substr( $bytes, $half ) );
 str_contains( $answer, '"complete":true' ) || $fail( "a push to the fallback route answered {$code}: " . substr( $answer, 0, 300 ) );
-echo "push through stream.php and the fallback route: complete\n";
+echo "push of the manifest and a file through stream.php and the fallback route: complete\n";
 [ $code, $applied, , $raw ] = $send( 'release.apply', array( 'release' => $rel ), $staging );
 'applied' === ( $applied['result']['state'] ?? '' ) || $fail( "release.apply answered {$code}: {$raw}" );
 $file = wp_upload_dir( null, false )['basedir'] . '/' . $path;
 clearstatcache();
 is_file( $file ) && hash_file( 'sha256', $file ) === hash( 'sha256', $bytes ) || $fail( 'the released file is not in place, whole' );
 // Undone as a new release (undoing a live release is a release like any other): the file deleted.
-$undo = \ManagedWord\Plugin\Ids::make( 'rel' );
-[ $code, , , $raw ] = $send( 'release.create', array( 'release' => $undo, 'manifest' => array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => $path, 'op' => 'delete', 'expect' => array( 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ) ) ) ) ) ), $staging );
-200 === $code || $fail( "the undo's release.create answered {$code}: {$raw}" );
+[ $undo, $token, $json ] = $make( array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => $path, 'op' => 'delete', 'expect' => array( 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ) ) ) ) ) );
+$push( $fallback, $undo, $token, 0, 0, $json );
 [ $code, $back, , $raw ] = $send( 'release.apply', array( 'release' => $undo ), $staging );
 'applied' === ( $back['result']['state'] ?? '' ) || $fail( "the undo's release.apply answered {$code}: {$raw}" );
 clearstatcache();

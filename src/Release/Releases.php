@@ -163,33 +163,35 @@ final class Releases {
 		} );
 	}
 
+	/** The largest manifest taken: it's read whole once it's all there, so its size is bounded. */
+	const MANIFEST_MAX = 33554432;
+
+	/**
+	 * release.create: a release from its manifest's summary. The manifest itself comes by the push as unit 0, and is
+	 * checked once it's all there (check()).
+	 */
 	public static function create( array $args, string $key ): array {
-		$id       = (string) $args['release'];
-		$manifest = (array) $args['manifest'];
-		$hash     = Pull::args_hash( $manifest );
-		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $manifest, $hash, $key ): array {
+		$id      = (string) $args['release'];
+		$summary = (array) $args['summary'];
+		$hash    = Pull::args_hash( $summary );
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $summary, $hash, $key ): array {
 			$had = $store->release( $id );
 			if ( null === $had ) {
-				$problems = self::problems( $manifest, $store, $rows, $id, $key );
-				if ( $problems ) {
-					throw new Refusal( $problems[0]['code'], self::summary( $problems ) );
-				}
-				$dir   = self::dir( $id, true );
+				self::dir( $id, true );
 				$token = bin2hex( random_bytes( 32 ) );
 				$made  = $store->add( array(
 					'release_id'    => $id,
 					'owner_key'     => $key,
 					'state'         => 'created',
-					'manifest'      => Out::json( $manifest ),
 					'manifest_hash' => $hash,
-					'units'         => Out::json( Manifest::units( $manifest ) ),
+					'summary'       => Out::json( $summary ),
+					'units'         => Out::json( array( self::manifest_unit( $summary ) ) ),
 					'token_hash'    => hash( 'sha256', $token ),
 					'created'       => gmdate( 'Y-m-d H:i:s' ),
 				) );
 				if ( $made ) {
-					return self::created( $id, $token, $manifest );
+					return self::created( $id, $token, $summary );
 				}
-				unset( $dir );
 				$had = $store->release( $id ); // the same request made it a moment ago
 			}
 			if ( null === $had || ! hash_equals( (string) $had['owner_key'], $key ) ) {
@@ -203,13 +205,75 @@ final class Releases {
 			}
 			$token = bin2hex( random_bytes( 32 ) );
 			$store->set( $id, array( 'token_hash' => hash( 'sha256', $token ) ), array( 'created' ) );
-			return self::created( $id, $token, $manifest );
+			return self::created( $id, $token, $summary );
 		} );
 	}
 
-	/** A release's manifest, as it was kept. */
+	/** Unit 0: the manifest, as its summary gives it. */
+	private static function manifest_unit( array $summary ): array {
+		return array( 'n' => 0, 'size' => (int) $summary['size'], 'sha256' => (string) $summary['sha256'] );
+	}
+
+	/**
+	 * Checks a created release's manifest once it's all there (unit 0 complete): its size within MANIFEST_MAX (and an
+	 * eighth of PHP's memory), read whole and decoded (its SHA-256 was checked as it was pushed); the manifest's
+	 * contract; the counts its summary gave; and every change against this site (Manifest::problems). Then it's kept as
+	 * the release's manifest.json and its files' units are listed; otherwise the release fails, each problem named.
+	 * Returns the release's record as it is then.
+	 */
+	public static function check( Store $store, Rows $rows, array $r, string $key ): array {
+		$id = (string) $r['release_id'];
+		if ( 'created' !== $r['state'] || null !== $r['checked'] ) {
+			return $r;
+		}
+		$dir     = self::dir( $id, false );
+		$summary = (array) json_decode( (string) $r['summary'], true );
+		if ( ! Push::progress( "{$dir}/in", '0' )[1] ) {
+			return $r;
+		}
+		$fail = static function ( array $problems ) use ( $store, $id, $dir ): array {
+			$store->set( $id, array( 'state' => 'failed', 'code' => $problems[0]['code'], 'why' => 'Nothing was changed: ' . substr( self::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ), array( 'created' ) );
+			PrivateDir::remove_tree( "{$dir}/in" );
+			return (array) $store->release( $id );
+		};
+		$bad  = static fn( string $why ): array => array( array( 'why' => "The manifest: {$why}", 'code' => 'bad_manifest' ) );
+		$size = (int) @filesize( "{$dir}/in/0" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$room = Push::bytes( (string) ini_get( 'memory_limit' ) );
+		if ( $size > self::MANIFEST_MAX || ( $room > 0 && $size > intdiv( $room, 8 ) ) ) {
+			return $fail( $bad( 'it is larger than this site can read whole.' ) );
+		}
+		try {
+			$manifest = json_decode( (string) file_get_contents( "{$dir}/in/0" ), true, 32, JSON_THROW_ON_ERROR );
+		} catch ( \JsonException $e ) {
+			return $fail( $bad( "it isn't JSON." ) );
+		}
+		$fit = is_array( $manifest ) ? \ManagedWord\Plugin\Contracts::get()->check( 'files/release-manifest', $manifest ) : array( 'ok' => false, 'errors' => 'not an object' );
+		if ( ! $fit['ok'] ) {
+			return $fail( $bad( "it doesn't meet files/release-manifest: " . substr( $fit['errors'], 0, 500 ) ) );
+		}
+		foreach ( array( 'rows', 'files', 'code' ) as $kind ) {
+			$has = count( (array) ( $manifest[ $kind ] ?? array() ) );
+			if ( $has !== (int) $summary[ $kind ] ) {
+				return $fail( $bad( "it holds {$has} {$kind} changes, and its summary said {$summary[ $kind ]}." ) );
+			}
+		}
+		$problems = self::problems( $manifest, $store, $rows, $id, $key );
+		if ( $problems ) {
+			return $fail( $problems );
+		}
+		$sum = Files::sum( "{$dir}/in/0", "{$dir}/manifest.json.tmp" );
+		if ( null === $sum || ! hash_equals( (string) $summary['sha256'], $sum[0] ) || ! @rename( "{$dir}/manifest.json.tmp", "{$dir}/manifest.json" ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			@unlink( "{$dir}/manifest.json.tmp" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new Failure( 'write_failed', "The release's manifest couldn't be kept." );
+		}
+		$store->set( $id, array( 'units' => Out::json( array_merge( array( self::manifest_unit( $summary ) ), Manifest::units( $manifest ) ) ), 'checked' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) );
+		return (array) $store->release( $id );
+	}
+
+	/** A release's manifest, as it was kept when it was checked (manifest.json in its folder). */
 	public static function manifest( Store $store, array $r ): array {
-		return (array) json_decode( (string) $r['manifest'], true );
+		$file = self::dir( (string) $r['release_id'], false ) . '/manifest.json';
+		return is_file( $file ) ? (array) json_decode( (string) file_get_contents( $file ), true, 32 ) : array();
 	}
 
 	/** Every problem a manifest has against this site as it is now (Manifest::problems): at create, and again at apply. */
@@ -263,14 +327,14 @@ final class Releases {
 		return $spec;
 	}
 
-	private static function created( string $id, string $token, array $manifest ): array {
+	private static function created( string $id, string $token, array $summary ): array {
 		return array(
 			'release'  => $id,
 			'state'    => 'created',
 			'token'    => $token,
 			'push_max' => Push::limit(),
 			'stream'   => Pull::stream_urls(),
-			'units'    => Manifest::units( $manifest ),
+			'units'    => array( self::manifest_unit( $summary ) ),
 		);
 	}
 
@@ -295,7 +359,7 @@ final class Releases {
 
 	public static function get( string $id, string $key, int $from = 0, bool $read = false ): array {
 		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $from, $read ): array {
-			$r   = self::mine( $store, $id, $key );
+			$r   = self::check( $store, $rows, self::mine( $store, $id, $key ), $key );
 			$out = self::report( $store, $r, $from );
 			if ( $read && in_array( $r['state'], self::KEPT_STATES, true ) ) {
 				$token = bin2hex( random_bytes( 32 ) ); // replaces any before it
@@ -368,6 +432,7 @@ final class Releases {
 			}
 			$out['changes'][] = $entry;
 		}
+		$out['manifest'] = array( 'complete' => null !== $r['checked'] || Push::progress( self::dir( $id, false ) . '/in', '0' )[1], 'checked' => null !== $r['checked'] );
 		if ( 'created' === $r['state'] ) {
 			$dir   = self::dir( $id, false ) . '/in';
 			$units = array();
@@ -386,7 +451,11 @@ final class Releases {
 		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		ignore_user_abort( true ); // a caller that hangs up doesn't stop it part-way
 		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
-			$r = self::mine( $store, $id, $key );
+			$was = self::mine( $store, $id, $key );
+			$r   = self::check( $store, $rows, $was, $key );
+			if ( $r['state'] !== $was['state'] ) {
+				return self::report( $store, $r ); // its manifest was checked just now, and refused
+			}
 			if ( 'applied' === $r['state'] ) {
 				return self::report( $store, $r ); // applied already: a retry is told so
 			}
@@ -395,6 +464,9 @@ final class Releases {
 			}
 			if ( 'created' !== $r['state'] ) {
 				throw new Refusal( 'release_state', "The release is {$r['state']}: only a release just made is applied." );
+			}
+			if ( null === $r['checked'] ) {
+				throw new Refusal( 'push_incomplete', "The release's manifest (unit 0) hasn't been pushed whole yet." );
 			}
 			$manifest = self::manifest( $store, $r );
 			$dir      = self::dir( $id, false );

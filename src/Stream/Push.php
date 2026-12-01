@@ -4,7 +4,7 @@
  * files into its folder on the site, before the release is applied. POST {plugin}/stream.php (or the fallback route)
  * with the release's token in X-MW-Token and a body that begins "MWSTREAM 1": a push frame naming the release, then
  * parts, each a part frame {n, f, offset, length}, exactly length raw bytes, and a sum frame with their CRC-32; then an
- * end frame. A unit is a file a release's put brings (n), or file f of a code folder it brings (n, f), as its manifest
+ * end frame. Unit 0 is the release's manifest (release.create takes only its summary); a unit is a file a release's put brings (n), or file f of a code folder it brings (n, f), as its manifest
  * lists them (Manifest::units). The caller sizes its requests (from 1 MB, growing to the site's push_max, which
  * release.create answers); the plugin accepts what fits.
  *
@@ -179,7 +179,7 @@ final class Push {
 			}
 			$p = is_array( $frame ) && 1 === count( $frame ) ? ( $frame['part'] ?? null ) : null;
 			if ( ! is_array( $p ) || array_diff( array_keys( $p ), array( 'n', 'f', 'offset', 'length' ) ) || ! is_int( $p['n'] ?? null ) || ! is_int( $p['offset'] ?? null ) || ! is_int( $p['length'] ?? null )
-				|| ( isset( $p['f'] ) && ! is_int( $p['f'] ) ) || $p['n'] < 1 || $p['offset'] < 0 || $p['length'] < 0 ) {
+				|| ( isset( $p['f'] ) && ! is_int( $p['f'] ) ) || $p['n'] < 0 || $p['offset'] < 0 || $p['length'] < 0 ) {
 				$this->frame( 'rejected', array( 'why' => 'malformed' ) );
 				break; // nothing after a frame that can't be read can be placed
 			}

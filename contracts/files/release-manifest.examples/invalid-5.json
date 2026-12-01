@@ -1,0 +1,13 @@
+{
+	"files": [
+		{
+			"n": 1,
+			"root": "uploads",
+			"path": "a.jpg",
+			"op": "put",
+			"expect": "absent",
+			"size": 1,
+			"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		}
+	]
+}

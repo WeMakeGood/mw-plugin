@@ -1,0 +1,14 @@
+{
+	"files": [
+		{
+			"n": 1,
+			"root": "uploads",
+			"path": "../../wp-config.php",
+			"op": "put",
+			"expect": "absent",
+			"size": 1,
+			"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"mode": "0644"
+		}
+	]
+}

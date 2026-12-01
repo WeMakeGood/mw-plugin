@@ -1,0 +1,14 @@
+{
+	"rows": [
+		{
+			"n": 1,
+			"table": "posts",
+			"key": "813",
+			"op": "insert",
+			"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"values": {
+				"ID": "813"
+			}
+		}
+	]
+}

@@ -1,0 +1,11 @@
+{
+	"code": [
+		{
+			"n": 1,
+			"root": "content",
+			"path": "themes/old-child",
+			"op": "remove",
+			"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		}
+	]
+}

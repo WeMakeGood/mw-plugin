@@ -1,0 +1,129 @@
+{
+	"rows": [
+		{
+			"n": 1,
+			"table": "posts",
+			"key": "812",
+			"op": "update",
+			"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"values": {
+				"post_title": "Our new hours",
+				"post_modified": "2026-12-01 10:00:00",
+				"post_modified_gmt": "2026-12-01 18:00:00"
+			}
+		},
+		{
+			"n": 2,
+			"table": "posts",
+			"key": "813",
+			"op": "insert",
+			"expect": "absent",
+			"values": {
+				"ID": "813",
+				"post_title": "Winter hours",
+				"post_status": "publish",
+				"post_type": "post",
+				"post_content": "",
+				"post_excerpt": "",
+				"to_ping": "",
+				"pinged": "",
+				"post_content_filtered": ""
+			}
+		},
+		{
+			"n": 3,
+			"table": "postmeta",
+			"key": "5521",
+			"op": "insert",
+			"expect": "absent",
+			"values": {
+				"meta_id": "5521",
+				"post_id": "813",
+				"meta_key": "_thumbnail_id",
+				"meta_value": "901"
+			}
+		},
+		{
+			"n": 4,
+			"table": "comments",
+			"key": "77",
+			"op": "delete",
+			"expect": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		},
+		{
+			"n": 5,
+			"table": "mw_t_blob",
+			"key": "0x00ff",
+			"op": "update",
+			"expect": "cccccccccccccccccccccccccccccccc",
+			"values": {
+				"data": "0x89504e47",
+				"note": null
+			}
+		}
+	],
+	"files": [
+		{
+			"n": 6,
+			"root": "uploads",
+			"path": "2026/12/hours.jpg",
+			"op": "put",
+			"expect": "absent",
+			"size": 120443,
+			"sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+			"mode": "0644"
+		},
+		{
+			"n": 7,
+			"root": "uploads",
+			"path": "2026/11/old.pdf",
+			"op": "delete",
+			"expect": {
+				"size": 5512,
+				"sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+			}
+		}
+	],
+	"code": [
+		{
+			"n": 8,
+			"root": "content",
+			"path": "plugins/acme-custom",
+			"op": "replace",
+			"expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+			"hash": "1111111111111111111111111111111111111111111111111111111111111111",
+			"files": [
+				{
+					"path": "acme-custom.php",
+					"size": 2311,
+					"sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+					"mode": "0644"
+				},
+				{
+					"path": "inc/fields.php",
+					"size": 901,
+					"sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+					"mode": "0644"
+				}
+			]
+		}
+	],
+	"after": [
+		{
+			"action": "recount_terms",
+			"term_taxonomy_ids": [
+				41,
+				42
+			]
+		},
+		{
+			"action": "flush_rewrite"
+		},
+		{
+			"action": "delete_transients",
+			"names": [
+				"acme_menu_cache"
+			]
+		}
+	]
+}

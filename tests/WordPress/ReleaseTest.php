@@ -209,14 +209,37 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		return array( $status, $frames );
 	}
 
+	/** A manifest's bytes and the summary release.create takes for it. @return array{0: string, 1: array} */
+	private static function summary( array $manifest ): array {
+		$bytes = (string) wp_json_encode( $manifest, JSON_UNESCAPED_SLASHES );
+		return array( $bytes, array( 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'rows' => count( $manifest['rows'] ?? array() ), 'files' => count( $manifest['files'] ?? array() ), 'code' => count( $manifest['code'] ?? array() ) ) );
+	}
+
+	/**
+	 * Makes a release: release.create with the manifest's summary, the manifest pushed (unit 0, in parts of $part
+	 * bytes), then release.get, which checks it. Returns [ the release's ID, release.get's answer, release.create's ].
+	 */
+	private function make( array $manifest, ?string $id = null, int $part = 0 ): array {
+		$id = $id ?? $this->id();
+		[ $bytes, $summary ] = self::summary( $manifest );
+		$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
+		$this->assertSame( array( array( 'n' => 0, 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ) ) ), $made['units'], 'the manifest is pushed first, as unit 0' );
+		foreach ( str_split( $bytes, $part > 0 ? $part : max( 1, strlen( $bytes ) ) ) as $i => $piece ) {
+			[ $status ] = $this->push( $id, $made['token'], array( array( 0, null, $piece ) ), null, $i * ( $part > 0 ? $part : 0 ) );
+			$this->assertSame( 200, $status );
+		}
+		return array( $id, $this->ok( 'release.get', array( 'release' => $id ) ), $made );
+	}
+
 	/** Makes a release and pushes its files; returns its ID. @param array<string, string> $bytes unit name => bytes */
 	private function release( array $manifest, array $bytes, ?string $id = null ): string {
-		$id      = $id ?? $this->id();
-		$made    = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => $manifest ) );
-		$this->assertSame( 'created', $made['state'] );
-		$units   = array();
-		foreach ( $made['units'] as $u ) {
-			$units[] = array( $u['n'], $u['f'] ?? null, $bytes[ Manifest::unit_name( $u['n'], $u['f'] ?? null ) ] );
+		[ $id, $got, $made ] = $this->make( $manifest, $id );
+		$this->assertSame( array( 'created', true ), array( $got['state'], $got['manifest']['checked'] ?? null ), wp_json_encode( $got ) );
+		$units = array();
+		foreach ( $got['push']['units'] as $u ) {
+			if ( 0 !== $u['n'] ) {
+				$units[] = array( $u['n'], $u['f'] ?? null, $bytes[ Manifest::unit_name( $u['n'], $u['f'] ?? null ) ] );
+			}
 		}
 		if ( $units ) {
 			[ $status, $frames ] = $this->push( $id, $made['token'], $units );
@@ -226,6 +249,13 @@ final class ReleaseTest extends \WP_UnitTestCase {
 			}
 		}
 		return $id;
+	}
+
+	/** A manifest the release's check refuses: [ its code, its refusals ]. */
+	private function refused( array $manifest ): array {
+		[ , $got ] = $this->make( $manifest );
+		$this->assertSame( 'failed', $got['state'], wp_json_encode( $got ) );
+		return array( $got['code'], $got['refusals'] ?? array(), $got['why'] ?? '' );
 	}
 
 	private static function file( string $bytes, string $mode = '0644' ): array {
@@ -415,12 +445,11 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'an import took it', $c->query( "SELECT v FROM {$wpdb->prefix}mw_t_rel WHERE id = 4" )->fetch_row()[0] );
 		$c->close();
 		// Outside the range set aside: refused when the release is made.
-		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id = $this->id(), 'manifest' => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '9', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '9', 'v' => 'x' ) ) ) ) ) );
-		$this->assertSame( 200, $status, 'no reservation for this release: any free ID' );
+		$nine = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '9', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '9', 'v' => 'x' ) ) ) );
+		$this->assertSame( 'created', $this->make( $nine )[1]['state'], 'no reservation for this release: any free ID' );
 		$rid = $this->id();
 		$this->ok( 'reservation.create', array( 'release' => $rid, 'counters' => array( 'mw_t_rel' => 1 ) ) );
-		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $rid, 'manifest' => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '9', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'id' => '9', 'v' => 'x' ) ) ) ) ) );
-		$this->assertSame( array( 409, 'outside_reservation' ), array( $status, $no['refused'] ) );
+		$this->assertSame( 'outside_reservation', $this->make( $nine, $rid )[1]['code'] );
 	}
 
 	public function test_a_reservation_is_made_once_and_a_preview_writes_nothing(): void {
@@ -524,7 +553,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 	public function test_a_part_with_a_bad_crc_is_refused_and_sent_again(): void {
 		$bytes = str_repeat( 'flyer ', 100000 );
 		$id    = $this->id();
-		$made  = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => 'mw-release-test/big.txt', 'op' => 'put', 'expect' => 'absent' ) + self::file( $bytes ) ) ) ) );
+		[ , , $made ] = $this->make( array( 'files' => array( array( 'n' => 1, 'root' => 'uploads', 'path' => 'mw-release-test/big.txt', 'op' => 'put', 'expect' => 'absent' ) + self::file( $bytes ) ) ), $id );
 		$this->assertGreaterThanOrEqual( 65536, $made['push_max'] );
 		$first = substr( $bytes, 0, 250000 );
 		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, $first ) ), static fn( $b ) => '00000000' );
@@ -534,7 +563,10 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, 'x' ) ), null, 300000 );
 		$this->assertSame( 'gap', $frames[0]['rejected']['why'], 'a part past what is held' );
 		$got = $this->ok( 'release.get', array( 'release' => $id ) );
-		$this->assertSame( array( 'complete' => false, 'units' => array( array( 'n' => 1, 'size' => strlen( $bytes ), 'have' => 250000, 'complete' => false ) ) ), $got['push'] );
+		$this->assertFalse( $got['push']['complete'] );
+		$this->assertSame( array( 0, 1 ), array_column( $got['push']['units'], 'n' ), 'the manifest (0), then the file' );
+		$this->assertSame( array( 'n' => 1, 'size' => strlen( $bytes ), 'have' => 250000, 'complete' => false ), $got['push']['units'][1] );
+		$this->assertTrue( $got['push']['units'][0]['complete'] );
 		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $id ) );
 		$this->assertSame( array( 409, 'push_incomplete' ), array( $status, $no['refused'] ) );
 		[ , $frames ] = $this->push( $id, $made['token'], array( array( 1, null, substr( $bytes, 250000 ) ) ), null, 250000 );
@@ -596,30 +628,27 @@ final class ReleaseTest extends \WP_UnitTestCase {
 			'bad_manifest'      => array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '1', 'op' => 'update', 'expect' => str_repeat( 'a', 32 ), 'values' => array( 'nope' => 'x' ) ) ) ),
 		);
 		foreach ( $bad as $code => $manifest ) {
-			[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $manifest ) );
-			$this->assertSame( array( 409, $code ), array( $status, $no['refused'] ), wp_json_encode( $no ) );
+			$this->assertSame( $code, $this->refused( $manifest )[0] );
 		}
 		$own = array( 'code' => array( array( 'n' => 1, 'root' => 'content', 'path' => 'plugins/managedword', 'op' => 'remove', 'expect' => str_repeat( 'a', 64 ) ) ) );
-		[ , $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $own ) );
-		$this->assertSame( 'bad_manifest', $no['refused'] );
-		$this->assertStringContainsString( "Managed Word plugin's own folder", $no['why'] );
+		[ $code, , $why ] = $this->refused( $own );
+		$this->assertSame( 'bad_manifest', $code );
+		$this->assertStringContainsString( "Managed Word plugin's own folder", $why );
 		foreach ( array(
 			'wp-config.php'  => array( 'files' => array( array( 'n' => 1, 'root' => 'wordpress', 'path' => 'wp-config.php', 'op' => 'delete', 'expect' => array( 'size' => 1, 'sha256' => str_repeat( 'a', 64 ) ) ) ) ),
 			'an own option'  => array( 'rows' => array( array( 'n' => 1, 'table' => 'options', 'key' => '999999', 'op' => 'insert', 'expect' => 'absent', 'values' => array( 'option_id' => '999999', 'option_name' => 'MW_Link ', 'option_value' => 'x' ) ) ) ),
 			'a nested code'  => array( 'code' => array( $this->code_op( 1, 'plugins/' . self::ACME . '/inc', 'remove' ) ) ),
 		) as $what => $manifest ) {
-			[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $manifest ) );
-			$this->assertSame( array( 409, 'bad_manifest' ), array( $status, $no['refused'] ?? null ), $what );
+			$this->assertSame( 'bad_manifest', $this->refused( $manifest )[0], $what );
 		}
 		$keys = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_keys', 'key' => 'key_x', 'op' => 'delete', 'expect' => str_repeat( 'a', 32 ) ) ) );
-		[ , $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => $keys ) );
-		$this->assertStringContainsString( "plugin's own table", $no['why'] );
+		$this->assertStringContainsString( "plugin's own table", $this->refused( $keys )[2] );
 		// The same ID with the same manifest is the same release; with another, refused.
 		$m     = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) );
-		$first = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => $m ) );
-		$again = $this->ok( 'release.create', array( 'release' => $id, 'manifest' => $m ) );
+		$first = $this->ok( 'release.create', array( 'release' => $id, 'summary' => self::summary( $m )[1] ) );
+		$again = $this->ok( 'release.create', array( 'release' => $id, 'summary' => self::summary( $m )[1] ) );
 		$this->assertNotSame( $first['token'], $again['token'], 'a new token, the old one replaced' );
-		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'manifest' => array( 'rows' => array( $m['rows'][0], array( 'n' => 2, 'table' => 'mw_t_rel', 'key' => '2', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '2' )['fingerprint'] ) ) ) ) );
+		[ $status, $no ] = $this->op( 'release.create', array( 'release' => $id, 'summary' => self::summary( array( 'rows' => array( $m['rows'][0], array( 'n' => 2, 'table' => 'mw_t_rel', 'key' => '2', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '2' )['fingerprint'] ) ) ) )[1] ) );
 		$this->assertSame( array( 409, 'request_reused' ), array( $status, $no['refused'] ) );
 		[ $status, $no ] = $this->call( 'care', 'release.get', array( 'release' => $id ) );
 		$this->assertSame( 'not_allowed', $no['refused'], 'only Staging is ever allowed a release' );
@@ -734,8 +763,7 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->live( "INSERT INTO {$p}mw_t_parent VALUES (1, 'p')" );
 		$this->live( "INSERT INTO {$p}mw_t_child VALUES (1, 1)" );
 		foreach ( array( 'mw_t_parent', 'mw_t_child' ) as $t ) {
-			[ $status, $no ] = $this->op( 'release.create', array( 'release' => $this->id(), 'manifest' => array( 'rows' => array( array( 'n' => 1, 'table' => $t, 'key' => '1', 'op' => 'delete', 'expect' => $this->row( $t, '1' )['fingerprint'] ) ) ) ) );
-			$this->assertSame( array( 409, 'cascades' ), array( $status, $no['refused'] ?? null ), $t );
+			$this->assertSame( 'cascades', $this->refused( array( 'rows' => array( array( 'n' => 1, 'table' => $t, 'key' => '1', 'op' => 'delete', 'expect' => $this->row( $t, '1' )['fingerprint'] ) ) ) )[0], $t );
 		}
 		// A trigger made after the release was: refused at apply, and nothing changed.
 		$id = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
@@ -840,5 +868,50 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $undo ) )['state'] );
 		$this->assertSame( 'Our hours', $this->db()->query( "SELECT post_title FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row()[0] );
 		$this->assertSame( "the old flyer\n", file_get_contents( "{$this->uploads}/keep.txt" ) );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the manifest */
+
+	/** A manifest larger than a request may be (1 MiB) arrives by the push, is checked, and is applied. */
+	public function test_a_manifest_over_a_mebibyte_comes_by_the_push(): void {
+		global $wpdb;
+		$long     = str_repeat( "A very long page of opening hours.\n", 45000 ); // about 1.5 MiB
+		$manifest = array( 'rows' => array( array( 'n' => 1, 'table' => 'posts', 'key' => (string) $this->post, 'op' => 'update', 'expect' => $this->row( 'posts', (string) $this->post )['fingerprint'], 'values' => array( 'post_content' => $long ) ) ) );
+		$this->assertGreaterThan( 1048576, strlen( self::summary( $manifest )[0] ) );
+		$id = $this->id();
+		[ $bytes, $summary ] = self::summary( $manifest );
+		$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
+		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 409, 'push_incomplete' ), array( $status, $no['refused'] ), 'nothing applies before its manifest is in' );
+		$got = $this->ok( 'release.get', array( 'release' => $id ) );
+		$this->assertSame( array( 'complete' => false, 'checked' => false ), $got['manifest'] );
+		[ $id, $got ] = $this->make( $manifest, $id, 600000 );
+		$this->assertSame( array( 'complete' => true, 'checked' => true ), $got['manifest'] );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'] );
+		$this->assertSame( $long, $this->db()->query( "SELECT post_content FROM {$wpdb->prefix}posts WHERE ID = {$this->post}" )->fetch_row()[0] );
+		$page = $this->ok( 'release.get', array( 'release' => $id, 'from' => 0 ) );
+		$this->assertCount( 1, $page['changes'] );
+		$this->assertSame( $long, $page['changes'][0]['after']['values']['post_content'] );
+	}
+
+	/** A manifest not as its summary says, or not a manifest at all, fails the release; nothing applies. */
+	public function test_a_manifest_unlike_its_summary_is_refused(): void {
+		$manifest = array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) );
+		[ $bytes, $summary ] = self::summary( $manifest );
+		foreach ( array(
+			'counts'   => array( (string) $bytes, array( 'rows' => 2 ) + $summary ),
+			'contract' => array( $b = '{"rows":[{"n":1}]}', array( 'size' => strlen( $b ), 'sha256' => hash( 'sha256', $b ), 'rows' => 1, 'files' => 0, 'code' => 0 ) ),
+			'json'     => array( $b = '{"rows":', array( 'size' => strlen( $b ), 'sha256' => hash( 'sha256', $b ), 'rows' => 1, 'files' => 0, 'code' => 0 ) ),
+		) as $what => [ $body, $sum ] ) {
+			$id   = $this->id();
+			$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $sum ) );
+			$this->push( $id, $made['token'], array( array( 0, null, $body ) ) );
+			$got = $this->ok( 'release.get', array( 'release' => $id ) );
+			$this->assertSame( array( 'failed', 'bad_manifest' ), array( $got['state'], $got['code'] ), "{$what}: " . wp_json_encode( $got ) );
+		}
+		$id   = $this->id();
+		$made = $this->ok( 'release.create', array( 'release' => $id, 'summary' => $summary ) );
+		[ , $frames ] = $this->push( $id, $made['token'], array( array( 0, null, str_replace( '"3"', '"2"', $bytes ) ) ) );
+		$this->assertSame( 'sha256', $frames[0]['rejected']['why'], 'bytes that aren\'t the manifest summarised are thrown away' );
 	}
 }
