@@ -42,7 +42,7 @@ final class Router {
 			$result = Plugin::ops()->run( $out['op'], (array) $out['args'], $out );
 			return new \WP_REST_Response( array( 'op' => $out['op'], 'result' => (object) $result ), 200 );
 		} catch ( Refusal $r ) {
-			return new \WP_REST_Response( array( 'refused' => $r->refused, 'why' => $r->getMessage(), 'passes' => Envelope::passes( $r->refused ) ), 409 );
+			return new \WP_REST_Response( array( 'refused' => $r->refused, 'why' => $r->getMessage(), 'passes' => Envelope::passes( $r->refused ) ) + $r->more, 409 );
 		}
 	}
 

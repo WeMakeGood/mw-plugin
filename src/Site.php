@@ -36,6 +36,6 @@ final class Site {
 			'php'          => PHP_VERSION,
 			'plugins'      => $plugins,
 			'themes'       => $themes,
-		);
+		) + ( null === ( $blocked = Release\Releases::blocked_by() ) ? array() : array( 'blocked_by' => $blocked ) );
 	}
 }

@@ -1075,4 +1075,42 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( $now, OwnCode::hash( $this->acme )['hash'], 'the live folder left as it is' );
 		$this->assertStringContainsString( "wasn't kept", $this->ok( 'release.get', array( 'release' => $id ) )['changes'][0]['why'] );
 	}
+
+	/** Recovery that fails says why on the release, and the site says which release blocks it, for our team. */
+	public function test_a_release_recovery_cannot_reverse_blocks_the_site_and_says_why(): void {
+		global $wpdb;
+		$a = $this->id();
+		[ $manifest, $bytes ] = $this->whole_release( $a );
+		$this->release( $manifest, $bytes, $a );
+		$lease = Lease::wordpress();
+		$lease->take( $a, 'release.apply', Apply::LEASE, time() );
+		$db    = Db::open();
+		$store = new Store( $db, $wpdb->prefix );
+		$store->set( $a, array( 'state' => 'applying', 'holder' => $a ), array( 'created' ) );
+		update_option( Releases::ACTIVE, $a, true );
+		$apply = new Apply( $a, Releases::manifest( $store, (array) $store->release( $a ) ), $db, $store, new Rows( $db, $wpdb->prefix ), Layout::current(), Releases::dir( $a, false ), array( PrivateDir::path( false ) ), $lease );
+		$apply->rows();
+		$apply->files();
+		$db->close();
+		unlink( Releases::dir( $a, false ) . '/kept/7' ); // what change 7 replaced is lost: it can't be put back
+		$lease->take( $a, 'release.apply', 1, time() - 100 );
+		$this->assertSame( '', Recovery::run(), 'it failed' );
+		$why = $this->ok( 'release.get', array( 'release' => $a ) )['why'] ?? '';
+		$this->assertStringContainsString( 'Reversing the release after it stopped failed', $why );
+		$this->assertStringNotContainsString( WP_CONTENT_DIR, $why, 'no path' );
+		[ , $site ] = $this->call( 'staging', 'site.get', array() );
+		$this->assertSame( $a, $site['result']['blocked_by']['release'] ?? null, wp_json_encode( $site['result'] ) );
+		$this->assertSame( $why, $site['result']['blocked_by']['why'] );
+		$fit = Contracts::get()->check( 'roles/live/site.get.response', json_decode( (string) wp_json_encode( $site['result'] ) ) );
+		$this->assertTrue( $fit['ok'], $fit['errors'] );
+		$b = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		$this->assertSame( $a, $this->ok( 'release.get', array( 'release' => $b ) )['blocked_by']['release'] ?? null );
+		$wpdb->query( "DELETE FROM {$wpdb->prefix}options WHERE option_name = 'mw_lease'" ); // its retry's lease, run out
+		[ $status, $no ] = $this->op( 'release.apply', array( 'release' => $b ) );
+		$this->assertSame( array( 409, 'busy', $a ), array( $status, $no['refused'] ?? null, $no['blocked_by']['release'] ?? null ), wp_json_encode( $no ) );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		ob_start();
+		\ManagedWord\Plugin\Admin::page();
+		$this->assertStringContainsString( 'stopped part-way', (string) ob_get_clean() );
+	}
 }

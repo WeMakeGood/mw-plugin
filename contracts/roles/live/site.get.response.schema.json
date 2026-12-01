@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.get.response/v1",
 	"title": "site.get.response",
-	"description": "What the site runs: its address (and whether it changed since linking), WordPress, PHP, this plugin, and every plugin and theme with its version and whether it's active.",
+	"description": "What the site runs: its address (and whether it changed since linking), WordPress, PHP, this plugin, and every plugin and theme with its version and whether it's active. blocked_by names a release that stopped part-way on this site and hasn't been reversed yet (why says what happened, for example a reversal that failed): no other release is applied until it is, so Staging alerts our team.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -96,6 +96,24 @@
 					"active": {
 						"type": "boolean"
 					}
+				}
+			}
+		},
+		"blocked_by": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"release",
+				"why"
+			],
+			"properties": {
+				"release": {
+					"type": "string",
+					"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+				},
+				"why": {
+					"type": "string",
+					"maxLength": 1000
 				}
 			}
 		}

@@ -4,7 +4,8 @@
 namespace ManagedWord\Plugin;
 
 final class Refusal extends \RuntimeException {
-	public function __construct( public string $refused, string $why ) {
+	/** @param array<string,mixed> $more What else the refusal says (blocked_by: the release a site waits on). */
+	public function __construct( public string $refused, string $why, public array $more = array() ) {
 		parent::__construct( $why );
 	}
 }

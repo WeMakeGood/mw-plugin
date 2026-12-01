@@ -21,6 +21,10 @@ final class Admin {
 		}
 		$link = Link::current();
 		echo '<div class="wrap"><h1>Managed Word</h1>';
+		$blocked = Release\Releases::blocked_by();
+		if ( null !== $blocked ) {
+			echo '<div class="notice notice-error inline"><p><strong>A release to this site stopped part-way, and couldn\'t be reversed yet.</strong> ' . esc_html( $blocked['why'] ) . ' Managed Word has been told; no other release is applied until it is.</p></div>';
+		}
 		$problem = get_option( Schema::PROBLEM );
 		if ( is_string( $problem ) && '' !== $problem ) {
 			echo '<div class="notice notice-error inline"><p><strong>The plugin\'s tables couldn\'t be brought up to date.</strong> ' . esc_html( $problem ) . ' It will try again on the next page load; until then Managed Word can\'t make copies of this site.</p></div>';

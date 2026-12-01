@@ -387,6 +387,10 @@ final class Releases {
 		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $from, $read ): array {
 			$r   = self::check( $store, $rows, self::mine( $store, $id, $key ), $key );
 			$out = self::report( $store, $r, $from );
+			$blocked = self::blocked_by( $store );
+			if ( null !== $blocked ) {
+				$out['blocked_by'] = $blocked;
+			}
 			if ( $read && in_array( $r['state'], self::KEPT_STATES, true ) ) {
 				$token = bin2hex( random_bytes( 32 ) ); // replaces any before it, for an hour
 				$store->set( $id, array( 'read_token_hash' => hash( 'sha256', $token ), 'read_token_until' => gmdate( 'Y-m-d H:i:s', time() + self::READ_TOKEN_LIFE ) ) );
@@ -522,7 +526,8 @@ final class Releases {
 			$other = get_option( self::ACTIVE );
 			if ( is_string( $other ) && $other !== $id && preg_match( self::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
 				$lease->release( $holder );
-				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).' );
+				$blocked = self::blocked_by( $store );
+				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).', null === $blocked ? array() : array( 'blocked_by' => $blocked ) );
 			}
 			$keep = self::keeper( $lease, $holder );
 			foreach ( Manifest::units( $manifest ) as $u ) {
@@ -636,6 +641,33 @@ final class Releases {
 				throw new Refusal( 'busy', "The release lost the site's lease while what was pushed for it was checked: try again." );
 			}
 		};
+	}
+
+	/**
+	 * The release that blocks this site, when one does: mw_release_active names a release that stopped part-way (still
+	 * applying or reversing, its lease run out), waiting for Recovery, which may have failed (why says; no path). Our
+	 * team is alerted through it: site.get, release.get and a busy refusal carry it, and the plugin's admin page shows it.
+	 *
+	 * @return ?array{release: string, why: string}
+	 */
+	public static function blocked_by( ?Store $store = null ): ?array {
+		$id = get_option( self::ACTIVE );
+		if ( ! is_string( $id ) || ! preg_match( self::ID_RE, $id ) ) {
+			return null;
+		}
+		$held = Lease::wordpress()->held( time() );
+		if ( null !== $held && str_starts_with( (string) $held['holder'], $id . ':' ) && 'release.recover' !== $held['op'] ) {
+			return null; // it's running
+		}
+		if ( null === $store ) {
+			return self::with( static fn( Db $db, Store $s ): ?array => self::blocked_by( $s ) );
+		}
+		$r = $store->release( $id );
+		if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
+			return null;
+		}
+		$why = (string) ( $r['why'] ?? '' );
+		return array( 'release' => $id, 'why' => '' !== $why ? substr( $why, 0, 900 ) : 'It stopped part-way, and is reversed the next time the plugin runs.' );
 	}
 
 	/** The release is no longer active; this process's lease is given up. */

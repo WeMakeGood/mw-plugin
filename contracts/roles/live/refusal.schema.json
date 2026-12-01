@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/refusal/v1",
 	"title": "refusal",
-	"description": "Why a request or operation was refused, and whether trying again later could pass (a clock out of step, a request seen before, the site busy). unknown_pull: no such pull here; bad_leave_out: a staging pull's leave_out names a table or column the site doesn't have, a generated column, or a column of a primary or unique key. request_reused: a pull.create's request key already named a pull made with other arguments; it never passes: send a new key. unknown_release: no such release here (never made, removed, or another key's). release_state: the release isn't in a state that allows this (applying a release already failed or reversed, reversing one never applied, reserving more for a release already made). bad_manifest: a release's manifest names a change this site can't take (each problem named, with its change's n). not_transactional: a release changes a table that isn't InnoDB, so its rows couldn't be applied and reversed in one transaction. outside_reservation: an insert's ID lies outside the IDs set aside for its release. bad_reservation: reservation.create names a table this site doesn't have, or one without an AUTO_INCREMENT column. push_incomplete: release.apply before every file of the release was pushed whole. None of these pass with time. failed: the site couldn't do it (the database refused, a folder couldn't be made): why says what, without a path; it needs someone to look. cascades: a release changes a table with a trigger, or a foreign key (it as parent or child) that cascades or sets NULL: its changes would reach rows the release doesn't name, so a person handles it.",
+	"description": "Why a request or operation was refused, and whether trying again later could pass (a clock out of step, a request seen before, the site busy). unknown_pull: no such pull here; bad_leave_out: a staging pull's leave_out names a table or column the site doesn't have, a generated column, or a column of a primary or unique key. request_reused: a pull.create's request key already named a pull made with other arguments; it never passes: send a new key. unknown_release: no such release here (never made, removed, or another key's). release_state: the release isn't in a state that allows this (applying a release already failed or reversed, reversing one never applied, reserving more for a release already made). bad_manifest: a release's manifest names a change this site can't take (each problem named, with its change's n). not_transactional: a release changes a table that isn't InnoDB, so its rows couldn't be applied and reversed in one transaction. outside_reservation: an insert's ID lies outside the IDs set aside for its release. bad_reservation: reservation.create names a table this site doesn't have, or one without an AUTO_INCREMENT column. push_incomplete: release.apply before every file of the release was pushed whole. None of these pass with time. failed: the site couldn't do it (the database refused, a folder couldn't be made): why says what, without a path; it needs someone to look. cascades: a release changes a table with a trigger, or a foreign key (it as parent or child) that cascades or sets NULL: its changes would reach rows the release doesn't name, so a person handles it. blocked_by names a release that stopped part-way on this site and hasn't been reversed yet (why says what happened, for example a reversal that failed): no other release is applied until it is, so Staging alerts our team.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -47,6 +47,24 @@
 		},
 		"passes": {
 			"type": "boolean"
+		},
+		"blocked_by": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"release",
+				"why"
+			],
+			"properties": {
+				"release": {
+					"type": "string",
+					"pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+				},
+				"why": {
+					"type": "string",
+					"maxLength": 1000
+				}
+			}
 		}
 	}
 }
