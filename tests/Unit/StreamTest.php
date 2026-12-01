@@ -322,6 +322,19 @@ final class StreamTest extends TestCase {
 		$this->assertStringContainsString( '{"changed":{"list":"files","i":' . $i . '}}', $out );
 	}
 
+	public function test_the_caller_can_ask_for_smaller_parts(): void {
+		file_put_contents( "{$this->root}/wp-content/uploads/large.bin", random_bytes( 600000 ) );
+		$this->list( array( 'wordpress:wp-config.php', '*:**/*.log', '*:**/.git/' ) );
+		$list = json_decode( (string) file_get_contents( "{$this->dir}/files.json" ), true );
+		$i    = array_search( 'large.bin', array_column( $list, 1 ), true );
+		$r    = new StreamReader();
+		$r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $i, $i ) ), 'seconds' => 100, 'part_max' => 262144 ), 1 << 24 ) );
+		$this->assertSame( array( 262144, 262144, 75712 ), array_values( array_map( static fn( $f ) => $f['part']['length'], array_filter( $r->frames, static fn( $f ) => isset( $f['part'] ) ) ) ) );
+		$this->assertSame( file_get_contents( "{$this->root}/wp-content/uploads/large.bin" ), $r->files['uploads:large.bin'] );
+		$this->assertNotNull( Stream::invalid( array( 'pull' => self::PULL, 'list' => 'files', 'part_max' => 1024 ) ) );
+		$this->assertNotNull( Stream::invalid( array( 'pull' => self::PULL, 'list' => 'files', 'part_max' => 32 << 20 ) ) );
+	}
+
 	public function test_wanted_ranges_are_clipped_merged_and_capped(): void {
 		$this->assertSame( array( array( 0, 5 ), array( 8, 9 ) ), Stream::ranges( array( array( 3, 5 ), array( 0, 2 ), array( 8, 100 ), array( 20, 30 ) ), 10 ) );
 		$this->assertSame( array(), Stream::ranges( array( array( 0, 5 ) ), 0 ) );

@@ -50,8 +50,9 @@ final class Stream {
 	const TYPE     = 'application/vnd.managedword.stream';
 	const TOKEN_RE = '/^[0-9a-f]{64}$/';
 
-	/** The most one part carries: a large file is split into parts by offset. */
+	/** The most one part carries: a large file is split into parts by offset. A request may ask for less (part_max). */
 	const PART_MAX = 16777216;
+	const PART_MIN = 262144;
 
 	/** Read and written 1 MiB at a time. */
 	const PIECE = 1048576;
@@ -123,8 +124,11 @@ final class Stream {
 		if ( ! is_array( $req ) || array_is_list( $req ) && $req ) {
 			return 'The body is not a JSON object.';
 		}
-		if ( array_diff( array_keys( $req ), array( 'pull', 'list', 'want', 'from', 'seconds' ) ) ) {
-			return 'Only pull, list, want, from and seconds are understood.';
+		if ( array_diff( array_keys( $req ), array( 'pull', 'list', 'want', 'from', 'seconds', 'part_max' ) ) ) {
+			return 'Only pull, list, want, from, seconds and part_max are understood.';
+		}
+		if ( isset( $req['part_max'] ) && ( ! is_int( $req['part_max'] ) || $req['part_max'] < self::PART_MIN || $req['part_max'] > self::PART_MAX ) ) {
+			return 'part_max is a whole number of bytes, from ' . self::PART_MIN . ' to ' . self::PART_MAX . '.';
 		}
 		if ( ! is_string( $req['pull'] ?? null ) || ! preg_match( Pull::ID_RE, $req['pull'] ) ) {
 			return 'No pull named.';
@@ -288,7 +292,7 @@ final class Stream {
 						$this->frame( 'more', array( 'from' => array( 'i' => $i, 'offset' => $off ) ) );
 						return;
 					}
-					$len = (int) min( $size - $off, $this->part_max );
+					$len = (int) min( $size - $off, $this->part_max, (int) ( $req['part_max'] ?? self::PART_MAX ) );
 					$this->frame( 'part', $base + $named + array( 'size' => $size, 'mtime' => (int) $st['mtime'], 'mode' => sprintf( '%04o', $st['mode'] & 0777 ), 'offset' => $off, 'length' => $len ) );
 					fseek( $fh, $off );
 					$h    = hash_init( 'crc32b' );
