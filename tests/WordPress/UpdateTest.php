@@ -419,6 +419,45 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertSame( '', Recovery::run(), 'and once only' );
 	}
 
+	public function test_once_maintenance_is_off_an_applied_update_is_never_rolled_back(): void {
+		$id = $this->plugin_update( 2 );
+		add_action( 'mw_update_applied', static function (): void {
+			throw new \RuntimeException( 'The test: something fails once the site is live again.' );
+		} );
+		$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 'applied', 'applied' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( "version 2\n", file_get_contents( "{$this->folder}/inc/note.txt" ), 'its code stays' );
+		wp_cache_flush();
+		$this->assertSame( '2', get_option( 'mw_test_upd_db' ), 'and its migration' );
+		$this->assert_ended( $id );
+	}
+
+	public function test_an_update_whose_final_record_another_holds_is_left_in_maintenance_for_that_one(): void {
+		global $wpdb;
+		$before = $this->tables();
+		$code   = OwnCode::hash( $this->folder )['hash'];
+		$id     = $this->plugin_update( 2 );
+		add_action( 'mw_update_recording', static function () use ( $id, $wpdb ): void {
+			// Another process took the update over (its lease ran out meanwhile, and Recovery claimed it).
+			$c = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+			$c->query( "UPDATE {$wpdb->prefix}mw_release_list SET holder = '{$id}:another' WHERE release_id = '{$id}'" );
+			$c->close();
+		} );
+		$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( 'applying', $got['state'], 'not written as applied: ' . wp_json_encode( $got ) );
+		clearstatcache();
+		$this->assertFileExists( Maintenance::path(), 'still in maintenance: no visitor reaches a site another process may roll back' );
+		$this->assertSame( 503, $this->get( '/' )[0] );
+		// That process (here, Recovery once the lease has run out) rolls it back, still in maintenance, and ends it.
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
+		$this->assertSame( 'reversed', Recovery::run() );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables() );
+		$this->assert_ended( $id );
+	}
+
 	public function test_maintenance_lets_only_its_pass_through_and_ends_by_itself(): void {
 		$id   = \ManagedWord\Plugin\Ids::make( 'upd' );
 		update_option( Releases::ACTIVE, $id ); // as while it applies (otherwise the plugin ends a maintenance no update names)

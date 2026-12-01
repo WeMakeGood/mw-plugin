@@ -10,7 +10,10 @@
  *   4. the restore point (RestorePoint), the whole database, taken in maintenance;
  *   5. the swap: files, then code folders (Release\Apply), each old one kept; PHP's compiled code reset;
  *   6. the migration (Migrate), in fresh requests;
- *   7. the checks again; then the after actions, maintenance off, the change mark raised, applied.
+ *   7. the checks again; then the after actions, the change mark raised, and the record written applied while
+ *      maintenance is still on (only while the update is still this process's); then maintenance off. Once recorded
+ *      applied, nothing rolls it back; if another process holds the update by then, this one leaves it, in maintenance,
+ *      to that one.
  *
  * Its record says how far it got (step: maintenance, restore_point, swapping, migrating, checking), so a process that
  * stops is rolled back by Recovery from where it was. Any failure once maintenance is on rolls it back (rollback()):
@@ -56,6 +59,9 @@ final class Run {
 
 	/** Whether this process is rolling the update back (maintenance is then kept only as far as it can be). */
 	private bool $rolling = false;
+
+	/** Whether the update has been recorded applied: once it is, nothing rolls it back. */
+	private bool $applied = false;
 
 	public function __construct(
 		private string $id,
@@ -186,14 +192,28 @@ final class Run {
 			}
 			$this->apply->tick( true );
 			$why = After::run( Releases::after_actions( $this->r ) );
-			$this->maintenance->off();
+			// Recorded applied, as this process's, while maintenance is still on: if another process holds the update
+			// now (Recovery, after this one's lease ran out), it's that one's, still in maintenance, to finish or roll
+			// back; this one touches nothing more.
 			Changes::raise();
-			if ( Releases::finish( $this->store, $this->id, 'applying', array( 'state' => 'applied', 'outcome' => 'applied', 'pass_hash' => null, 'checks' => Out::json( array( 'checks' => $after['checks'] ) ) ) + ( '' === $why ? array() : array( 'why' => $why ) ), $this->holder ) ) {
-				$this->point->remove();
-				PrivateDir::remove_tree( "{$this->dir}/in" );
-				Releases::done( $this->lease, $this->holder, $this->id );
+			do_action( 'mw_update_recording', $this->id );
+			if ( ! Releases::finish( $this->store, $this->id, 'applying', array( 'state' => 'applied', 'outcome' => 'applied', 'pass_hash' => null, 'checks' => Out::json( array( 'checks' => $after['checks'] ) ) ) + ( '' === $why ? array() : array( 'why' => $why ) ), $this->holder ) ) {
+				return;
 			}
+			$this->applied = true; // from here on nothing rolls it back: the site is live with it
+			$this->point->remove();
+			PrivateDir::remove_tree( "{$this->dir}/in" );
+			Releases::done( $this->lease, $this->holder, $this->id );
+			$this->maintenance->off();
+			do_action( 'mw_update_applied', $this->id );
 		} catch ( \Throwable $e ) {
+			if ( $this->applied ) {
+				try {
+					$this->maintenance->off(); // ended anyway, or by WordPress's ten minutes and the sweep: nothing names it now
+				} catch ( \Throwable $again ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+				}
+				return;
+			}
 			if ( 'lease_lost' !== Failure::code( $e ) ) {
 				$this->rollback( Failure::code( $e ), Releases::why( $e ), null, null );
 			} // else: another holds the lease now; touching anything more could race it, and it finishes the update
