@@ -112,9 +112,23 @@ final class PullTest extends \WP_UnitTestCase {
 		return $data['result'];
 	}
 
+	/** Every table of this install, as its rows read now. */
+	private function all_rows( \mysqli $db ): array {
+		$out = array();
+		foreach ( $db->query( "SHOW TABLES LIKE '" . $db->real_escape_string( $GLOBALS['wpdb']->esc_like( $GLOBALS['wpdb']->prefix ) ) . "%'" )->fetch_all() as [ $t ] ) {
+			$out[ $t ] = $this->rows( $db, $t );
+		}
+		return $out;
+	}
+
 	public function test_a_backup_pull_loads_into_a_fresh_database_row_for_row_and_its_fingerprints_match(): void {
 		global $wpdb;
 		$this->link();
+		// The test database is wp-env's own site's: a request to it while the pull runs (WordPress rewrites a transient's
+		// timeout on a page view) changes a row between the pull's moment and the read below. The live rows are read
+		// before the pull too, so a row another writer changed meanwhile may hold either value; every other row must
+		// be exactly live's.
+		$was  = $this->all_rows( $this->connect() );
 		$pull = $this->create( 'backups', array( 'level' => 'backup' ) );
 		[ , $got ] = $this->call( 'backups', 'pull.get', array( 'pull' => $pull['pull'] ) );
 		$got = $got['result'];
@@ -152,16 +166,28 @@ final class PullTest extends \WP_UnitTestCase {
 
 		$copy = $this->load( $dir );
 		$live = $this->connect();
+		$own  = static fn( array $rows ): array => array_values( array_filter( $rows, static fn( $r ) => ! preg_match( Export::OWN_OPTIONS, unserialize( $r )['option_name'] ) ) );
 		foreach ( array_keys( (array) $manifest->tables ) as $table ) {
-			if ( $wpdb->prefix . 'mw_pulls' === $table ) {
-				$this->assertSame( array(), $this->rows( $copy, $table ) );
+			if ( in_array( substr( $table, strlen( $wpdb->prefix ) ), Export::OWN_TABLES, true ) ) {
+				$this->assertSame( array(), $this->rows( $copy, $table ), "{$table}: the plugin's own records never travel" );
 				continue;
 			}
-			$want = $this->rows( $live, $table );
+			$now    = $this->rows( $live, $table );
+			$before = $was[ $table ] ?? array();
 			if ( $wpdb->prefix . 'options' === $table ) {
-				$want = array_values( array_filter( $want, static fn( $r ) => ! preg_match( Export::OWN_OPTIONS, unserialize( $r )['option_name'] ) ) );
+				$now    = $own( $now );
+				$before = $own( $before );
 			}
-			$this->assertSame( $want, $this->rows( $copy, $table ), $table );
+			$got = $this->rows( $copy, $table );
+			if ( $got === $now ) {
+				continue;
+			}
+			// Only rows another writer changed while the pull ran may differ, and each holds the value from before.
+			$moved = array_merge( array_diff( $now, $before ), array_diff( $before, $now ) );
+			$this->assertNotEmpty( $moved, "{$table}: the copy isn't live's, and nothing on live changed meanwhile" );
+			$this->assertSame( array(), array_values( array_diff( $got, $now, $before ) ), "{$table}: a row in the copy that live never held" );
+			$this->assertSame( array(), array_values( array_diff( array_diff( $now, $got ), $moved ) ), "{$table}: a row of live's, unchanged meanwhile, missing from the copy" );
+			$this->assertSame( array(), array_values( array_diff( array_diff( $got, $now ), $moved ) ), "{$table}: a row in the copy that live didn't change, but differs" );
 		}
 		$this->assertSame( '100010', $copy->query( "SELECT BIN(flags) FROM `{$t}` WHERE id = 1" )->fetch_row()[0], 'the same bits' );
 		$floats = "SELECT id, fl + 0e0 FROM `{$t}` ORDER BY id";
