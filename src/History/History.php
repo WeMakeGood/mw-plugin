@@ -412,7 +412,10 @@ final class History {
 	public static function forget_release( string $id ): void {
 		Journal::flush();
 		try {
-			self::read( static fn( Db $db ): int => $db->q( 'DELETE FROM `' . Journal::table() . '` WHERE release_id = ' . $db->str( $id ) ) );
+			self::read( static function ( Db $db ) use ( $id ): int {
+				$db->q( 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED' ); // as recording: no gap held against others' writes
+				return $db->q( 'DELETE FROM `' . Journal::table() . '` WHERE release_id = ' . $db->str( $id ) );
+			} );
 		} catch ( \Throwable $e ) {
 			Journal::problem( "An update's entries couldn't be removed from the site's history after it was rolled back: " . $e->getMessage() );
 		}
