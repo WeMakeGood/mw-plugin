@@ -647,6 +647,19 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assert_ended( $id );
 	}
 
+	public function test_a_finished_update_still_named_active_costs_a_visitor_nothing(): void {
+		$id = $this->plugin_update( 2 );
+		$this->assertSame( 'applied', $this->ok( 'update.apply', array( 'release' => $id ) )['state'] );
+		// As if its process had ended just after its record: still named, its maintenance (run out) still there.
+		update_option( Releases::ACTIVE, $id );
+		( new Maintenance( $id ) )->on();
+		touch( Maintenance::path(), time() - 601 );
+		sleep( 3 );
+		$this->assertSame( 200, $this->get( '/' )[0], 'nothing was rolled back, so the request goes on' );
+		$this->assert_ended( $id );
+		$this->assertSame( 'applied', $this->report( $id )['state'] );
+	}
+
 	public function test_maintenance_lets_only_its_pass_through_and_ends_by_itself(): void {
 		$id   = \ManagedWord\Plugin\Ids::make( 'upd' );
 		update_option( Releases::ACTIVE, $id ); // as while it applies (otherwise the plugin ends a maintenance no update names)

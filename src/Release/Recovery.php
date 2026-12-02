@@ -36,9 +36,10 @@ final class Recovery {
 		if ( is_string( $id ) && '' !== $id ) {
 			if ( str_starts_with( $id, 'upd_' ) && ! did_action( 'plugins_loaded' ) ) {
 				add_action( 'plugins_loaded', static function () use ( $id ): void {
-					if ( '' !== self::run() ) {
-						self::stop_here( $id );
+					if ( in_array( self::run(), array( 'reversed', 'partly_reversed' ), true ) ) {
+						self::stop_here( $id ); // only when this request rolled it back
 					}
+					\ManagedWord\Plugin\Update\Maintenance::sweep(); // a finished update's marker went; its maintenance goes too
 				}, PHP_INT_MIN ); // before any other plugin's plugins_loaded work
 				return;
 			}
