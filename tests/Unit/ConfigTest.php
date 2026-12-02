@@ -127,6 +127,26 @@ PHP;
 		}
 	}
 
+	/** The final review's cases: a ; or a brace inside ( … ) or a string ends no statement, and an early return stops the file. */
+	public function test_conditions_reach_past_parentheses_strings_and_an_early_return(): void {
+		$cases = array(
+			'for'             => '<?php for ($i = 0; $i < 1; $i++) define("A", 1);',
+			'closure in if'   => '<?php if ( array_filter( $x, function ( $v ) { return $v; } ) ) define("A", 1);',
+			'interpolation'   => '<?php if ( getenv( "X_{$env}" ) ) define("A", 1);',
+			'early return'    => '<?php if ( PHP_SAPI === "cli" ) { return; } define("A", 1);',
+			'early exit'      => '<?php if ( ! isset( $_SERVER["HTTP_HOST"] ) ) exit; define("A", 1);',
+			'heredoc braces'  => "<?php if ( \$x === <<<EOT\n{\$y}\nEOT ) define(\"A\", 1);",
+		);
+		foreach ( $cases as $label => $src ) {
+			$c = self::parse( $src );
+			$this->assertSame( array(), (array) $c['constants'], $label );
+			$this->assertSame( array( 'A' => 'conditional' ), self::why( $c ), $label );
+		}
+		$c = self::parse( '<?php function f() { return 1; } $g = function () { exit; }; define("A", 1); $t = "{$x}"; define("B", 2);' );
+		$this->assertSame( array( 'A' => 1, 'B' => 2 ), (array) $c['constants'], "a function's return, and a string's braces, end nothing of the file's" );
+		$this->assertNull( self::parse( '<?php return; $table_prefix = "a_";' )['table_prefix'] );
+	}
+
 	public function test_a_debug_log_set_to_true_is_carried_and_a_prefix_that_isnt_a_top_level_literal_is_null(): void {
 		$c = self::parse( "<?php\ndefine( 'WP_DEBUG_LOG', true );\n\$table_prefix = getenv( 'PREFIX' );\n" );
 		$this->assertSame( array( 'WP_DEBUG_LOG' => true ), (array) $c['constants'] );

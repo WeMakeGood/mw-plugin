@@ -2,7 +2,8 @@
 /**
  * A move pull's config.json (contracts/files/config): the site's own settings from its wp-config.php, so the new
  * install keeps them, and its salts (signed-in sessions carry on). The file is tokenised, never run:
- * - a define() at the top level whose name and value are literals is carried, its value as written;
+ * - a define() at the top level whose name and value are literals is carried, its value as written (after a return,
+ *   exit or die outside a function, every define is conditional: the file may have stopped before it);
  * - one whose value is anything else (expression), that sits inside an if, a switch, a loop, a function or behind
  *   a condition (conditional: whether it runs depends on the old host; carried after all only when an unconditional
  *   define gives it the same value), that's defined again differently (redefined), that has no value (no_value), or
@@ -126,21 +127,57 @@ final class Config {
 		$brace  = 0;
 		$alt    = 0;
 		$cond   = false; // the statement so far has made what follows conditional
+		$paren  = 0;     // inside ( … ): a ; or a brace there (a for's clauses, a closure's body) ends no statement of the file's
+		$blocks = array(); // each open brace: a function's body, or another block
+		$fn     = false; // a function's body comes next
+		$string = false; // inside a string with interpolation, or a heredoc: its braces are the string's
+		$ended  = false; // a return, exit or die outside any function: what follows runs only when it didn't
 		for ( $i = 0; $i < $n; $i++ ) {
 			[ $id, $text, $ln ] = $t[ $i ];
+			if ( '"' === $id || '`' === $id ) {
+				$string = ! $string;
+				continue;
+			}
+			if ( T_START_HEREDOC === $id || T_END_HEREDOC === $id ) {
+				$string = T_START_HEREDOC === $id;
+				continue;
+			}
+			if ( $string ) {
+				continue;
+			}
+			if ( '(' === $id || ')' === $id ) {
+				$paren = max( 0, $paren + ( '(' === $id ? 1 : -1 ) );
+				continue;
+			}
 			if ( ';' === $id || T_OPEN_TAG === $id || T_CLOSE_TAG === $id ) {
-				$cond = false;
+				if ( 0 === $paren ) {
+					$cond = false;
+					$fn   = false;
+				}
 				continue;
 			}
 			if ( '{' === $id || T_CURLY_OPEN === $id || T_DOLLAR_OPEN_CURLY_BRACES === $id ) {
+				$blocks[] = $fn ? 'function' : 'block';
+				$fn       = false;
 				++$brace;
-				$cond = false;
+				if ( 0 === $paren ) {
+					$cond = false;
+				}
 				continue;
 			}
 			if ( '}' === $id ) {
+				array_pop( $blocks );
 				$brace = max( 0, $brace - 1 );
-				$cond  = false;
+				if ( 0 === $paren ) {
+					$cond = false;
+				}
 				continue;
+			}
+			if ( T_FUNCTION === $id ) {
+				$fn = true;
+			}
+			if ( ( T_RETURN === $id || T_EXIT === $id ) && ! in_array( 'function', $blocks, true ) ) {
+				$ended = true; // the file may stop here: every define after it is conditional
 			}
 			if ( in_array( $id, self::ALT_CLOSE, true ) ) {
 				$alt  = max( 0, $alt - 1 );
@@ -167,7 +204,7 @@ final class Config {
 			}
 			if ( T_VARIABLE === $id && '$table_prefix' === $text && '=' === ( $t[ $i + 1 ][0] ?? null ) ) {
 				$v        = self::literal( $t[ $i + 2 ] ?? null, $t[ $i + 3 ] ?? null );
-				$ok       = null !== $v && ';' === ( $t[ $i + ( $v[1] ? 4 : 3 ) ][0] ?? null ) && is_string( $v[0] ) && 0 === $brace && 0 === $alt && ! $cond;
+				$ok       = null !== $v && ';' === ( $t[ $i + ( $v[1] ? 4 : 3 ) ][0] ?? null ) && is_string( $v[0] ) && 0 === $brace && 0 === $alt && ! $cond && ! $ended;
 				$prefix[] = $ok ? $v[0] : null;
 				continue;
 			}
@@ -200,7 +237,7 @@ final class Config {
 				$not_followed[] = array( 'kind' => 'name_not_literal', 'line' => $ln );
 				continue;
 			}
-			$conditional = $brace > 0 || $alt > 0 || $cond;
+			$conditional = $brace > 0 || $alt > 0 || $cond || $ended;
 			$after       = $t[ $i + 3 ][0] ?? null;
 			if ( ')' === $after ) {
 				$found[ $named['name'] ][] = array( null, 'no_value', $conditional );
