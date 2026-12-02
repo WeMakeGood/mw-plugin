@@ -162,8 +162,9 @@ final class RestorePoint {
 	}
 
 	/**
-	 * A CREATE TABLE made for a working name: the table's name, and each foreign key's, replaced. Returns the statement
-	 * and each foreign key's own definition, by the working name it was given, to give back once swapped in.
+	 * A CREATE TABLE made for a working name: the table's name, and each named constraint's (foreign keys, and checks:
+	 * MySQL 8 keeps both names unique across the database), replaced. Returns the statement and each constraint's own
+	 * definition, by the working name it was given, to give back once swapped in.
 	 *
 	 * @return array{0: string, 1: array<string, string>}
 	 */
@@ -175,7 +176,7 @@ final class RestorePoint {
 		$sql  = 'CREATE TABLE ' . Sql::name( $side ) . ' (' . substr( $create, strlen( $head ) );
 		$keys = array();
 		$k    = 0;
-		$sql  = (string) preg_replace_callback( '/^(\s*)CONSTRAINT `((?:[^`]|``)+)` (FOREIGN KEY .*?)(,?)$/m', static function ( array $m ) use ( &$keys, &$k, $fk_tag ): string {
+		$sql  = (string) preg_replace_callback( '/^(\s*)CONSTRAINT `((?:[^`]|``)+)` ((?:FOREIGN KEY|CHECK) .*?)(,?)$/m', static function ( array $m ) use ( &$keys, &$k, $fk_tag ): string {
 			$name          = "{$fk_tag}_" . ++$k;
 			$keys[ $name ] = 'CONSTRAINT `' . $m[2] . '` ' . $m[3];
 			return "{$m[1]}CONSTRAINT `{$name}` {$m[3]}{$m[4]}";
@@ -358,9 +359,10 @@ final class RestorePoint {
 		foreach ( $old as $o ) {
 			$q( 'DROP TABLE ' . Sql::name( $o ) );
 		}
-		foreach ( $keys as $t => $defs ) { // each foreign key its own name again, pointing where the dump said
+		foreach ( $keys as $t => $defs ) { // each constraint its own name again (a foreign key pointing where the dump said)
 			foreach ( $defs as $working => $own_def ) {
-				$q( 'ALTER TABLE ' . Sql::name( $t ) . ' DROP FOREIGN KEY ' . Sql::name( $working ) );
+				$fk = (bool) preg_match( '/^CONSTRAINT `(?:[^`]|``)+` FOREIGN KEY /', $own_def );
+				$q( 'ALTER TABLE ' . Sql::name( $t ) . ( $fk ? ' DROP FOREIGN KEY ' : ' DROP CONSTRAINT ' ) . Sql::name( $working ) );
 				$q( 'ALTER TABLE ' . Sql::name( $t ) . ' ADD ' . $own_def );
 			}
 		}

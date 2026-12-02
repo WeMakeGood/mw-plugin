@@ -80,7 +80,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
-		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_keyless, {$p}mw_t_big" );
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_keyless, {$p}mw_t_big, {$p}mw_t_made" );
 		$c->query( "DELETE FROM {$p}mw_keys" );
 		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_upd_db', 'mw\\_nonce\\_%' ) );
 		$c->close();
@@ -743,6 +743,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c->query( "INSERT INTO {$p}postmeta (post_id, meta_key, meta_value) SELECT 1, CONCAT('mw_k', seq), REPEAT('v', 100) FROM (SELECT @r := @r + 1 AS seq FROM information_schema.COLUMNS, (SELECT @r := 0) z LIMIT 3000) s" );
 		$c->query( "CREATE TABLE {$p}mw_t_keyless ( a int NULL, b varchar(10) NULL ) ENGINE=InnoDB" );
 		$c->query( "INSERT INTO {$p}mw_t_keyless VALUES (1, 'x'), (1, 'x'), (NULL, NULL)" );
+		$this->assertTrue( $c->query( "CREATE TABLE {$p}mw_t_after ( id int NOT NULL PRIMARY KEY, n int NOT NULL, CONSTRAINT {$p}mw_t_positive CHECK (n > 0) ) ENGINE=InnoDB" ), $c->error );
+		$c->query( "INSERT INTO {$p}mw_t_after VALUES (1, 5)" );
 		$before = $this->tables();
 		$dir    = Releases::dir( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ', true );
 		$point  = new RestorePoint( $dir, $p );
@@ -755,7 +757,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$c->query( "UPDATE {$p}mw_t_restore SET v = 'changed', flags = b'11111111' WHERE id = 1" );
 		$c->query( "DELETE FROM {$p}mw_t_parent WHERE id = 2" );
 		$c->query( "DROP TABLE {$p}mw_t_child" );
-		$c->query( "CREATE TABLE {$p}mw_t_after ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$c->query( "CREATE TABLE {$p}mw_t_made ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
 		$c->query( "UPDATE {$p}options SET option_value = 'changed' WHERE option_name = 'blogname'" );
 		$c->query( "DELETE FROM {$p}postmeta WHERE meta_key LIKE 'mw\\_k%' LIMIT 100" );
 		$this->assertNotSame( $before, $this->tables() );
@@ -782,6 +784,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertSame( $lease, Lease::wordpress()->held( time() ), 'the plugin\'s own rows as they are now: the lease never lost' );
 		$this->assertSame( array( '1', '1' ), $c->query( "SELECT COUNT(*), (SELECT COUNT(*) FROM {$p}mw_t_child WHERE id = 20) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = '{$p}mw_t_fk'" )->fetch_row(), 'a foreign key comes back by its name' );
 		$this->assertSame( '2', $c->query( "SELECT g FROM {$p}mw_t_restore WHERE id = 1" )->fetch_row()[0], 'a generated column computed again' );
+		$this->assertStringContainsString( "CONSTRAINT `{$p}mw_t_positive` CHECK", $c->query( "SHOW CREATE TABLE {$p}mw_t_after" )->fetch_row()[1], 'a named check by its own name' );
+		$this->assertFalse( $c->query( "INSERT INTO {$p}mw_t_after VALUES (2, -1)" ), 'and still checking' );
 		$this->assertSame( array(), $c->query( "SHOW TABLES LIKE '{$p}mw\\_restor%'" )->fetch_all(), 'no working table left' );
 		$again = $point->restore();
 		$this->assertSame( 0, $again['dropped'] );
