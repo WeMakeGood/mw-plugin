@@ -571,8 +571,9 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertFalse( $this->broken() );
 	}
 
-	public function test_without_wordpress_a_site_whose_database_settings_are_not_literal_is_refused_with_why(): void {
-		// wp-env's own wp-config.php reads every setting from the environment (getenv_docker).
+	public function test_without_wordpress_and_without_literal_database_settings_the_answer_says_nothing_of_the_site(): void {
+		// wp-env's own wp-config.php reads every setting from the environment (getenv_docker): no signature can be
+		// checked without the database, so nothing about the site's settings is said, signed or not.
 		$version = ABSPATH . WPINC . '/version.php';
 		$this->saved[ $version ] = (string) file_get_contents( $version );
 		file_put_contents( $version, "<?php\nclass Exception {}\n" ); // a fatal error PHP can't catch: the endpoint answers as the request ends
@@ -580,12 +581,34 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$loaded            = null;
 		$r                 = $this->http( 'backups', $loaded );
 		[ $status, $out ]  = $r->call( 'restore.get', array( 'restore' => 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N' ) );
-		$this->assertSame( 503, $status, wp_json_encode( $out ) );
-		$this->assertSame( 'config_not_literal', $out['refused'] ?? null, wp_json_encode( $out ) );
-		$this->assertStringContainsString( 'DB_NAME', $out['why'] );
-		$this->assertFalse( $out['passes'] );
+		$this->assertSame( array( 503, array( 'refused' => 'unavailable', 'why' => '', 'passes' => true ) ), array( $status, $out ) );
 		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/refusal', $out )['ok'] );
+		$this->assertSame( '', $loaded, 'nor how far WordPress loaded' );
+	}
+
+	public function test_without_wordpress_a_folder_setting_that_isnt_literal_is_refused_with_why_only_once_signed(): void {
+		$backup = $this->backup();
+		$this->literal_config();
+		$file = ABSPATH . 'wp-config.php';
+		file_put_contents( $file, (string) preg_replace( '/^\$table_prefix/m', "define( 'WP_CONTENT_DIR', __DIR__ . '/wp-content' );\n\$table_prefix", (string) file_get_contents( $file ), 1 ) );
+		$version = ABSPATH . WPINC . '/version.php';
+		$this->saved[ $version ] = (string) file_get_contents( $version );
+		file_put_contents( $version, "<?php\n\$wp_version = ;\n" );
+		sleep( 3 );
+		$loaded = null;
+		$r      = $this->http( 'backups', $loaded );
+		[ $status, $out ] = $r->call( 'restore.get', array( 'restore' => 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N' ) );
+		$this->assertSame( array( 409, 'config_not_literal' ), array( $status, $out['refused'] ?? null ), wp_json_encode( $out ) );
+		$this->assertStringContainsString( 'WP_CONTENT_DIR', $out['why'] );
 		$this->assertSame( 'none', $loaded );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/refusal', $out )['ok'] );
+		// Unsigned (or signed by another), it's refused as any request is, the settings never mentioned.
+		$origin = self::origin();
+		$no     = wp_remote_post( 'http://wordpress/wp-content/plugins/managedword/restore.php', array( 'headers' => array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ), 'X-MW-Key' => $this->callers['backups']['key'], 'X-MW-Signature' => base64_encode( str_repeat( 'x', 64 ) ) ), 'body' => '{"op":"restore.get"}' ) );
+		$body   = json_decode( wp_remote_retrieve_body( $no ), true );
+		$this->assertSame( 'bad_signature', $body['refused'] ?? null, wp_remote_retrieve_body( $no ) );
+		$this->assertSame( '', (string) wp_remote_retrieve_header( $no, 'x-mw-wordpress' ) );
+		unset( $backup );
 	}
 
 	public function test_a_restore_stopped_part_way_is_named_keeps_the_site_in_maintenance_refuses_other_changes_and_resumes(): void {

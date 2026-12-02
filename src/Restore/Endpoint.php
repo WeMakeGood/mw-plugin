@@ -105,18 +105,12 @@ final class Endpoint {
 	/** Answers the request: with WordPress's database layer when it loaded, else with nothing of WordPress ($bare). */
 	public function serve( string $abspath, bool $bare ): void {
 		$this->served = true;
-		if ( ! headers_sent() ) {
-			header( 'X-MW-WordPress: ' . ( $bare ? 'none' : 'database' ) ); // how far WordPress loaded to answer: for our team, and the tests
-		}
 		Out::quietly( function () use ( $abspath, $bare ): void {
 			@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			try {
 				$env = $bare ? Env::bare( $abspath ) : Env::wordpress();
-			} catch ( Refusal $r ) {
-				$this->refuse( 503, $r->refused, $r->getMessage() );
-				return;
 			} catch ( \Throwable $e ) {
-				$this->refuse( 503, 'failed', "The site's database couldn't be reached." );
+				$this->unavailable( '' ); // nothing about the site said before a signature is checked, and none can be
 				return;
 			}
 			try {
@@ -133,9 +127,16 @@ final class Endpoint {
 
 	/* ------------------------------------------------------------------------------------------ answers */
 
-	/** Answered as unavailable: nothing could be done here. */
+	/** Answered as unavailable (it may pass): nothing could be done here; $why only to whom it may be said. */
 	public function unavailable( string $why ): void {
-		$this->refuse( 503, 'failed', $why );
+		$this->refuse( 503, 'unavailable', $why );
+	}
+
+	/** How far WordPress loaded to answer, said once a request is verified: for our team, and the tests. */
+	private static function loaded( Env $env ): void {
+		if ( ! headers_sent() ) {
+			header( 'X-MW-WordPress: ' . ( Env::BARE === $env->mode ? 'none' : 'database' ) );
+		}
 	}
 
 	private function refuse( int $status, string $code, string $why ): void {
@@ -189,6 +190,11 @@ final class Endpoint {
 			$this->json( $status, $out + array( 'passes' => Envelope::passes( $out['refused'] ) ) );
 			return;
 		}
+		self::loaded( $env );
+		if ( null !== $env->problem ) {
+			$this->json( 409, array( 'refused' => 'config_not_literal', 'why' => $env->problem, 'passes' => false ) );
+			return;
+		}
 		try {
 			$result = $ops->run( $out['op'], (array) $out['args'], $out );
 			$this->json( 200, array( 'op' => $out['op'], 'result' => (object) $result ) );
@@ -207,6 +213,11 @@ final class Endpoint {
 		$r = $env->store()->release( $id );
 		if ( null === $r || 'restore' !== ( $r['kind'] ?? '' ) || null === $r['token_hash'] || ! hash_equals( (string) $r['token_hash'], hash( 'sha256', $token ) ) ) {
 			$push->refuse( 403, 'bad_token', 'No restore has this token.' ); // the same answer whether it isn't there or the token isn't its
+			return;
+		}
+		self::loaded( $env );
+		if ( null !== $env->problem ) {
+			$push->unavailable( $env->problem );
 			return;
 		}
 		if ( ! in_array( $r['state'], array( 'created', 'applying' ), true ) ) { // applying: one stopped part-way may need a file the site no longer holds

@@ -114,8 +114,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   only under `SHORTINIT` (with `MW_PLUGIN_STREAM`); when even that fails (an error thrown, a fatal error, or WordPress
   ending the request while it loads, caught by a shutdown function with its output dropped), it answers with nothing of
   WordPress (`Env::bare`): the database's settings, `$table_prefix`, `WP_CONTENT_DIR` and `UPLOADS` read from
-  wp-config.php by `Pull\Config::settings` (literals only), refused `config_not_literal` otherwise (our team restores by
-  hand). The answer's `X-MW-WordPress` says which (`database`, `none`). Signed requests pass the signed route's own
+  wp-config.php by `Pull\Config::settings` (literals only). Nothing about why is said before a signature (or
+  a push's token) is checked: without literal database settings, or a database that answers, the reply is a bare
+  `unavailable` (passes, `why` empty); a folder setting that isn't literal is refused `config_not_literal` only to a
+  verified request (our team restores by hand). `X-MW-WordPress` (`database`, `none`) is sent only once verified. Signed requests pass the signed route's own
   checks (`Request\Envelope`), with keys, link and one-use values read on the plugin's own connection. Everything a
   restore reads or writes goes through `Env` on `Release\Db`, never `$wpdb` or WordPress's caches; the lease through
   `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is Backups' as a whole (any of its keys reads, applies, resumes or resolves it), a record of kind `restore` (ID `rst_`)

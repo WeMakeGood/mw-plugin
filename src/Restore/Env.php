@@ -79,38 +79,31 @@ final class Env {
 		$file  = Config::file();
 		$bytes = null === $file ? false : @file_get_contents( $file, false, null, 0, Config::MAX + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( ! is_string( $bytes ) || strlen( $bytes ) > Config::MAX ) {
-			throw new Refusal( 'config_not_literal', "WordPress couldn't start, and its wp-config.php couldn't be read, so the database can't be reached without it: our team restores by hand." );
+			throw new \RuntimeException( "wp-config.php couldn't be read." ); // said to no one: no signature can be checked
 		}
-		$s    = Config::settings( $bytes, array_merge( self::DATABASE, self::FOLDERS, self::ADDRESS ) );
-		$miss = array();
+		$s  = Config::settings( $bytes, array_merge( self::DATABASE, self::FOLDERS, self::ADDRESS ) );
+		$db = array();
 		foreach ( self::DATABASE as $name ) {
 			if ( ! is_string( $s['values'][ $name ] ?? null ) ) {
-				$miss[] = $name;
-			}
-		}
-		foreach ( self::FOLDERS as $name ) {
-			if ( isset( $s['not_literal'][ $name ] ) || ( isset( $s['values'][ $name ] ) && ! is_string( $s['values'][ $name ] ) ) ) {
-				$miss[] = $name;
+				$db[] = $name;
 			}
 		}
 		if ( null === $s['table_prefix'] ) {
-			$miss[] = '$table_prefix';
+			$db[] = '$table_prefix';
 		}
-		if ( ! $s['followed'] ) {
-			// Something in the file couldn't be followed (an include, a parse error): what it sets can't be known.
-			foreach ( self::FOLDERS as $name ) {
-				if ( ! isset( $s['values'][ $name ] ) ) {
-					$miss[] = $name;
-				}
+		if ( $db ) {
+			throw new \RuntimeException( 'Not literal: ' . implode( ', ', $db ) ); // said to no one: no signature can be checked without the database
+		}
+		$folders = array();
+		foreach ( self::FOLDERS as $name ) {
+			if ( isset( $s['not_literal'][ $name ] ) || ( isset( $s['values'][ $name ] ) && ! is_string( $s['values'][ $name ] ) ) || ( ! $s['followed'] && ! isset( $s['values'][ $name ] ) ) ) {
+				$folders[] = $name; // set by an expression, or perhaps by something that couldn't be followed (an include)
 			}
-		}
-		if ( $miss ) {
-			throw new Refusal( 'config_not_literal', "WordPress couldn't start, and wp-config.php doesn't give " . implode( ', ', array_unique( $miss ) ) . " as literal values (they come from the environment, another file or an expression), so the database can't be reached without running it: our team restores by hand." );
 		}
 		foreach ( self::DATABASE as $name ) {
 			defined( $name ) || define( $name, (string) $s['values'][ $name ] );
 		}
-		$content = rtrim( (string) ( $s['values']['WP_CONTENT_DIR'] ?? $abspath . 'wp-content' ), '/' );
+		$content = rtrim( (string) ( is_string( $s['values']['WP_CONTENT_DIR'] ?? null ) ? $s['values']['WP_CONTENT_DIR'] : $abspath . 'wp-content' ), '/' );
 		defined( 'WP_CONTENT_DIR' ) || define( 'WP_CONTENT_DIR', $content );
 		$constants = array();
 		foreach ( array_merge( self::ADDRESS, array( 'UPLOADS' ) ) as $c ) {
@@ -118,13 +111,18 @@ final class Env {
 				$constants[ $c ] = $s['values'][ $c ];
 			}
 		}
-		try {
-			$db = Db::open();
-		} catch ( \Throwable $e ) {
-			throw new Refusal( 'failed', "WordPress couldn't start, and the database couldn't be reached with wp-config.php's settings: " . $e->getMessage() );
+		$env = new self( Db::open(), (string) $s['table_prefix'], $abspath, $content, self::plugin_dir(), self::BARE, $constants );
+		if ( $folders ) {
+			$env->problem = "WordPress couldn't start, and wp-config.php doesn't give " . implode( ', ', $folders ) . ' as literal values (they come from the environment, another file or an expression), so where the site\'s files are can\'t be known without running it: our team restores by hand.';
 		}
-		return new self( $db, (string) $s['table_prefix'], $abspath, $content, self::plugin_dir(), self::BARE, $constants );
+		return $env;
 	}
+
+	/**
+	 * Why nothing can be done here, once a request has been verified (config_not_literal): set by bare() when the
+	 * database can be reached but a folder's setting can't be read without running wp-config.php.
+	 */
+	public ?string $problem = null;
 
 	/** The plugin's own folder, its real path. */
 	public static function plugin_dir(): string {

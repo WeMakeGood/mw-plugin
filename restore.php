@@ -20,7 +20,7 @@ if ( ! $mw_endpoint->admit() ) {
 }
 $mw_load = Stream::find_wp_load( __DIR__ );
 if ( null === $mw_load ) {
-	$mw_endpoint->unavailable( "WordPress's loader was not found." );
+	$mw_endpoint->unavailable( '' ); // no WordPress here: nothing more is said before a signature is checked
 	exit;
 }
 $mw_abspath = dirname( $mw_load ) . '/';

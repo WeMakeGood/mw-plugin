@@ -149,9 +149,9 @@ final class Envelope {
 		return false;
 	}
 
-	/** Which refusals pass with time: a clock out of step, or a request seen before (a retry may send a fresh one). */
+	/** Which refusals pass with time: a clock out of step, a request seen before (a retry may send a fresh one), busy, unavailable. */
 	public static function passes( string $refused ): bool {
-		return in_array( $refused, array( 'stale', 'replayed', 'busy' ), true );
+		return in_array( $refused, array( 'stale', 'replayed', 'busy', 'unavailable' ), true );
 	}
 
 	/** @return array{0: false, 1: array{refused: string, why: string}} */
