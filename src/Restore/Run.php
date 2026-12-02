@@ -421,20 +421,28 @@ final class Run {
 	}
 
 	/**
-	 * Files a restore never touches, wherever they sit: wp-config.php where WordPress finds it (and a .env beside it),
-	 * and the maintenance files it writes itself, by their real paths.
+	 * Files a restore never touches, wherever they sit, by their real paths: wp-config.php at WordPress's top always, and
+	 * where WordPress finds it (one level up too), a .env beside either, each file it includes by a literal path
+	 * (Config::includes), and the maintenance files the restore writes itself.
 	 *
 	 * @return string[]
 	 */
 	public static function kept_files( string $abspath ): array {
 		$abs   = rtrim( realpath( $abspath ) ?: $abspath, '/' );
-		$out   = array( "{$abs}/.maintenance", "{$abs}/" . Maintenance::PASS );
-		$found = \ManagedWord\Plugin\Pull\Config::file();
-		$cfg   = null === $found ? "{$abs}/wp-config.php" : ( realpath( $found ) ?: $found );
-		$out[] = $cfg;
-		$out[] = dirname( $cfg ) . '/.env';
-		return $out;
+		$out   = array( "{$abs}/.maintenance", "{$abs}/" . Maintenance::PASS, "{$abs}/wp-config.php", "{$abs}/.env" ); // always, at WordPress's top
+		$found = \ManagedWord\Plugin\Pull\Config::file( "{$abs}/" );
+		if ( null !== $found ) {
+			$cfg   = realpath( $found ) ?: $found;
+			$out[] = $cfg;
+			$out[] = dirname( $cfg ) . '/.env';
+			$src   = @file_get_contents( $cfg, false, null, 0, \ManagedWord\Plugin\Pull\Config::MAX ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			foreach ( is_string( $src ) ? \ManagedWord\Plugin\Pull\Config::includes( $src, dirname( $cfg ), "{$abs}/" ) : array() as $inc ) {
+				$out[] = $inc; // a file it includes by a literal path: this host's settings too
+			}
+		}
+		return array_values( array_unique( $out ) );
 	}
+
 
 	/** The work, from $step (where a stopped restore got to). */
 	private function work( array $r, string $step ): void {

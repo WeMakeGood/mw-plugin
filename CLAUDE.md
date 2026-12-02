@@ -143,7 +143,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   held on (`Maintenance::forever`: the moved pause's time, untouched by `refresh`, left by `sweep` while ACTIVE names
   it); each root made exactly its list (`Tree`: merged with the live walk, a folder's names at a time; put by
   `.mw-restore-*.tmp` and rename; never touched: the plugin's folder, the private folder, nested roots, `wp-config.php`
-  wherever WordPress finds it and a `.env` beside it, the maintenance files, a folder holding another WordPress (its
+  at WordPress's top always and wherever WordPress finds it, a `.env` beside either, and what it includes by a literal
+  path (`Config::includes`), the maintenance files, a folder holding another WordPress (its
   `wp-settings.php` and `wp-includes/version.php`) or that is a mount point (`FileList::apart`; never WordPress's own
   folders, `FileList::own_folders`), which the pull leaves out too and names in its manifest's `not_walked`, and what
   the backup's own `not_walked` names (carried in the restore manifest), each reported in `passed_over`, `leave_alone`, links unless a file replaces one at its very path; the backup's own copy of the plugin under

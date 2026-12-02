@@ -56,11 +56,12 @@ final class Config {
 	const INCLUDES = array( T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE );
 
 	/** Where WordPress finds wp-config.php: its own folder, or the one above when that isn't another WordPress's. */
-	public static function file(): ?string {
-		if ( is_file( ABSPATH . 'wp-config.php' ) ) {
-			return ABSPATH . 'wp-config.php';
+	public static function file( ?string $abspath = null ): ?string {
+		$abspath ??= ABSPATH;
+		if ( is_file( $abspath . 'wp-config.php' ) ) {
+			return $abspath . 'wp-config.php';
 		}
-		$up = dirname( rtrim( ABSPATH, '/' ) );
+		$up = dirname( rtrim( $abspath, '/' ) );
 		return is_file( "{$up}/wp-config.php" ) && ! is_file( "{$up}/wp-settings.php" ) ? "{$up}/wp-config.php" : null;
 	}
 
@@ -151,6 +152,61 @@ final class Config {
 			}
 		}
 		return array( 'values' => $values, 'not_literal' => $not, 'table_prefix' => self::prefix( $prefix ), 'followed' => ! $not_followed );
+	}
+
+	/**
+	 * The files a wp-config.php includes by a literal path (never run): a string; __DIR__ or dirname( __FILE__ ) and a
+	 * string; ABSPATH and a string. A relative string is taken from the config's own folder ($dir). WordPress's own
+	 * loader (wp-settings.php) aside; an include whose path is anything else is passed over (not_followed says so).
+	 *
+	 * @return string[] Absolute paths.
+	 */
+	public static function includes( string $source, string $dir, string $abspath ): array {
+		try {
+			$raw = token_get_all( $source );
+		} catch ( \Throwable $e ) {
+			return array();
+		}
+		$t = array_values( array_filter( $raw, static fn( $x ) => ! is_array( $x ) || ! in_array( $x[0], self::SKIP, true ) ) );
+		$out = array();
+		$n   = count( $t );
+		for ( $i = 0; $i < $n; $i++ ) {
+			if ( ! is_array( $t[ $i ] ) || ! in_array( $t[ $i ][0], self::INCLUDES, true ) ) {
+				continue;
+			}
+			$expr = array();
+			for ( $j = $i + 1; $j < $n && ';' !== $t[ $j ] && ! ( is_array( $t[ $j ] ) && T_CLOSE_TAG === $t[ $j ][0] ); $j++ ) {
+				if ( '(' !== $t[ $j ] && ')' !== $t[ $j ] ) {
+					$expr[] = $t[ $j ];
+				}
+			}
+			$id   = static fn( $x ) => is_array( $x ) ? $x[0] : $x;
+			$last = end( $expr );
+			if ( ! is_array( $last ) || T_CONSTANT_ENCAPSED_STRING !== $last[0] ) {
+				continue;
+			}
+			$tail = self::string( $last[1] );
+			if ( null === $tail ) {
+				continue;
+			}
+			$head = array_map( $id, array_slice( $expr, 0, -1 ) );
+			if ( array() === $head ) {
+				$path = str_starts_with( $tail, '/' ) ? $tail : rtrim( $dir, '/' ) . '/' . $tail;
+			} elseif ( array( T_DIR, '.' ) === $head ) {
+				$path = rtrim( $dir, '/' ) . $tail;
+			} elseif ( array( T_STRING, T_FILE, '.' ) === $head && 'dirname' === strtolower( (string) $expr[0][1] ) ) {
+				$path = rtrim( $dir, '/' ) . $tail;
+			} elseif ( array( T_STRING, '.' ) === $head && 'ABSPATH' === $expr[0][1] ) {
+				$path = $abspath . ltrim( $tail, '/' );
+			} else {
+				continue;
+			}
+			if ( 'wp-settings.php' === basename( $path ) ) {
+				continue; // WordPress's own loader
+			}
+			$out[] = realpath( $path ) ?: $path;
+		}
+		return array_values( array_unique( $out ) );
 	}
 
 	/** The table prefix when every assignment of it is the same literal, and it's one WordPress takes. */

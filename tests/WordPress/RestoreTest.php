@@ -547,6 +547,27 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertContains( 'uploads:mw-other-site-b/', $done['result']['passed_over'] ?? array() );
 	}
 
+	public function test_what_wp_config_php_includes_by_a_literal_path_and_a_env_beside_it_are_never_touched(): void {
+		$config  = ABSPATH . 'wp-config.php';
+		$was     = (string) file_get_contents( $config );
+		$secrets = ABSPATH . 'mw-secrets.php';
+		$this->saved[ $config ] = $was;
+		$this->made[]           = $secrets;
+		$this->made[]           = ABSPATH . '.env';
+		file_put_contents( $secrets, "<?php\n" );
+		file_put_contents( $config, (string) preg_replace( "#^require_once ABSPATH \\. 'wp-settings\\.php';#m", "require __DIR__ . '/mw-secrets.php';\nrequire_once ABSPATH . 'wp-settings.php';", $was, 1 ) );
+		$this->assertStringContainsString( "__DIR__ . '/mw-secrets.php'", (string) file_get_contents( $config ) );
+		$backup = $this->backup();
+		file_put_contents( $secrets, "<?php // the host's, written after the backup\n" );
+		file_put_contents( ABSPATH . '.env', "A=1\n" );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertSame( "<?php // the host's, written after the backup\n", file_get_contents( $secrets ), 'what wp-config.php includes is never touched' );
+		$this->assertFileExists( ABSPATH . '.env' );
+	}
+
 	public function test_a_database_a_restore_couldnt_put_back_exactly_is_refused_before_maintenance_with_nothing_changed(): void {
 		global $wpdb;
 		$backup = $this->backup();

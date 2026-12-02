@@ -106,6 +106,22 @@ final class RestoreTest extends TestCase {
 		$this->assertFalse( $s['followed'], 'an included file may set what isn\'t here' );
 	}
 
+	public function test_with_wp_config_one_level_up_the_files_a_restore_never_touches_are_found_wherever_they_sit(): void {
+		$site = sys_get_temp_dir() . '/mw-rst-config-' . bin2hex( random_bytes( 4 ) );
+		mkdir( "{$site}/html/wp-includes", 0755, true );
+		file_put_contents( "{$site}/wp-config.php", "<?php\nrequire __DIR__ . '/html/mw-secrets.php';\ninclude_once dirname( __FILE__ ) . '/keys.php';\nrequire ABSPATH . 'extra.php';\nrequire_once ABSPATH . 'wp-settings.php';\nrequire \$dynamic;\n" );
+		$real = realpath( $site );
+		try {
+			$got = \ManagedWord\Plugin\Restore\Run::kept_files( "{$site}/html/" );
+			foreach ( array( "{$real}/html/wp-config.php", "{$real}/html/.env", "{$real}/wp-config.php", "{$real}/.env", "{$real}/html/mw-secrets.php", "{$real}/keys.php", "{$real}/html/extra.php", "{$real}/html/.maintenance" ) as $want ) {
+				$this->assertContains( $want, $got );
+			}
+			$this->assertNotContains( "{$real}/html/wp-settings.php", $got, "WordPress's own loader is the backup's to restore" );
+		} finally {
+			exec( 'rm -rf ' . escapeshellarg( $site ) );
+		}
+	}
+
 	public function test_db_host_is_read_as_wpdb_reads_it(): void {
 		$this->assertSame( array( 'db', 3307, null, false ), Export::host( 'db:3307' ) );
 		$this->assertSame( array( 'localhost', null, '/tmp/mysql.sock', false ), Export::host( 'localhost:/tmp/mysql.sock' ) );
