@@ -187,6 +187,22 @@ final class RestorePoint {
 		return array( $sql, $keys );
 	}
 
+	/**
+	 * How a constraint given a working name is dropped, by what it is and the database it's on: a foreign key by DROP
+	 * FOREIGN KEY; a check by DROP CHECK on MySQL 8.0.16 to 8.0.18 (DROP CONSTRAINT came in 8.0.19), and by DROP
+	 * CONSTRAINT on MariaDB and later MySQL. $version is the server's own (SELECT VERSION()).
+	 */
+	public static function drop_constraint( string $table, string $working, string $definition, string $version ): string {
+		if ( preg_match( '/^CONSTRAINT `(?:[^`]|``)+` FOREIGN KEY /', $definition ) ) {
+			$drop = 'DROP FOREIGN KEY';
+		} elseif ( ! str_contains( strtolower( $version ), 'mariadb' ) && preg_match( '/^(\d+\.\d+\.\d+)/', $version, $m ) && version_compare( $m[1], '8.0.19', '<' ) ) {
+			$drop = 'DROP CHECK';
+		} else {
+			$drop = 'DROP CONSTRAINT';
+		}
+		return 'ALTER TABLE ' . Sql::name( $table ) . " {$drop} " . Sql::name( $working );
+	}
+
 	/** Whether a table is this install's and not the plugin's own (nor another install's sharing the database). */
 	private function ours( \mysqli $db, string $t ): bool {
 		$this->others ??= ( new Export( $db, $this->prefix ) )->other_installs();
@@ -368,10 +384,11 @@ final class RestorePoint {
 		foreach ( $old as $o ) {
 			$q( 'DROP TABLE ' . Sql::name( $o ) );
 		}
+		$res     = $db->query( 'SELECT VERSION()' );
+		$version = false === $res ? '' : (string) $res->fetch_row()[0];
 		foreach ( $keys as $t => $defs ) { // each constraint its own name again (a foreign key pointing where the dump said)
 			foreach ( $defs as $working => $own_def ) {
-				$fk = (bool) preg_match( '/^CONSTRAINT `(?:[^`]|``)+` FOREIGN KEY /', $own_def );
-				$q( 'ALTER TABLE ' . Sql::name( $t ) . ( $fk ? ' DROP FOREIGN KEY ' : ' DROP CONSTRAINT ' ) . Sql::name( $working ) );
+				$q( self::drop_constraint( $t, $working, $own_def, $version ) );
 				$q( 'ALTER TABLE ' . Sql::name( $t ) . ' ADD ' . $own_def );
 			}
 		}

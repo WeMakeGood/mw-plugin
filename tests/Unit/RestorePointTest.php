@@ -25,4 +25,20 @@ final class RestorePointTest extends TestCase {
 		$this->assertStringNotContainsString( 'wp_child_ibfk_1', $sql );
 		$this->assertStringNotContainsString( 'wp_child_chk_1', $sql );
 	}
+
+	public function test_a_check_is_dropped_as_the_database_names_it(): void {
+		foreach ( array(
+			'8.0.16'                 => 'DROP CHECK',
+			'8.0.18-log'             => 'DROP CHECK',
+			'8.0.19'                 => 'DROP CONSTRAINT',
+			'8.4.3'                  => 'DROP CONSTRAINT',
+			'9.1.0'                  => 'DROP CONSTRAINT',
+			'10.6.12-MariaDB'        => 'DROP CONSTRAINT',
+			'12.3.4-MariaDB-ubu2404' => 'DROP CONSTRAINT',
+			'5.5.5-10.11.6-MariaDB'  => 'DROP CONSTRAINT',
+		) as $version => $drop ) {
+			$this->assertSame( "ALTER TABLE `wp_t` {$drop} `mwr_1`", RestorePoint::drop_constraint( 'wp_t', 'mwr_1', 'CONSTRAINT `c` CHECK ((`p` > 0))', $version ), $version );
+		}
+		$this->assertSame( 'ALTER TABLE `wp_t` DROP FOREIGN KEY `mwr_1`', RestorePoint::drop_constraint( 'wp_t', 'mwr_1', 'CONSTRAINT `c` FOREIGN KEY (`p`) REFERENCES `wp_p` (`id`)', '8.0.16' ) );
+	}
 }
