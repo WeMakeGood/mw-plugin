@@ -33,7 +33,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `MW_PLUGIN_STREAM` so it's let through; the plugin's two REST routes only through core's `index.php`, and only when WordPress parses them as those routes; WordPress's own `wp_installing()` bypasses, `wp-activate.php` and `wp-admin/upgrade.php`, are accepted), checks the site before anything changes (`Checks`), takes a restore point
   (`RestorePoint`: the pull's export, read back by `Statements`), swaps the code, runs the migration in fresh requests
   (`Migrate`, as an administrator through a session of its own), checks again, and rolls back to the restore point if
-  anything fails; `Recovery` rolls back one that stopped, in whatever request finds it, with PHP's time limit lifted
+  anything fails; `Recovery` rolls back one that stopped, but only while its maintenance is still in force (once it
+  has lapsed, visitors may have written: the update is held for a person, state `held`, named in `blocked_by`, and
+  nothing else is applied until a person clears it); the database is restored at most once per update (step
+  `restored`). Recovery runs in whatever request finds it, with PHP's time limit lifted
   and the client's leaving ignored (PHP-FPM's `request_terminate_timeout` can't be lifted from PHP: a rollback cut
   off by it is taken up again by Recovery once its lease runs out). The update's own requests go to the site's own address through the Requests library itself, never WordPress's
   HTTP API (no plugin's hook sees their pass or cookie); the filter `mw_update_loopback` sends them elsewhere (tests, a

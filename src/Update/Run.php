@@ -48,8 +48,15 @@ use ManagedWord\Plugin\Release\Store;
 
 final class Run {
 
-	/** Steps after which the site's code has (perhaps) been swapped, so a rollback restores the database too. */
-	const SWAPPED = array( 'swapping', 'migrating', 'checking' );
+	/**
+	 * Steps after which the site's code has (perhaps) been swapped: a rollback restores the database too, but never once
+	 * the record says restored (the restore point's tables went in, durably noted the moment they did): restoring it
+	 * again would undo whatever was written since.
+	 */
+	const SWAPPED = array( 'swapping', 'migrating', 'checking', 'restored' );
+
+	/** Seconds after the file's last change that WordPress still honours a .maintenance (wp_is_maintenance_mode()). */
+	const MAINTENANCE_LIFE = 600;
 
 	private Apply $apply;
 	private Maintenance $maintenance;
@@ -226,13 +233,50 @@ final class Run {
 		}
 	}
 
-	/** Recovery's: rolls back an update that stopped. Returns its state, or '' when the rollback failed. */
+	/**
+	 * Recovery's: rolls back an update that stopped, and returns its state ('' when the rollback failed). The database
+	 * is restored only while the update's own maintenance is still in force: once WordPress no longer honours it,
+	 * visitors may have written since, so an update whose code was swapped is left exactly as it's found and held for a
+	 * person (state held, code maintenance_lapsed): it stays named (blocked_by), and nothing else is applied until a
+	 * person has dealt with it.
+	 */
 	public function recover(): string {
+		$step = (string) ( $this->store->release( $this->id )['step'] ?? '' );
+		if ( in_array( $step, self::SWAPPED, true ) && ! self::in_force( $this->id ) ) {
+			return $this->hold();
+		}
 		try {
 			return $this->rollback( 'stopped', 'The update stopped before it finished (its process ended, or it lost the site\'s lease).', null, null, true );
 		} finally {
 			$this->end_admin();
 		}
+	}
+
+	/** Whether this update's maintenance is in force now: our .maintenance, naming it, and not past WordPress's ten minutes. */
+	public static function in_force( string $id ): bool {
+		if ( Maintenance::current() !== $id ) {
+			return false;
+		}
+		clearstatcache( true, Maintenance::path() );
+		$at = @filemtime( Maintenance::path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return false !== $at && time() - $at < self::MAINTENANCE_LIFE;
+	}
+
+	/** The update left as it's found, held for a person: recorded, its lapsed maintenance removed, the lease given up. */
+	private function hold(): string {
+		Changes::raise();
+		$ok = Releases::finish( $this->store, $this->id, 'reversing', array(
+			'state'     => 'held',
+			'code'      => 'maintenance_lapsed',
+			'why'       => "The update stopped part-way after its code was swapped, and its maintenance ended before it could be rolled back: visitors may have written since, so nothing was put back, and the site is as the update left it. A person handles it; no other release or update is applied until then.",
+			'pass_hash' => null,
+		), $this->holder );
+		try {
+			Maintenance::remove( $this->id ); // WordPress no longer honours it anyway
+		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+		}
+		$this->lease->release( $this->holder ); // still named active (Releases::ACTIVE): blocked_by says so
+		return $ok ? 'held' : '';
 	}
 
 	/** The update's administrator session ended (Loopback::admin). */
@@ -270,7 +314,9 @@ final class Run {
 			}
 			$n = $this->apply->reverse(); // code folders and files back as they were (PHP's compiled code reset)
 			if ( $swapped ) {
-				$this->point->restore( fn() => $this->tick_rollback() );
+				if ( 'restored' !== $step ) {
+					$this->point->restore( fn() => $this->tick_rollback(), fn() => $this->set( array( 'step' => 'restored' ), $from ) );
+				}
 				wp_cache_flush(); // what this process (and any object cache) held is from before the restore
 			}
 			Files::opcache();
@@ -305,7 +351,7 @@ final class Run {
 				'checks'    => $done ? Out::json( $done ) : null,
 			) + ( $swapped ? array( 'outcome' => 'rolled_back' ) : array() ), $this->holder );
 		} catch ( \Throwable $e ) {
-			return ''; // not recorded: still active, and in maintenance, for Recovery to finish (rolling back again does no harm)
+			return ''; // not recorded: still active, and in maintenance, for Recovery to finish (its database restored already, it won't be again)
 		}
 		if ( ! $ok ) {
 			return ''; // another process has the update now: it's that one's to finish

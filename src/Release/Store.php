@@ -279,7 +279,7 @@ final class Store {
 	/** Releases made before a time, and not applying or reversing now. @return string[] */
 	public function older_than( string $when ): array {
 		$ids = array();
-		foreach ( $this->db->all( 'SELECT release_id FROM `' . $this->list_table() . '` WHERE created < ' . $this->db->str( $when ) . " AND state NOT IN ('applying', 'reversing')" ) as $r ) {
+		foreach ( $this->db->all( 'SELECT release_id FROM `' . $this->list_table() . '` WHERE created < ' . $this->db->str( $when ) . " AND state NOT IN ('applying', 'reversing', 'held')" ) as $r ) {
 			$ids[] = (string) $r['release_id'];
 		}
 		// Reservations made for a release that was never created.

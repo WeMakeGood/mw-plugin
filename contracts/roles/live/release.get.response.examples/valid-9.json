@@ -1,0 +1,26 @@
+{
+	"release": "upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ",
+	"state": "held",
+	"kind": "update",
+	"created": "2026-12-01T18:00:00+00:00",
+	"finished": "2026-12-01T18:20:00+00:00",
+	"code": "maintenance_lapsed",
+	"passes": false,
+	"why": "The update stopped part-way after its code was swapped, and its maintenance ended before it could be rolled back: visitors may have written since, so nothing was put back. A person handles it.",
+	"items": [
+		{
+			"kind": "plugin",
+			"slug": "redirection",
+			"from": "5.10.0",
+			"to": "5.10.1"
+		}
+	],
+	"changes": [
+		{
+			"n": 1,
+			"kind": "code",
+			"target": "content:plugins/redirection",
+			"state": "applied"
+		}
+	]
+}

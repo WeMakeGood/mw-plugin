@@ -61,7 +61,7 @@ final class Updates {
 			$holder = Lease::holder( $id );
 			$lease->take( $holder, 'update.apply', Apply::LEASE, time() ); // busy, while anything else holds it: before the preflight's trial tables
 			$other = get_option( Releases::ACTIVE );
-			if ( is_string( $other ) && $other !== $id && preg_match( Releases::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
+			if ( is_string( $other ) && $other !== $id && preg_match( Releases::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 				$lease->release( $holder );
 				$blocked = Releases::blocked_by( $store );
 				throw new Refusal( 'busy', 'Another release or update stopped part-way here, and is reversed first (the next time the plugin runs).', null === $blocked ? array() : array( 'blocked_by' => $blocked ) );

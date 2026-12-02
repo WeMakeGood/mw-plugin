@@ -584,34 +584,78 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assert_ended( $id );
 	}
 
-	public function test_a_visitor_whose_request_rolls_back_a_stopped_update_gets_maintenance_not_the_new_code(): void {
-		$code = OwnCode::hash( $this->folder )['hash'];
-		$id   = $this->plugin_update( 2 );
+	/** Stops an update after its migration, as if its process died; its lease run out. */
+	private function stopped_update( int $to = 2 ): string {
+		$id = $this->plugin_update( $to );
 		add_action( 'mw_update_migrated', static function (): void {
 			throw new Failure( 'lease_lost', 'The test: the process is gone.' );
 		} );
 		$this->ok( 'update.apply', array( 'release' => $id ) );
 		remove_all_actions( 'mw_update_migrated' );
-		// Its lease has run out, and so has the maintenance WordPress honours: the next request is a visitor's.
 		$held = Lease::wordpress()->held( time() );
 		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
-		touch( Maintenance::path(), time() - 601 );
-		$mu = WPMU_PLUGIN_DIR . '/mw-test-loopback.php'; // the web server reaches itself at localhost, for the rollback's checks
-		wp_mkdir_p( WPMU_PLUGIN_DIR );
-		file_put_contents( $mu, "<?php\nadd_filter( 'mw_update_loopback', static fn( array \$to ): array => array( 'url' => 'http://localhost' . substr( \$to['url'], strlen( " . var_export( self::origin(), true ) . " ) ), 'headers' => \$to['headers'] + array( 'Host' => " . var_export( substr( self::origin(), strpos( self::origin(), '//' ) + 2 ), true ) . " ) ) );\n" );
+		return $id;
+	}
+
+	/** A must-use plugin sending the web server's own update requests to itself (it can't reach localhost:8888). */
+	private function self_loopback(): string {
+		return $this->mu( 'loopback', "add_filter( 'mw_update_loopback', static fn( array \$to ): array => array( 'url' => 'http://localhost' . substr( \$to['url'], strlen( " . var_export( self::origin(), true ) . " ) ), 'headers' => \$to['headers'] + array( 'Host' => " . var_export( substr( self::origin(), strpos( self::origin(), '//' ) + 2 ), true ) . " ) ) );" );
+	}
+
+	public function test_a_stopped_update_whose_maintenance_has_lapsed_is_held_for_a_person_with_nothing_put_back(): void {
+		global $wpdb;
+		$new = '';
+		$id  = $this->stopped_update();
+		$new = OwnCode::hash( $this->folder )['hash'];
+		touch( Maintenance::path(), time() - 601 ); // WordPress no longer honours it: visitors may have written since
+		$this->get( '/' ); // a visitor's request finds the update stopped
+		$got = $this->report( $id );
+		$this->assertSame( array( 'held', 'maintenance_lapsed', false ), array( $got['state'], $got['code'] ?? null, $got['passes'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringNotContainsString( ABSPATH, $got['why'] );
+		$this->assertSame( $new, OwnCode::hash( $this->folder )['hash'], 'its code left as it was found' );
+		wp_cache_flush();
+		$this->assertSame( '2', get_option( 'mw_test_upd_db' ), 'and the database: nothing restored' );
+		$this->assertSame( 'migrated', $this->db()->query( "SELECT note FROM {$wpdb->prefix}mw_test_upd" )->fetch_row()[0] ?? null );
+		$this->assertSame( $id, $got['blocked_by']['release'] ?? null, 'named in blocked_by, so Staging alerts our team' );
+		clearstatcache();
+		$this->assertFileDoesNotExist( Maintenance::path(), 'its lapsed maintenance is gone' );
+		$this->assertSame( 200, $this->get( '/' )[0] );
+		$this->assertSame( '', Recovery::run(), 'and Recovery leaves it alone' );
+		[ $status, $no ] = $this->op( 'update.apply', array( 'release' => $this->plugin_update( 3 ) ) );
+		$this->assertSame( array( 409, 'busy', $id ), array( $status, $no['refused'] ?? null, $no['blocked_by']['release'] ?? null ), 'later updates wait for a person: ' . wp_json_encode( $no ) );
+	}
+
+	public function test_a_signed_request_in_maintenance_rolls_back_a_stopped_update_and_ends_there(): void {
+		$code = OwnCode::hash( $this->folder )['hash'];
+		$id   = $this->stopped_update();
+		$mu   = $this->self_loopback();
 		try {
-			$r = wp_remote_get( 'http://wordpress/', array( 'headers' => array( 'Host' => substr( self::origin(), strpos( self::origin(), '//' ) + 2 ) ), 'redirection' => 0, 'timeout' => 120 ) );
+			[ $status ] = $this->signed( 'release.get', array( 'release' => $id ) ); // Staging's polling, let through maintenance
 		} finally {
 			unlink( $mu );
 		}
-		$this->assertSame( 503, (int) wp_remote_retrieve_response_code( $r ), 'the request that rolled it back ends there: ' . substr( (string) wp_remote_retrieve_body( $r ), 0, 300 ) );
-		$this->assertNotEmpty( wp_remote_retrieve_header( $r, 'retry-after' ) );
+		$this->assertSame( 503, $status, 'the request that rolled it back goes no further' );
 		$got = $this->report( $id );
 		$this->assertSame( array( 'reversed', 'rolled_back' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
 		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
 		$this->assert_ended( $id );
-		sleep( 3 );
-		$this->assertSame( 200, $this->get( '/' )[0], 'and the next visitor gets the site' );
+	}
+
+	public function test_an_update_restores_its_database_at_most_once(): void {
+		$id = $this->plugin_update( 3 );
+		add_action( 'mw_update_reversed', static function (): void {
+			update_option( 'mw_test_after_restore', 'kept' ); // written after the restore
+			throw new Failure( 'lease_lost', 'The test: the rollback\'s process is gone after its restore.' );
+		}, 1 );
+		$this->ok( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_reversed' );
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
+		$this->assertSame( 'reversed', Recovery::run(), 'Recovery finishes the rollback (its maintenance still in force)' );
+		wp_cache_flush();
+		$this->assertSame( 'kept', get_option( 'mw_test_after_restore' ), 'without restoring the database a second time' );
+		delete_option( 'mw_test_after_restore' );
+		$this->assert_ended( $id );
 	}
 
 	public function test_a_command_that_rolls_back_a_stopped_update_ends_before_init_with_an_error(): void {
@@ -624,8 +668,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		remove_all_actions( 'mw_update_migrated' );
 		$held = Lease::wordpress()->held( time() );
 		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
-		touch( Maintenance::path(), time() - 601 );
-		$init = WP_CONTENT_DIR . '/mw-test-init.txt';
+		$init = WP_CONTENT_DIR . '/mw-test-init.txt'; // its maintenance in force: WP-CLI runs through it all the same
 		@unlink( $init );
 		$mus = array(
 			$this->mu( 'loopback', "add_filter( 'mw_update_loopback', static fn( array \$to ): array => array( 'url' => 'http://wordpress' . substr( \$to['url'], strlen( " . var_export( self::origin(), true ) . " ) ), 'headers' => \$to['headers'] + array( 'Host' => " . var_export( substr( self::origin(), strpos( self::origin(), '//' ) + 2 ), true ) . " ) ) );" ),

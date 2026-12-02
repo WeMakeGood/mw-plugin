@@ -220,13 +220,13 @@ final class RestorePoint {
 	 *
 	 * @return array{tables: int, statements: int, dropped: int}
 	 */
-	public function restore( ?\Closure $tick = null ): array {
+	public function restore( ?\Closure $tick = null, ?\Closure $swapped = null ): array {
 		if ( ! $this->exists() ) {
 			throw new Failure( 'internal', 'The restore point is gone, so the database could not be put back.' );
 		}
 		$db = Export::connect();
 		try {
-			return $this->load( $db, $tick );
+			return $this->load( $db, $tick, $swapped );
 		} catch ( \Throwable $e ) {
 			try {
 				$this->clear( $db, false ); // this restore's working tables, never the site's: its reason is the one that counts
@@ -260,7 +260,8 @@ final class RestorePoint {
 		}
 	}
 
-	private function load( \mysqli $db, ?\Closure $tick ): array {
+	/** @param ?\Closure $swapped Called the moment the restore point's tables are in place (the RENAME done). */
+	private function load( \mysqli $db, ?\Closure $tick, ?\Closure $swapped = null ): array {
 		$q = static function ( string $sql ) use ( $db ): void {
 			if ( false === $db->query( $sql ) ) {
 				throw new Failure( 'database', 'Putting the database back failed: ' . $db->error );
@@ -356,6 +357,9 @@ final class RestorePoint {
 		}
 		$q( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
 		$q( 'RENAME TABLE ' . implode( ', ', $pairs ) ); // every table at once
+		if ( null !== $swapped ) {
+			$swapped(); // the database is the restore point's now
+		}
 		foreach ( $old as $o ) {
 			$q( 'DROP TABLE ' . Sql::name( $o ) );
 		}

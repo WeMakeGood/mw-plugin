@@ -22,7 +22,8 @@
 				"failed",
 				"reversing",
 				"reversed",
-				"partly_reversed"
+				"partly_reversed",
+				"held"
 			]
 		},
 		"token": {

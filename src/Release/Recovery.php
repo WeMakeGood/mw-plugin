@@ -93,6 +93,10 @@ final class Recovery {
 			$db    = Db::open();
 			$store = new Store( $db, $wpdb->prefix );
 			$r     = $store->release( $id );
+			if ( null !== $r && 'held' === $r['state'] ) {
+				$lease->release( $holder );
+				return ''; // held for a person: left as it is, still named
+			}
 			if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
 				delete_option( Releases::ACTIVE );
 				$lease->release( $holder );

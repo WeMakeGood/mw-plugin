@@ -645,7 +645,7 @@ final class Releases {
 			$holder = Lease::holder( $id );
 			$lease->take( $holder, 'release.apply', Apply::LEASE, time() ); // busy, while anything else holds it; before the long checks
 			$other = get_option( self::ACTIVE );
-			if ( is_string( $other ) && $other !== $id && preg_match( self::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
+			if ( is_string( $other ) && $other !== $id && preg_match( self::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 				$lease->release( $holder );
 				$blocked = self::blocked_by( $store );
 				throw new Refusal( 'busy', 'Another release stopped part-way here, and is reversed first (the next time the plugin runs).', null === $blocked ? array() : array( 'blocked_by' => $blocked ) );
@@ -797,7 +797,7 @@ final class Releases {
 			return self::with( static fn( Db $db, Store $s ): ?array => self::blocked_by( $s ) );
 		}
 		$r = $store->release( $id );
-		if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
+		if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing', 'held' ), true ) ) {
 			return null;
 		}
 		$why = (string) ( $r['why'] ?? '' );
@@ -851,7 +851,7 @@ final class Releases {
 			$n = 0;
 			foreach ( $store->older_than( gmdate( 'Y-m-d H:i:s', time() - $keep ) ) as $id ) {
 				$r = $store->release( $id );
-				if ( preg_match( self::ID_RE, $id ) && ! in_array( $r['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
+				if ( preg_match( self::ID_RE, $id ) && ! in_array( $r['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 					self::remove_beside( $store, $id );
 					$store->remove( $id );
 					PrivateDir::remove_tree( self::dir( $id, false ) );
@@ -865,7 +865,7 @@ final class Releases {
 				}
 			}
 			// An update's restore point is kept only while it's applying or rolling back: once it has ended, it's gone.
-			foreach ( $db->all( 'SELECT release_id FROM `' . $store->list_table() . "` WHERE kind = 'update' AND state NOT IN ('applying', 'reversing')" ) as $r ) {
+			foreach ( $db->all( 'SELECT release_id FROM `' . $store->list_table() . "` WHERE kind = 'update' AND state NOT IN ('applying', 'reversing', 'held')" ) as $r ) { // a held update's is kept for the person
 				$id = (string) $r['release_id'];
 				if ( preg_match( self::ID_RE, $id ) ) {
 					( new RestorePoint( self::dir( $id, false ), $GLOBALS['wpdb']->prefix ) )->remove();
