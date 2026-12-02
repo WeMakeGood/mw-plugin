@@ -228,6 +228,12 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertSame( 'queue', $this->of( 'option:mw_test_queue_wrote' )[0]['actor_type'] );
 		$this->assertSame( 'visitor', $this->of( 'option:mw_test_after_queue' )[0]['actor_type'], 'after the job, the request is its own again' );
 		$this->assertSame( 'visitor', $this->of( 'option:mw_test_after_failed' )[0]['actor_type'], 'a failed job ends too' );
+		do_action( 'action_scheduler_before_process_queue' );
+		update_option( 'mw_test_queue_batch', 1 ); // the queue runner's own work between its actions (claiming, cleaning up)
+		do_action( 'action_scheduler_after_process_queue' );
+		update_option( 'mw_test_after_batch', 1 );
+		$this->assertSame( 'queue', $this->of( 'option:mw_test_queue_batch' )[0]['actor_type'] );
+		$this->assertSame( 'visitor', $this->of( 'option:mw_test_after_batch' )[0]['actor_type'] );
 	}
 
 	public function test_a_write_through_wp_cli_is_the_command_lines(): void {

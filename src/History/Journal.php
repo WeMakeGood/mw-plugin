@@ -67,7 +67,7 @@ final class Journal {
 		return $GLOBALS['wpdb']->prefix . self::TABLE;
 	}
 
-	/** Action Scheduler's actions, counted in and out: what's written meanwhile is the queue's. */
+	/** Action Scheduler's actions and its runner's batches, counted in and out: what's written meanwhile is the queue's. */
 	public static function register(): void {
 		add_action( 'action_scheduler_before_execute', static function (): void {
 			++self::$queue;
@@ -77,6 +77,11 @@ final class Journal {
 		};
 		add_action( 'action_scheduler_after_execute', $out, PHP_INT_MAX );
 		add_action( 'action_scheduler_failed_execution', $out, PHP_INT_MAX );
+		// The queue runner's batch: what it writes between actions (claims, logs, clean-up) is the queue's too.
+		add_action( 'action_scheduler_before_process_queue', static function (): void {
+			++self::$queue;
+		}, 0 );
+		add_action( 'action_scheduler_after_process_queue', $out, PHP_INT_MAX );
 	}
 
 	/* ------------------------------------------------------------------------------------------ who */
