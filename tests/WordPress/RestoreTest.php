@@ -479,6 +479,35 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assert_files( $backup );
 	}
 
+	public function test_another_wordpress_inside_a_root_and_the_config_file_with_a_env_beside_it_are_never_pulled_or_touched(): void {
+		$other        = wp_upload_dir()['basedir'] . '/mw-other-site';
+		$this->made[] = $other;
+		mkdir( "{$other}/wp-includes", 0755, true );
+		file_put_contents( "{$other}/wp-load.php", "<?php\n" );
+		file_put_contents( "{$other}/index.php", "<?php // another site\n" );
+		$made   = Pull::create( array( 'level' => 'backup' ), $this->callers['backups']['key'], 'backups', false );
+		$dir    = Pull::dir( $made['pull'], false );
+		$m      = json_decode( (string) file_get_contents( "{$dir}/manifest.json" ), true );
+		$this->assertContains( 'uploads:mw-other-site/', $m['not_walked'] ?? array(), 'reported' );
+		$this->assertSame( 1, $m['files']['left_out']['not_walked'] ?? null );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'files/manifest', json_decode( (string) file_get_contents( "{$dir}/manifest.json" ) ) )['ok'] );
+		$this->assertStringNotContainsString( 'mw-other-site', (string) file_get_contents( "{$dir}/files.json" ), 'never pulled' );
+		$backup = Restorer::backup( $made['pull'], self::CAS );
+		// After the backup: the other site writes, and a .env appears beside wp-config.php.
+		file_put_contents( "{$other}/later.php", "<?php // written later\n" );
+		$env                = ABSPATH . '.env';
+		$this->made[]       = $env;
+		file_put_contents( $env, "SECRET=1\n" );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertFileExists( "{$other}/later.php", 'another site inside a root is never touched' );
+		$this->assertFileExists( "{$other}/index.php" );
+		$this->assertFileExists( $env, 'a .env beside wp-config.php is never touched' );
+		$this->assertFileExists( ABSPATH . 'wp-config.php' );
+	}
+
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
 		$backup = $this->backup();
 		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';

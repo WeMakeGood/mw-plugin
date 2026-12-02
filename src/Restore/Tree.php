@@ -12,9 +12,10 @@
  * Something in the way (a file where a folder goes, a folder where a file goes) is removed first.
  *
  * Never touched, neither written nor removed, and never walked into: the plugin's own folder; its private folder (and
- * any folder named as one); another root inside this one (walked as itself); in WordPress's folder, wp-config.php (it
- * holds this host's database settings and keys, which a backup's could only get wrong) and the maintenance files the
- * restore itself is writing (.maintenance, .mw-maintenance); a restore's own hidden files; what the manifest's
+ * any folder named as one); another root inside this one (walked as itself); wp-config.php wherever WordPress finds
+ * it (Pull\Config::file()) and a .env beside it (they hold this host's database settings and keys, which a backup's
+ * could only get wrong), and the maintenance files the restore itself is writing (.maintenance, .mw-maintenance); a folder holding another WordPress or on another device
+ * than the root (FileList::apart: the pull never lists one); a restore's own hidden files; what the manifest's
  * leave_alone matches (what the backup's pull left out, so never held); and links: a link is never followed, nor
  * removed, unless the list holds a file at its very path (the link is then replaced by the file). Everything else
  * (.htaccess, drop-ins, mu-plugins, WordPress's own files) is the site's, and made as the backup held it.
@@ -31,8 +32,8 @@ use ManagedWord\Plugin\Release\Manifest;
 
 final class Tree {
 
-	/** WordPress's own top-level files a restore never touches. */
-	const KEPT_TOP = '#^(wp-config\.php|\.maintenance|\.mw-maintenance|\.mw-maintenance-[0-9a-f]+\.tmp)$#D';
+	/** Maintenance's own hidden files as it writes them (Update\Maintenance::put), beside .maintenance. */
+	const MAINTENANCE_TMP = '#^\.mw-maintenance-[0-9a-f]+\.tmp$#D';
 
 	/** A restore's own hidden files. */
 	const OWN_RE = '#^\.mw-restore-[0-9a-f]+\.tmp$#D';
@@ -44,6 +45,9 @@ final class Tree {
 	/** Folders walked (device and inode), so a folder reached twice (a bind mount looping back) is walked once. */
 	private array $seen = array();
 
+	/** The root's own stat (its device), looked at once. @var array|false|null */
+	private $root_stat = null;
+
 	/** The path being made now, for a failure's record. */
 	private string $at = '';
 
@@ -54,7 +58,8 @@ final class Tree {
 	 * @param string   $root     The root's real folder.
 	 * @param string[] $kept     Absolute folders never touched (the plugin's, the private folder, roots inside this one).
 	 * @param array    $patterns leave_alone's patterns for this root, as FileList::match takes them.
-	 * @param bool     $top      Whether this root is WordPress's folder (KEPT_TOP applies at its top).
+	 * @param string[] $files    Absolute files never touched, wherever they sit: wp-config.php (Pull\Config::file()) and a
+	 *                           .env beside it, and the restore's own maintenance files (.maintenance, .mw-maintenance).
 	 * @param \Closure $tick     Called often, so a long walk keeps the lease (and stops once it's lost).
 	 * @param ?string  $cursor   Where an earlier walk of this root got to: the key (Lists::entry) of the last entry it
 	 *                           made. Everything up to it is passed over, neither read nor written: it was done.
@@ -69,7 +74,7 @@ final class Tree {
 		private Units $units,
 		private array $kept,
 		private array $patterns,
-		private bool $top,
+		private array $files,
 		private \Closure $tick,
 		private ?string $cursor = null,
 		private ?\Closure $done = null
@@ -140,11 +145,18 @@ final class Tree {
 	/** Whether a path is one the restore never touches (see the top). */
 	private function kept( string $p, bool $dir ): bool {
 		$base = basename( $p );
-		if ( preg_match( self::OWN_RE, $base ) || ( $this->top && ! str_contains( $p, '/' ) && preg_match( self::KEPT_TOP, $p ) ) ) {
+		$abs  = $this->abs( $p );
+		if ( preg_match( self::OWN_RE, $base ) || in_array( $abs, $this->files, true ) || ( preg_match( self::MAINTENANCE_TMP, $base ) && in_array( dirname( $abs ) . '/.maintenance', $this->files, true ) ) ) {
 			return true;
 		}
-		if ( $dir && ( in_array( $this->abs( $p ), $this->kept, true ) || preg_match( FileList::PRIVATE_RE, $base ) ) ) {
+		if ( $dir && ( in_array( $abs, $this->kept, true ) || preg_match( FileList::PRIVATE_RE, $base ) ) ) {
 			return true;
+		}
+		if ( $dir ) {
+			$st = @lstat( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( false !== $st && 0040000 === ( $st['mode'] & 0170000 ) && FileList::apart( $abs, $st, $this->root_stat ??= @stat( $this->root ) ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				return true; // another WordPress, or another device: never the backup's to make
+			}
 		}
 		return null !== FileList::match( $this->patterns, $p, $dir );
 	}

@@ -72,7 +72,7 @@ $measure( 'its units written (one transaction):', static function () use ( $st, 
 	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( "UPDATE {$GLOBALS['wpdb']->prefix}mw_release_units SET have = size, complete = 1 WHERE release_id = %s AND f % 100 = 0", $id ) );
 } );
 $measure( 'the root made exactly its list:', static function () use ( $st, $id, $base ): void {
-	( new Tree( 'content', "{$base}/root", "{$base}/list", 6, "{$base}/in", new Units( $st, $id, 6 ), array(), array(), false, static function (): void {} ) )->sync();
+	( new Tree( 'content', "{$base}/root", "{$base}/list", 6, "{$base}/in", new Units( $st, $id, 6 ), array(), array(), array(), static function (): void {} ) )->sync();
 } );
 $left = (int) trim( (string) shell_exec( 'find ' . escapeshellarg( "{$base}/root" ) . ' -type f | wc -l' ) );
 $bad  = (int) trim( (string) shell_exec( 'grep -rl differs ' . escapeshellarg( "{$base}/root" ) . ' | wc -l' ) );

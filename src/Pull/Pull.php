@@ -370,7 +370,7 @@ final class Pull {
 			}
 			$private = array( PrivateDir::path( false ) );
 			$plan    = Layout::plan( $roots, $private[0] );
-			[ $list, $skipped, $bytes, $unmatched, $unread ] = FileList::walk( $plan['walk'], (array) ( $args['leave_out_files'] ?? array() ), $private, $tick );
+			[ $list, $skipped, $bytes, $unmatched, $unread, $not_walked ] = FileList::walk( $plan['walk'], (array) ( $args['leave_out_files'] ?? array() ), $private, $tick );
 			foreach ( $unread as $role => $why ) {
 				$plan['manifest'][ $role ] = array( 'unreadable' => $why ); // never read as an empty root
 			}
@@ -402,6 +402,7 @@ final class Pull {
 				'leave_out_files'           => array_values( (array) ( $args['leave_out_files'] ?? array() ) ),
 				'leave_out_files_unmatched' => $unmatched,
 				'files'                     => array( 'count' => count( $list ), 'bytes' => $bytes, 'left_out' => (object) $skipped ),
+				'not_walked'                => array_values( array_map( array( FileList::class, 'path' ), $not_walked ) ),
 				'own'                       => (object) $own,
 			);
 			Out::put( "{$dir}/manifest.json", Out::json( $manifest, JSON_PRETTY_PRINT ) );

@@ -43,7 +43,8 @@
 		"bytes": 412233019,
 		"left_out": {
 			"leave_out_files": 1,
-			"unreadable": 2
+			"unreadable": 2,
+			"not_walked": 1
 		}
 	},
 	"own": {
@@ -77,5 +78,8 @@
 	},
 	"leave_out_files_unmatched": [
 		"content:cache/"
+	],
+	"not_walked": [
+		"uploads:staging-copy/"
 	]
 }

@@ -7,7 +7,8 @@
  * A path that isn't valid UTF-8 (a file name in another encoding) is carried as {"base64": the path's bytes}.
  *
  * What's left out is the caller's to say, as glob patterns on a root (leave_out_files). The plugin itself leaves out
- * only its own private folder (and any folder named as one, wherever it is), symbolic links (a link can point anywhere
+ * only its own private folder (and any folder named as one, wherever it is), a folder holding another WordPress or on
+ * another device than its root (not_walked, each named in the manifest: apart()), symbolic links (a link can point anywhere
  * on the server, and is never followed), sockets, pipes and devices, and a root inside another (walked as itself). A
  * file or folder it can't read, or that goes away while it's read, is left out too; what can't be read is counted as
  * unreadable, and a folder with something unreadable in it is never listed as empty.
@@ -33,9 +34,10 @@ final class FileList {
 	 * @param array<string, array{path: string, skip: string[]}> $walk Layout::plan()['walk']
 	 * @param string[] $leave_out "root:glob" patterns from the caller.
 	 * @param string[] $private   Folders never listed (absolute): the private folder, wherever it is.
-	 * @return array{0: array<int, array>, 1: array<string,int>, 2: int, 3: string[], 4: array<string,string>}
+	 * @return array{0: array<int, array>, 1: array<string,int>, 2: int, 3: string[], 4: array<string,string>, 5: string[]}
 	 *         The entries, how many were left out by reason, the files' total size, the patterns that matched nothing,
-	 *         and each root that couldn't be read, with why.
+	 *         each root that couldn't be read, with why, and the folders not walked ("root:path/": another WordPress, or
+	 *         another device).
 	 */
 	public static function walk( array $walk, array $leave_out = array(), array $private = array(), ?\Closure $tick = null ): array {
 		$patterns = array();
@@ -52,9 +54,10 @@ final class FileList {
 		$bytes      = 0;
 		$out        = array();
 		$unreadable = array();
+		$not_walked = array();
 		foreach ( $walk as $role => $w ) {
 			$mine = array_filter( $patterns, static fn( $p ) => '*' === $p['root'] || $role === $p['root'] );
-			[ $entries, $size, $why ] = self::root( $role, $w['path'], $w['skip'], $mine, $private, $skipped, $matched, $tick );
+			[ $entries, $size, $why ] = self::root( $role, $w['path'], $w['skip'], $mine, $private, $skipped, $matched, $tick, $not_walked );
 			if ( null !== $why ) {
 				$unreadable[ $role ] = $why;
 			}
@@ -70,7 +73,7 @@ final class FileList {
 			}
 		}
 		self::unique( $out );
-		return array( $out, $skipped, $bytes, $unmatched, $unreadable );
+		return array( $out, $skipped, $bytes, $unmatched, $unreadable, $not_walked );
 	}
 
 	/**
@@ -84,7 +87,7 @@ final class FileList {
 	 *
 	 * @return array{0: array<int, array>, 1: int, 2: ?string} The entries, the files' size, and why the root couldn't be read.
 	 */
-	private static function root( string $role, string $root, array $skip, array $patterns, array $private, array &$skipped, array &$matched, ?\Closure $tick ): array {
+	private static function root( string $role, string $root, array $skip, array $patterns, array $private, array &$skipped, array &$matched, ?\Closure $tick, array &$not_walked = array() ): array {
 		$count   = static function ( string $why ) use ( &$skipped ): void {
 			$skipped[ $why ] = ( $skipped[ $why ] ?? 0 ) + 1;
 		};
@@ -147,6 +150,11 @@ final class FileList {
 						$count( 'private' );
 						continue;
 					}
+					if ( self::apart( $p, $st, $rst ) ) {
+						$count( 'not_walked' );
+						$not_walked[] = "{$role}:{$rel}/";
+						continue;
+					}
 					$m = self::match( $patterns, $rel, true );
 					if ( null !== $m ) {
 						$matched[ $m ] = true;
@@ -202,6 +210,20 @@ final class FileList {
 		}
 		ksort( $entries, SORT_STRING );
 		return array( array_values( $entries ), $bytes, null );
+	}
+
+	/**
+	 * Whether a folder inside a root is another's, never walked (nor restored into): another WordPress (its
+	 * wp-config.php, or its wp-load.php beside a wp-includes folder), or another device than its root's (a mount: a
+	 * network share, another disk). $st is the folder's lstat, $root its root's stat (false: unknown).
+	 *
+	 * @param array|false $root
+	 */
+	public static function apart( string $abs, array $st, $root ): bool {
+		if ( false !== $root && (int) $st['dev'] !== (int) $root['dev'] ) {
+			return true;
+		}
+		return @is_file( "{$abs}/wp-config.php" ) || ( @is_file( "{$abs}/wp-load.php" ) && @is_dir( "{$abs}/wp-includes" ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 	}
 
 	/**

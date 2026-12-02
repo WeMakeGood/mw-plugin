@@ -272,7 +272,7 @@ final class Run {
 
 	/**
 	 * What a root keeps (Tree's rules, as the walk and ready() apply them): its kept folders, leave_alone's patterns for
-	 * it, whether it's WordPress's folder; and kept(), the same test on a path from the list.
+	 * it, the files kept wherever they sit; and kept(), the same test on a path from the list.
 	 */
 	private function kept( string $role ): array {
 		$roots    = $this->roots();
@@ -291,27 +291,58 @@ final class Run {
 				$patterns[] = array( 'root' => $p[0], 'regex' => FileList::regex( $p[1] ), 'folder' => str_ends_with( $p[1], '/' ) );
 			}
 		}
-		$abs = rtrim( realpath( $this->env->abspath ) ?: $this->env->abspath, '/' );
-		$top = $root === $abs;
+		$files = self::kept_files( $this->env->abspath );
+		$rst   = @stat( $root ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$apart = array(); // folders looked at: another WordPress's, or another device's
 		return array(
 			'root'     => $root,
 			'folders'  => $kept,
 			'patterns' => $patterns,
-			'top'      => $top,
-			'kept'     => static function ( string $p, bool $dir ) use ( $root, $kept, $patterns, $top ): bool {
-				$base = basename( $p );
-				foreach ( explode( '/', $p ) as $i => $part ) { // a path under a kept folder is kept
-					$at = implode( '/', array_slice( explode( '/', $p ), 0, $i + 1 ) );
-					if ( in_array( "{$root}/{$at}", $kept, true ) || preg_match( FileList::PRIVATE_RE, $part ) && ( $dir || $at !== $p ) ) {
+			'files'    => $files,
+			'kept'     => static function ( string $p, bool $dir ) use ( $root, $kept, $patterns, $files, $rst, &$apart ): bool {
+				$base  = basename( $p );
+				$parts = explode( '/', $p );
+				foreach ( $parts as $i => $part ) { // a path under a kept folder is kept
+					$at     = implode( '/', array_slice( $parts, 0, $i + 1 ) );
+					$folder = $at !== $p || $dir;
+					if ( $folder && ( in_array( "{$root}/{$at}", $kept, true ) || preg_match( FileList::PRIVATE_RE, $part ) ) ) {
 						return true;
 					}
-					if ( null !== FileList::match( $patterns, $at, $at !== $p || $dir ) ) {
+					if ( null !== FileList::match( $patterns, $at, $folder ) ) {
 						return true;
+					}
+					if ( $folder ) {
+						if ( ! isset( $apart[ $at ] ) ) {
+							$st           = @lstat( "{$root}/{$at}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+							$apart[ $at ] = false !== $st && 0040000 === ( $st['mode'] & 0170000 ) && FileList::apart( "{$root}/{$at}", $st, $rst );
+							if ( count( $apart ) > 100000 ) {
+								$apart = array( $at => $apart[ $at ] ); // bounded: the list's order asks the newest next
+							}
+						}
+						if ( $apart[ $at ] ) {
+							return true;
+						}
 					}
 				}
-				return (bool) preg_match( Tree::OWN_RE, $base ) || ( $top && ! str_contains( $p, '/' ) && (bool) preg_match( Tree::KEPT_TOP, $p ) );
+				return (bool) preg_match( Tree::OWN_RE, $base ) || in_array( "{$root}/{$p}", $files, true ) || ( preg_match( Tree::MAINTENANCE_TMP, $base ) && in_array( dirname( "{$root}/{$p}" ) . '/.maintenance', $files, true ) );
 			},
 		);
+	}
+
+	/**
+	 * Files a restore never touches, wherever they sit: wp-config.php where WordPress finds it (and a .env beside it),
+	 * and the maintenance files it writes itself, by their real paths.
+	 *
+	 * @return string[]
+	 */
+	public static function kept_files( string $abspath ): array {
+		$abs   = rtrim( realpath( $abspath ) ?: $abspath, '/' );
+		$out   = array( "{$abs}/.maintenance", "{$abs}/" . Maintenance::PASS );
+		$found = \ManagedWord\Plugin\Pull\Config::file();
+		$cfg   = null === $found ? "{$abs}/wp-config.php" : ( realpath( $found ) ?: $found );
+		$out[] = $cfg;
+		$out[] = dirname( $cfg ) . '/.env';
+		return $out;
 	}
 
 	/** The work, from $step (where a stopped restore got to). */
@@ -358,7 +389,7 @@ final class Run {
 				$n      = Restores::LIST_UNIT[ $role ] + Restores::FILES;
 				$cursor = ( $this->progress['root'] ?? null ) === $role ? base64_decode( (string) ( $this->progress['key'] ?? '' ), true ) : null;
 				$this->tree_role = $role;
-				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['top'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ) );
+				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['files'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ) );
 				$this->tree->sync();
 				$this->tree     = null;
 				$this->progress = array_intersect_key( $this->progress, array( 'failed' => 1 ) );
