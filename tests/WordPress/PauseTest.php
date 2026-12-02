@@ -517,6 +517,15 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertSame( 200, $this->http( '/' )[0] );
 	}
 
+	/** WordPress 6.5 autoloads only 'yes' (6.6 added on and auto-on): the pause must be among them on both. */
+	public function test_the_pause_is_autoloaded_as_wordpress_6_5_reads_it(): void {
+		global $wpdb;
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		$this->assertSame( 'yes', $wpdb->get_var( $wpdb->prepare( "SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", Pause::OPTION ) ) );
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 900 ) );
+		$this->assertSame( 'yes', $wpdb->get_var( $wpdb->prepare( "SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", Pause::OPTION ) ), 'and stays so' );
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );

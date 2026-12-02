@@ -14,7 +14,8 @@
  * Hosting renews an ordinary pause while it waits for the domain to switch, then makes it moved and revokes the old
  * site's keys (key.delete), after which nothing can resume it.
  *
- * The pause is one option, OPTION (JSON: until, since, reason), autoloaded, so every request knows it without a query;
+ * The pause is one option, OPTION (JSON: until, since, reason), autoloaded ('yes': WordPress 6.5 loads only that; 6.6
+ * and later load it too), so every request knows it without a query;
  * what must not race (starting one, ending one) reads and writes it in the database itself. It never travels in a pull.
  *
  * While paused:
@@ -358,7 +359,7 @@ final class Pause {
 	private static function write( string $json, ?string $was ): void {
 		global $wpdb;
 		$n = null === $was
-			? $wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'on') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'on'", self::OPTION, $json ) )
+			? $wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'yes') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'yes'", self::OPTION, $json ) )
 			: $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $json, self::OPTION, $was ) );
 		self::forget();
 		if ( false === $n || ( self::stored( true )['json'] ?? null ) !== $json ) { // as written (an UPDATE to the same value changes no row)
