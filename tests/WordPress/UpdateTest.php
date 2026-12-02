@@ -625,6 +625,36 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 409, 'busy', $id ), array( $status, $no['refused'] ?? null, $no['blocked_by']['release'] ?? null ), 'later updates wait for a person: ' . wp_json_encode( $no ) );
 	}
 
+	public function test_a_held_update_resolved_by_a_person_no_longer_blocks_the_site(): void {
+		$id = $this->stopped_update();
+		touch( Maintenance::path(), time() - 601 );
+		$this->get( '/' );
+		$this->assertSame( 'held', $this->report( $id )['state'] );
+		[ $status, $no ] = $this->op( 'release.update', array( 'release' => $this->plugin_update( 3 ), 'resolution' => 'accepted' ) );
+		$this->assertSame( array( 409, 'release_state' ), array( $status, $no['refused'] ?? null ), 'only a held update is resolved' );
+		$mark = Changes::mark();
+		$got  = $this->ok( 'release.update', array( 'release' => $id, 'resolution' => 'accepted', 'note' => 'Checked the site by hand: right as the update left it.' ) );
+		$this->assertSame( array( 'resolved', 'maintenance_lapsed', 'accepted', 'Checked the site by hand: right as the update left it.' ), array( $got['state'], $got['code'] ?? null, $got['resolution']['resolution'] ?? null, $got['resolution']['note'] ?? null ), wp_json_encode( $got ) );
+		$this->assertArrayNotHasKey( 'blocked_by', $got );
+		$this->assertArrayNotHasKey( 'blocked_by', $this->report( $id ) );
+		$this->assertFileDoesNotExist( Releases::dir( $id, false ) . '/' . RestorePoint::FILE, 'its restore point is gone' );
+		$this->assertNotSame( $mark, Changes::mark() );
+		wp_cache_flush();
+		$this->assertFalse( get_option( Releases::ACTIVE ) );
+		[ $status ] = $this->op( 'release.update', array( 'release' => $id, 'resolution' => 'accepted' ) );
+		$this->assertSame( 409, $status, 'and once only' );
+		// The site as the update left it (v2) is where the next update starts.
+		$files = self::v( 3 );
+		$bytes = array();
+		foreach ( array_values( $files ) as $f => $b ) {
+			$bytes[ "1.{$f}" ] = $b;
+		}
+		[ $next ] = $this->make( array( array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '2', 'to' => '3' ) ), array( 'code' => array( self::code( 1, 'content', 'plugins/' . $this->slug, $this->folder, $files ) ) ), $bytes );
+		$after = $this->ok( 'update.apply', array( 'release' => $next ) );
+		$this->assertNotSame( 'created', $after['state'], 'a later update is applied (here it fails its check and is rolled back: v3 breaks the front page)' );
+		$this->assertSame( 'rolled_back', $after['outcome'] ?? null, wp_json_encode( $after ) );
+	}
+
 	public function test_a_signed_request_in_maintenance_rolls_back_a_stopped_update_and_ends_there(): void {
 		$code = OwnCode::hash( $this->folder )['hash'];
 		$id   = $this->stopped_update();

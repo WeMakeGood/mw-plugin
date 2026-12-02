@@ -58,6 +58,7 @@
 								"release.get",
 								"release.apply",
 								"update.apply",
+								"release.update",
 								"site.pause",
 								"site.resume",
 								"restore.create"

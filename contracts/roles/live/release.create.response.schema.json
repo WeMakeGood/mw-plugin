@@ -23,7 +23,8 @@
 				"reversing",
 				"reversed",
 				"partly_reversed",
-				"held"
+				"held",
+				"resolved"
 			]
 		},
 		"token": {

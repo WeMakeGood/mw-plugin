@@ -1,0 +1,29 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/release.update.request/v1",
+	"title": "release.update.request",
+	"description": "Ends the hold on a held update (state held: it stopped part-way after its code was swapped, and its maintenance had lapsed, so nothing was put back), once a person on our team has dealt with the site, through Staging. resolution says how: accepted (the site is right as the update left it) or rolled_back_by_hand (a person put it back); note says more, up to 1000 characters. The update is then resolved (its code kept), its restore point removed, it no longer blocks the site (blocked_by), and the site's change mark moves on, so later releases and updates are applied again. Only the key that made the update may; refused as release_state for any update or release that isn't held.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"release",
+		"resolution"
+	],
+	"properties": {
+		"release": {
+			"type": "string",
+			"pattern": "^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"resolution": {
+			"enum": [
+				"accepted",
+				"rolled_back_by_hand"
+			]
+		},
+		"note": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 1000
+		}
+	}
+}

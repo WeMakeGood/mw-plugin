@@ -35,7 +35,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   (`Migrate`, as an administrator through a session of its own), checks again, and rolls back to the restore point if
   anything fails; `Recovery` rolls back one that stopped, but only while its maintenance is still in force (once it
   has lapsed, visitors may have written: the update is held for a person, state `held`, named in `blocked_by`, and
-  nothing else is applied until a person clears it); the database is restored at most once per update (step
+  nothing else is applied until our team resolves it through Staging with `release.update`, accepted or
+  rolled back by hand); the database is restored at most once per update (step
   `restored`). Recovery runs in whatever request finds it, with PHP's time limit lifted
   and the client's leaving ignored (PHP-FPM's `request_terminate_timeout` can't be lifted from PHP: a rollback cut
   off by it is taken up again by Recovery once its lease runs out). The update's own requests go to the site's own address through the Requests library itself, never WordPress's

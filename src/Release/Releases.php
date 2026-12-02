@@ -8,6 +8,7 @@
  *   release.get         its state, each change's with what it found and left, why it failed or was refused, how far
  *                       its push got; and, asked, a token to read what it kept through the stream
  *   release.apply       applies it (Apply), under the site's lease
+ *   release.update      ends the hold on a held update, once a person has dealt with the site (resolve())
  *
  * Undoing a release once it's live is a new release (Chris, 2026-12-01): Staging builds it from what the plugin kept
  * (release.get's before and after, the kept files through the stream), rebases it onto live and has it approved like
@@ -71,6 +72,7 @@ final class Releases {
 		$ops->add( 'release.create', $staging, static fn( array $a, array $r ): array => self::create( $a, (string) $r['key'] ) );
 		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'], (int) ( $a['from'] ?? 0 ), ! empty( $a['read_token'] ), (int) ( $a['units_from'] ?? 0 ) ) );
 		$ops->add( 'release.apply', $staging, static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'] ) );
+		$ops->add( 'release.update', $staging, static fn( array $a, array $r ): array => self::resolve( $a, (string) $r['key'] ) );
 		add_action( self::CRON, array( self::class, 'cleanup' ) );
 		add_action( 'init', static function (): void {
 			if ( ! wp_next_scheduled( self::CRON ) ) {
@@ -554,6 +556,10 @@ final class Releases {
 			if ( 'created' === $r['state'] ) {
 				$out['database_bytes'] = RestorePoint::size( $GLOBALS['wpdb']->prefix ); // so Staging can warn: a rollback needs as much again
 			}
+			$resolution = json_decode( (string) ( $r['resolution'] ?? '' ), true );
+			if ( is_array( $resolution ) ) {
+				$out['resolution'] = $resolution;
+			}
 			if ( null !== ( $r['outcome'] ?? null ) ) {
 				$out['outcome'] = (string) $r['outcome'];
 			}
@@ -692,6 +698,39 @@ final class Releases {
 			if ( self::finish( $store, $id, 'applying', array( 'state' => 'applied' ) + ( '' === $why ? array() : array( 'why' => $why ) ), $holder ) ) {
 				PrivateDir::remove_tree( "{$dir}/in" );
 				self::done( $lease, $holder, $id );
+			}
+			return self::report( $store, (array) $store->release( $id ) );
+		} );
+	}
+
+	/**
+	 * release.update: a held update (stopped part-way after its code was swapped, its maintenance lapsed, nothing put
+	 * back) resolved once a person has dealt with the site: how (accepted, rolled_back_by_hand) and their note recorded,
+	 * state resolved (its code kept), its restore point removed, no longer named (Releases::ACTIVE, blocked_by), and the
+	 * change mark moved on. Under the site's lease, briefly. Refused for anything not held.
+	 */
+	public static function resolve( array $args, string $key ): array {
+		$id = (string) $args['release'];
+		return self::with( static function ( Db $db, Store $store ) use ( $id, $args, $key ): array {
+			$r = self::mine( $store, $id, $key );
+			if ( 'held' !== $r['state'] ) {
+				throw new Refusal( 'release_state', "Only a held update is resolved: this one is {$r['state']}." );
+			}
+			$lease  = Lease::wordpress();
+			$holder = Lease::holder( $id );
+			$lease->take( $holder, 'release.update', 60, time() );
+			try {
+				$resolution = array( 'resolution' => (string) $args['resolution'] ) + ( isset( $args['note'] ) ? array( 'note' => (string) $args['note'] ) : array() ) + array( 'at' => gmdate( 'c' ) );
+				if ( ! $store->set( $id, array( 'state' => 'resolved', 'resolution' => Out::json( $resolution ) ), array( 'held' ) ) ) {
+					throw new Refusal( 'release_state', 'The update was resolved meanwhile.' );
+				}
+				( new RestorePoint( self::dir( $id, false ), $GLOBALS['wpdb']->prefix ) )->remove();
+				if ( get_option( self::ACTIVE ) === $id ) {
+					delete_option( self::ACTIVE );
+				}
+				Changes::raise();
+			} finally {
+				$lease->release( $holder );
 			}
 			return self::report( $store, (array) $store->release( $id ) );
 		} );
