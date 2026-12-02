@@ -339,12 +339,14 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertNull( self::stored( Pause::OPTION ), 'and the visitor\'s request ended the pause' );
 		clearstatcache();
 		$this->assertFileDoesNotExist( Maintenance::path() );
-		// Its held mail is sent by the scheduled tasks: the web server's own cron, spawned by that same request, or the next.
-		for ( $i = 0; $i < 20 && Mail::counts()['held'] > 0; $i++ ) {
-			if ( $i > 0 && 0 === $i % 5 ) {
-				$this->http( '/' );
-			}
-			sleep( 1 );
+		// Its held mail is left to the scheduled tasks: the web server's own cron may have sent it already; if not, its
+		// event is waiting, and runs here as WordPress's cron would run it.
+		wp_cache_flush();
+		$at = wp_next_scheduled( Mail::CRON );
+		if ( Mail::counts()['held'] > 0 ) {
+			$this->assertNotFalse( $at, 'its held mail waits for the scheduled tasks' );
+			wp_unschedule_event( $at, Mail::CRON );
+			do_action( Mail::CRON );
 		}
 		$this->assertSame( 0, Mail::counts()['held'], 'sent once the pause ended' );
 		$entries = $this->site_entries();

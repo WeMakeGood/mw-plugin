@@ -60,7 +60,7 @@ final class Mail {
 	 * @return mixed
 	 */
 	public static function hold( $return, $atts ) {
-		if ( null !== $return || ! Pause::paused() ) {
+		if ( null !== $return || ! Pause::paused( true ) ) { // as stored now: a long WP-CLI run may outlast the pause
 			return $return;
 		}
 		global $wpdb;
