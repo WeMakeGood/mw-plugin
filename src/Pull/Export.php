@@ -43,10 +43,11 @@ final class Export {
 
 	/**
 	 * The plugin's own rows that never travel: the lease, used one-use values, a waiting link code, where its private
-	 * folder is, the site's change mark (Changes), the release applying now (Release\Releases::ACTIVE), and the site's
-	 * pause (Pause\Pause): a copy is never paused by the pull it's made from.
+	 * folder is, the site's change mark (Changes), the release applying now (Release\Releases::ACTIVE), the restore
+	 * applying now (Restore\Restores::ACTIVE), and the site's pause (Pause\Pause): a copy is never paused by the pull
+	 * it's made from.
 	 */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_pause|mw_nonce_.*)$/';
+	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_restore_active|mw_pause|mw_nonce_.*)$/';
 
 	/**
 	 * The plugin's own tables whose rows never travel (a pull's records, a release's, the site's history, and the
@@ -71,11 +72,14 @@ final class Export {
 		private array $skip = array()
 	) {}
 
-	/** A connection of its own to WordPress's database. */
+	/**
+	 * A connection of its own to WordPress's database. Without WordPress (restore.php's fallback, which defines the DB_
+	 * constants itself from wp-config.php's literals) DB_HOST is read as wpdb reads it (host()).
+	 */
 	public static function connect(): \mysqli {
 		global $wpdb;
 		mysqli_report( MYSQLI_REPORT_OFF );
-		$parsed                        = $wpdb->parse_db_host( DB_HOST );
+		$parsed                        = isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'parse_db_host' ) ? $wpdb->parse_db_host( DB_HOST ) : self::host( DB_HOST );
 		[ $host, $port, $socket, $v6 ] = is_array( $parsed ) ? $parsed : array( DB_HOST, null, null, false );
 		if ( $v6 && extension_loaded( 'mysqlnd' ) ) {
 			$host = "[{$host}]";
@@ -87,6 +91,31 @@ final class Export {
 		}
 		self::prepare( $db );
 		return $db;
+	}
+
+	/**
+	 * DB_HOST as wpdb::parse_db_host reads it: [ host, port, socket, whether it's IPv6 ], or false when it can't be read.
+	 *
+	 * @return array{0: string, 1: ?int, 2: ?string, 3: bool}|false
+	 */
+	public static function host( string $host ) {
+		$socket = null;
+		$v6     = false;
+		$at     = strpos( $host, ':/' );
+		if ( false !== $at ) {
+			$socket = substr( $host, $at + 1 );
+			$host   = substr( $host, 0, $at );
+		}
+		if ( substr_count( $host, ':' ) > 1 ) {
+			$pattern = '#^(?:\[)?(?P<host>[0-9a-fA-F:]+)(?:\]:(?P<port>[\d]+))?#';
+			$v6      = true;
+		} else {
+			$pattern = '#^(?P<host>[^:/]*)(?::(?P<port>[\d]+))?#';
+		}
+		if ( 1 !== preg_match( $pattern, $host, $m ) ) {
+			return false;
+		}
+		return array( ! empty( $m['host'] ) ? $m['host'] : '', ! empty( $m['port'] ) ? abs( (int) $m['port'] ) : null, $socket, $v6 );
 	}
 
 	/** utf8mb4 and UTC, as the dump says to load it. */

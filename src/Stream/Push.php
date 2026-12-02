@@ -132,9 +132,7 @@ final class Push {
 			$this->refuse( 413, 'too_large', 'The push is larger than this site takes (release.create says push_max).' );
 			return;
 		}
-		$pos  = strlen( self::MAGIC );
-		$head = self::line( $body, $pos );
-		$id   = is_array( $head ) && is_array( $head['push'] ?? null ) && 1 === count( $head ) && array( 'release' ) === array_keys( $head['push'] ) ? $head['push']['release'] : null;
+		[ $id, $pos ] = self::head( $body );
 		if ( ! is_string( $id ) || ! preg_match( self::RELEASE_RE, $id ) ) {
 			$this->refuse( 400, 'malformed', 'A push begins with a push frame naming its release.' );
 			return;
@@ -175,21 +173,47 @@ final class Push {
 	}
 
 	/**
+	 * The release a push names in its first frame, and where its parts begin: [ ID or null, offset ]. Any ID's form is
+	 * the caller's to check (a release's here, a restore's in restore.php).
+	 *
+	 * @return array{0: ?string, 1: int}
+	 */
+	public static function head( string $body ): array {
+		$pos  = strlen( self::MAGIC );
+		$head = self::line( $body, $pos );
+		$id   = is_array( $head ) && is_array( $head['push'] ?? null ) && 1 === count( $head ) && array( 'release' ) === array_keys( $head['push'] ) ? $head['push']['release'] : null;
+		return array( is_string( $id ) ? $id : null, $pos );
+	}
+
+	/**
 	 * Records how far units got ([ n, f, have, complete ] each), only ever forward: a unit complete stays complete, and
 	 * a smaller count read by a slower push at once never replaces a larger one.
 	 */
 	public static function record( $wpdb, string $table, string $id, array $got ): void {
+		foreach ( self::record_sql( $table, (string) $wpdb->prepare( '%s', $id ), $got ) as $sql ) {
+			$wpdb->query( $sql ); // phpcs:ignore WordPress.DB.PreparedSQL
+		}
+	}
+
+	/**
+	 * record()'s statements, for any connection: $id is the release's ID as a quoted SQL literal.
+	 *
+	 * @return string[]
+	 */
+	public static function record_sql( string $table, string $id, array $got ): array {
+		$out   = array();
 		$whole = array();
 		foreach ( $got as [ $n, $f, $have, $complete ] ) {
 			if ( $complete ) {
 				$whole[] = '(' . (int) $n . ',' . (int) $f . ')';
 			} else {
-				$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET have = %d WHERE release_id = %s AND n = %d AND f = %d AND complete = 0 AND have < %d", $have, $id, $n, $f, $have ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+				$out[] = "UPDATE {$table} SET have = " . (int) $have . " WHERE release_id = {$id} AND n = " . (int) $n . ' AND f = ' . (int) $f . ' AND complete = 0 AND have < ' . (int) $have;
 			}
 		}
 		foreach ( array_chunk( $whole, 500 ) as $chunk ) {
-			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET have = size, complete = 1 WHERE release_id = %s AND complete = 0 AND (n, f) IN (" . implode( ',', $chunk ) . ')', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			$out[] = "UPDATE {$table} SET have = size, complete = 1 WHERE release_id = {$id} AND complete = 0 AND (n, f) IN (" . implode( ',', $chunk ) . ')';
 		}
+		return $out;
 	}
 
 	/**

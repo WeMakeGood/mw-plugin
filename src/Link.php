@@ -41,7 +41,12 @@ final class Link {
 	/** Whether the site's address is still the one it was linked at. */
 	public static function home_changed(): bool {
 		$link = self::current();
-		return null !== $link && self::normal( (string) $link['home'] ) !== self::normal( (string) home_url() );
+		return null !== $link && self::differs( (string) $link['home'], (string) home_url() );
+	}
+
+	/** Whether a site's address now differs from the one it was linked at (a scheme or a leading www. aside). */
+	public static function differs( string $linked, string $home ): bool {
+		return self::normal( $linked ) !== self::normal( $home );
 	}
 
 	/** Operations refused while the site's address differs from the one it was linked at. */

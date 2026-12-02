@@ -72,7 +72,7 @@ final class Checks {
 	}
 
 	/** A redirect's address without the argument the check added. */
-	private static function unbust( string $url ): string {
+	public static function unbust( string $url ): string {
 		return rtrim( (string) preg_replace( '/([?&])mw-check=[0-9a-f]{16}(&|$)/', '$1', $url ), '?&' );
 	}
 

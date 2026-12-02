@@ -26,6 +26,10 @@
  * innodb_force_primary_key on a table without a key; a trigger, which DROP TABLE would lose and the dump doesn't hold)
  * refuses the update before anything changes.
  *
+ * A restore (Restore\Run) loads a backup's dump the same way (backup(): the pull's database.sql.gz, which holds the
+ * plugin's own tables too): each of the plugin's own tables in it (its keys' rows, the others as structure only) is
+ * passed over whole, and live's kept, as its own options are.
+ *
  * Kept only while it can be used: a restore point is valid only until the site takes writes again, so it's removed
  * when the update ends (applied or rolled back). It holds the site's personal data; a backup of the site (Backups takes
  * one before every update) is what recovers it after that.
@@ -60,9 +64,19 @@ final class RestorePoint {
 	/** This update's mark in its working tables' names, so a restore only ever clears its own. */
 	private string $tag;
 
-	/** @param string $dir The update's folder (Releases::dir). */
+	/** A backup's dump (backup()) to load in place of a restore point, and so its plugin's own tables passed over. */
+	private ?string $file = null;
+
+	/** @param string $dir The update's folder (Releases::dir), or the restore's. */
 	public function __construct( private string $dir, private string $prefix ) {
 		$this->tag = self::tag( (string) preg_replace( '/^release-/', '', basename( $dir ) ) );
+	}
+
+	/** A backup's dump, loaded by restore() as a restore point is, the plugin's own tables in it passed over. */
+	public static function backup( string $dir, string $prefix, string $file ): self {
+		$point       = new self( $dir, $prefix );
+		$point->file = $file;
+		return $point;
 	}
 
 	/** An update's mark in its working tables' names. */
@@ -71,7 +85,7 @@ final class RestorePoint {
 	}
 
 	public function path(): string {
-		return $this->dir . '/' . self::FILE;
+		return $this->file ?? $this->dir . '/' . self::FILE;
 	}
 
 	/** Whether a restore point was taken whole (it's written beside, then renamed in). */
@@ -356,6 +370,7 @@ final class RestorePoint {
 		$side    = array(); // table => its working name
 		$keys    = array(); // table => its foreign keys' own definitions, by working name
 		$current = null;    // the table whose statements come now
+		$passed  = null;    // a backup's table of the plugin's own, whose statements are passed over
 		$n       = 0;
 		foreach ( Statements::read( $this->path() ) as $sql ) {
 			if ( 0 === ++$n % self::TICK_EVERY && null !== $tick ) {
@@ -366,11 +381,20 @@ final class RestorePoint {
 				continue;
 			}
 			if ( preg_match( '/^DROP TABLE IF EXISTS `((?:[^`]|``)+)`$/D', $sql, $m ) ) {
-				$t = $name( $m[1] );
+				$t      = $name( $m[1] );
+				$passed = null;
+				if ( null !== $this->file && str_starts_with( $t, $this->prefix ) && Rows::own_table( substr( $t, strlen( $this->prefix ) ) ) ) {
+					$current = null;
+					$passed  = $t; // the plugin's own: live's is kept
+					continue;
+				}
 				if ( ! $this->ours( $db, $t ) || isset( $side[ $t ] ) ) {
 					throw new Failure( 'internal', "The restore point names a table it can't put back ({$t})." );
 				}
 				$current = $t; // where the table begins: nothing live is dropped
+				continue;
+			}
+			if ( preg_match( '/^(?:CREATE TABLE|INSERT INTO) `((?:[^`]|``)+)` \(/', $sql, $m ) && null !== $passed && $name( $m[1] ) === $passed ) {
 				continue;
 			}
 			if ( preg_match( '/^CREATE TABLE `((?:[^`]|``)+)` \(/', $sql, $m ) ) {

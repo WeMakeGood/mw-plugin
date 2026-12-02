@@ -130,6 +130,8 @@ final class Pull {
 			}
 			throw $busy;
 		}
+		// A restore stopped part-way: the site is neither the backup nor what it was, so nothing is copied until it ends.
+		\ManagedWord\Plugin\Restore\Restores::refuse( 'pull.create', static fn() => $lease->release( $id ) );
 		try {
 			$mark = Changes::current();
 			// A duplicate request key is expected here (two retries at once) and handled below, so wpdb mustn't print

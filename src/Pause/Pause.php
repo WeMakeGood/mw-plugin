@@ -220,6 +220,7 @@ final class Pause {
 		if ( null === $was ) {
 			self::lease_free();
 			self::none_stopped();
+			\ManagedWord\Plugin\Restore\Restores::refuse( 'site.pause' ); // a restore stopped part-way: its maintenance is on, and it's finished first
 		}
 		$cur = Maintenance::current();
 		if ( '' === $cur || ( null !== $cur && Maintenance::PAUSE !== $cur ) ) {

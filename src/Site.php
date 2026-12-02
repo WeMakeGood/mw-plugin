@@ -36,6 +36,20 @@ final class Site {
 			'php'          => PHP_VERSION,
 			'plugins'      => $plugins,
 			'themes'       => $themes,
-		) + ( null === ( $blocked = Release\Releases::blocked_by() ) ? array() : array( 'blocked_by' => $blocked ) ) + Pause\Pause::report();
+		) + ( null === ( $blocked = Release\Releases::blocked_by() ?? self::restore_blocked() ) ? array() : array( 'blocked_by' => $blocked ) ) + Pause\Pause::report();
+	}
+
+	/** A restore stopped part-way, when one is (Restore\Restores::blocked), read only while one is named. */
+	private static function restore_blocked(): ?array {
+		global $wpdb;
+		if ( ! is_string( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Restore\Restores::ACTIVE ) ) ) ) {
+			return null;
+		}
+		$env = Restore\Env::wordpress();
+		try {
+			return Restore\Restores::blocked( $env );
+		} finally {
+			$env->close();
+		}
 	}
 }

@@ -68,6 +68,7 @@ final class Updates {
 			$lease->take( $holder, 'update.apply', Apply::LEASE, time() ); // busy, while anything else holds it: before the preflight's trial tables
 			try { // every way out before the update starts gives the lease back
 				Pause::refuse( 'update.apply' ); // read after the lease was taken: a pause started meanwhile is seen
+				\ManagedWord\Plugin\Restore\Restores::refuse( 'update.apply' ); // and a restore stopped part-way
 				$other = get_option( Releases::ACTIVE );
 				if ( is_string( $other ) && $other !== $id && preg_match( Releases::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 					$lease->release( $holder );

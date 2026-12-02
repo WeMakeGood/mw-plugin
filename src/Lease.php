@@ -1,6 +1,7 @@
 <?php
 /**
- * One change at a time. Applying, reversing, updating, restoring, pausing and snapshotting each take the site's lease;
+ * One change at a time. Applying, reversing, updating, restoring, pausing and snapshotting each take the site's lease
+ * (a restore through DbLeaseStore, on the plugin's own connection: the same row);
  * nothing else that changes or copies the site runs meanwhile. A lease names its holder and expires, so a caller that
  * dies doesn't leave the site locked; one that finds it held is refused as busy, which passes with time.
  *

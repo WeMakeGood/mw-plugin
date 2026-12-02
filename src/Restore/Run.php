@@ -1,0 +1,422 @@
+<?php
+/**
+ * One process's work on a restore (restore.apply), under the site's lease (its own holder), in order:
+ *
+ *   1. refused, nothing changed, while the site can't be restored now: its tables behind this code, the site paused, a
+ *      release or update stopped part-way and still named, another restore stopped part-way, another tool's or an
+ *      update's maintenance on (busy);
+ *   2. ready(): every unit it needs whole (the dump, and each file the site doesn't already hold exactly, read again),
+ *      and no link on the site where the backup has a folder; otherwise refused (push_incomplete, or failed: a person
+ *      handles a link), nothing changed;
+ *   3. maintenance on (Update\Maintenance, with the restore's own pass), and ACTIVE names the restore;
+ *   4. the database: the dump loaded beside the site's tables and swapped in by one RENAME (Update\RestorePoint's
+ *      loader), the plugin's own tables and options kept as live holds them. A failure up to here changes nothing: the
+ *      working tables are dropped, maintenance ends, and the restore is created again, code and why saying what failed;
+ *   5. from the swap there's no going back: step swapped, recorded the moment it's done, and maintenance held on until
+ *      the restore ends (Maintenance::forever);
+ *   6. each root's files made exactly its list (Tree), wordpress, then content, then uploads, each recorded done
+ *      (step files:<root>) as it ends; then PHP's compiled code reset;
+ *   7. the checks (Checks): the site's home page and wp-login.php, which gate nothing;
+ *   8. the change mark raised, the record restored (outcome restored, or checks_failed), ACTIVE let go, the lease given
+ *      up, maintenance off, what was pushed removed, and the history told (entity site, action restore).
+ *
+ * A stop after the swap (a failure, or the process ending) leaves the restore applying: the site in maintenance, ACTIVE
+ * naming it (blocked_by), code and why on its record, so our team is told. restore.apply sent again takes it up from its
+ * step: the database is never loaded twice (repair() finishes what the swap left), and the roots already done are
+ * passed over. The lease is kept through long work (loading, hashing, copying); one lost stops the work (lease_lost),
+ * and whatever holds the lease then finishes it. PHP's time limit is lifted and a caller that hangs up doesn't stop it.
+ */
+
+namespace ManagedWord\Plugin\Restore;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\History\Entry;
+use ManagedWord\Plugin\Ids;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Pause\Pause;
+use ManagedWord\Plugin\Pull\FileList;
+use ManagedWord\Plugin\Pull\Failure;
+use ManagedWord\Plugin\Pull\Layout;
+use ManagedWord\Plugin\Pull\Out;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Refusal;
+use ManagedWord\Plugin\Release\Files;
+use ManagedWord\Plugin\Release\Manifest;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Release\Store;
+use ManagedWord\Plugin\Schema;
+use ManagedWord\Plugin\Stream\Push;
+use ManagedWord\Plugin\Update\Maintenance;
+use ManagedWord\Plugin\Update\RestorePoint;
+
+final class Run {
+
+	/** How far an apply got, in order. */
+	const STEPS = array( 'maintenance', 'database', 'swapped', 'files:wordpress', 'files:content', 'files:uploads', 'checking' );
+
+	/** Steps from which the database is the backup's. */
+	const SWAPPED = array( 'swapped', 'files:wordpress', 'files:content', 'files:uploads', 'checking' );
+
+	/** The lease's length, and how often it's extended at most. */
+	const LEASE = 300;
+	const TICK  = 30;
+
+	private Lease $lease;
+	private string $holder;
+	private Maintenance $maintenance;
+	private string $dir;
+	private string $in;
+	private string $pass = '';
+	private int $ticked  = 0;
+	private bool $swapped = false;
+
+	public function __construct( private Env $env, private Store $store, private string $id, private ?string $by ) {
+		$this->lease       = $env->lease();
+		$this->holder      = Lease::holder( $id );
+		$this->maintenance = new Maintenance( $id );
+		$this->dir         = Restores::dir( $env, $id, false );
+		$this->in          = "{$this->dir}/in";
+	}
+
+	/** Keeps the lease (and, before the swap, maintenance) through long work; stops once the lease is lost. */
+	public function tick( bool $now = false ): void {
+		if ( ! $now && time() - $this->ticked < self::TICK ) {
+			return;
+		}
+		if ( ! $this->lease->extend( $this->holder, self::LEASE, time() ) ) {
+			throw new Failure( 'lease_lost', "The restore lost the site's lease, so it stopped." );
+		}
+		$this->ticked = time();
+		$this->maintenance->refresh();
+	}
+
+	/** Sets fields of the record while it's still this process's. */
+	private function set( array $fields ): void {
+		if ( ! $this->store->set( $this->id, $fields, array( 'applying' ), $this->holder ) ) {
+			throw new Failure( 'lease_lost', 'Another process took the restore over, so this one stopped.' );
+		}
+	}
+
+	/** Applies it, or takes up one that stopped. The record says how it ended. */
+	public function apply(): void {
+		$r      = (array) $this->store->release( $this->id );
+		$resume = 'applying' === $r['state'];
+		$step   = $resume ? (string) $r['step'] : '';
+		$this->lease->take( $this->holder, 'restore.apply', self::LEASE, time() ); // busy, while anything else holds it
+		$this->ticked = time();
+		try {
+			$this->refuse_now();
+			if ( ! in_array( $step, self::SWAPPED, true ) ) {
+				$this->ready( $r );
+			}
+			if ( ! $this->store->set( $this->id, array( 'state' => 'applying', 'holder' => $this->holder, 'by_person' => $this->by ?? $r['by_person'], 'code' => null, 'why' => null, 'finished' => null ), array( $resume ? 'applying' : 'created' ) ) ) {
+				throw new Refusal( 'busy', 'The restore is being applied by another request.' );
+			}
+			$this->env->set_option( Restores::ACTIVE, $this->id );
+		} catch ( \Throwable $e ) {
+			$this->lease->release( $this->holder );
+			throw $e;
+		}
+		$this->swapped = in_array( $step, self::SWAPPED, true );
+		$this->work( $r, $step );
+	}
+
+	/** Refused as busy (nothing changed, the lease given back by the caller) while the site can't be restored now. */
+	private function refuse_now(): void {
+		if ( (int) $this->env->option( Schema::OPTION ) < Schema::VERSION ) {
+			throw new Refusal( 'busy', "The plugin's tables are being brought up to date: try again shortly." );
+		}
+		$pause = json_decode( (string) $this->env->option( Pause::OPTION ), true );
+		if ( is_array( $pause ) && is_int( $pause['until'] ?? null ) && is_int( $pause['since'] ?? null ) && $pause['until'] > time() ) {
+			$s = array( 'until' => $pause['until'], 'since' => $pause['since'], 'reason' => isset( $pause['reason'] ) ? (string) $pause['reason'] : null, 'moved' => true === ( $pause['moved'] ?? null ) );
+			throw new Refusal( 'busy', 'The site is paused' . ( null === $s['reason'] ? '' : " for a {$s['reason']}" ) . ', so restore.apply waits.', array( 'paused' => Pause::describe( $s ) ) );
+		}
+		$release = $this->env->option( Releases::ACTIVE );
+		if ( null !== $release && preg_match( Releases::ID_RE, $release ) ) {
+			$other = $this->store->release( $release );
+			if ( null !== $other && in_array( $other['state'], array( 'applying', 'reversing', 'held' ), true ) ) {
+				$why = (string) ( $other['why'] ?? '' );
+				throw new Refusal( 'busy', ( str_starts_with( $release, 'upd_' ) ? 'An update' : 'A release' ) . " stopped part-way here and is {$other['state']}: it's dealt with before a restore.", array( 'blocked_by' => array( 'release' => $release, 'why' => '' !== $why ? substr( $why, 0, 900 ) : 'It stopped part-way, and is reversed the next time the plugin runs.' ) ) );
+			}
+		}
+		$active = $this->env->option( Restores::ACTIVE );
+		if ( null !== $active && $active !== $this->id && preg_match( Restores::ID_RE, $active ) && 'applying' === ( $this->store->release( $active )['state'] ?? '' ) ) {
+			throw new Refusal( 'busy', 'Another restore stopped part-way here: it is finished first.', array( 'blocked_by' => array( 'release' => $active, 'why' => substr( (string) ( $this->store->release( $active )['why'] ?? 'Another restore stopped part-way.' ), 0, 900 ) ) ) );
+		}
+		$cur = Maintenance::current();
+		if ( '' === $cur ) {
+			throw new Refusal( 'busy', 'The site is in maintenance by another tool (WordPress updating itself, perhaps): try again later.' );
+		}
+		if ( null !== $cur && $cur !== $this->id ) {
+			throw new Refusal( 'busy', Maintenance::PAUSE === $cur ? 'The site is paused: try again once it has resumed.' : 'An update is being applied to the site: try again once it has finished.' );
+		}
+		if ( Layout::plan( $this->env->roots(), $this->env->private_dir() )['manifest'] !== Layout::plan( $this->roots(), $this->env->private_dir() )['manifest'] || $this->env->roots() !== $this->roots() ) {
+			throw new Refusal( 'failed', "The site's folders have moved since the restore was checked, so its files would land in the wrong places. A person handles it." );
+		}
+	}
+
+	/** The roots the restore was checked against (Lists). @return array<string, ?string> */
+	private function roots(): array {
+		$r = (array) $this->store->release( $this->id );
+		$roots = Lists::items( $r )['roots'];
+		return array( 'wordpress' => $roots['wordpress'] ?? null, 'content' => $roots['content'] ?? null, 'uploads' => $roots['uploads'] ?? null );
+	}
+
+	/**
+	 * Before anything changes: every unit the restore needs is whole (the dump; each file the site doesn't already hold
+	 * exactly), each read again; and no link on the site stands where the backup has a folder (Tree never writes
+	 * through one). Refused otherwise, each problem named (at most a few).
+	 */
+	private function ready( array $r ): void {
+		$problems = array();
+		$more     = 0;
+		$add      = static function ( string $why ) use ( &$problems, &$more ): void {
+			if ( count( $problems ) < 10 ) {
+				$problems[] = $why;
+			} else {
+				++$more;
+			}
+		};
+		$tick = fn() => $this->tick();
+		if ( ! $this->whole( Restores::DATABASE, null, $tick ) ) {
+			$add( 'The database dump (unit 1) hasn\'t been pushed whole.' );
+		}
+		$items   = Lists::items( $r );
+		$roots   = $this->roots();
+		$link    = false;
+		foreach ( $items['lists'] as $role => $l ) {
+			$root  = (string) $roots[ $role ];
+			$n     = Restores::LIST_UNIT[ $role ] + Restores::FILES;
+			$units = new Units( $this->store, $this->id, $n );
+			$tree  = $this->kept( $role );
+			$state = array(); // folders looked at, from the root: dir, absent or other
+			foreach ( Lists::read( "{$this->in}/" . Restores::LIST_UNIT[ $role ] ) as $e ) {
+				$this->tick();
+				if ( $tree['kept']( $e['path'], 'folder' === $e['kind'] ) ) {
+					continue;
+				}
+				// The folders on its way, and a folder entry itself: never a link where the backup has a folder.
+				$parts = explode( '/', $e['path'] );
+				if ( 'file' === $e['kind'] ) {
+					array_pop( $parts );
+				}
+				$at = '';
+				foreach ( $parts as $part ) {
+					$at = '' === $at ? $part : "{$at}/{$part}";
+					if ( ! isset( $state[ $at ] ) ) {
+						$st           = @lstat( "{$root}/{$at}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+						$state[ $at ] = false === $st ? 'absent' : ( 0040000 === ( $st['mode'] & 0170000 ) ? 'dir' : ( 0120000 === ( $st['mode'] & 0170000 ) ? 'link' : 'other' ) );
+						if ( count( $state ) > 100000 ) {
+							$state = array( $at => $state[ $at ] ); // bounded: the walk's order means the newest are what's asked next
+						}
+					}
+					if ( 'link' === $state[ $at ] ) {
+						if ( ! $link ) {
+							$add( 'A link on the site stands where the backup has the folder ' . $role . ':' . Tree::name( $at ) . ': a restore never follows or removes one, so a person handles it.' );
+						}
+						$link = true;
+						break;
+					}
+					if ( 'dir' !== $state[ $at ] ) {
+						break; // nothing under it is there yet: it's made
+					}
+				}
+				if ( 'file' !== $e['kind'] || 0 === $e['size'] ) {
+					continue;
+				}
+				if ( $units->complete( $e['f'] ) ) {
+					if ( ! $this->whole( $n, $e['f'], $tick ) ) {
+						$add( 'The file ' . $role . ':' . Tree::name( $e['path'] ) . "'s unit was pushed, but is no longer whole." );
+					}
+					continue;
+				}
+				$look = Files::look( $root, $e['path'], $tick );
+				if ( 'file' !== $look[0] || $look[1] !== $e['size'] || ! hash_equals( $e['sha256'], $look[2] ) ) {
+					$add( 'The file ' . $role . ':' . Tree::name( $e['path'] ) . " (unit {$n}.{$e['f']}) hasn't been pushed, and the site doesn't hold it as the backup does." );
+				}
+			}
+		}
+		if ( $problems ) {
+			$why = implode( ' ', $problems ) . ( $more ? " And {$more} more." : '' );
+			throw new Refusal( $link ? 'failed' : 'push_incomplete', 'Nothing was changed: ' . substr( $why, 0, 900 ) );
+		}
+	}
+
+	/** Whether a unit is complete, its size and its SHA-256 as listed, read again now. */
+	private function whole( int $n, ?int $f, \Closure $tick ): bool {
+		$u = null;
+		foreach ( $this->store->units( $this->id, 0, 1, array( $n, ( $f ?? -1 ) - 1 ) ) as $row ) {
+			$u = $row['n'] === $n && $row['f'] === $f ? $row : null;
+		}
+		if ( null === $u || ! $u['complete'] ) {
+			return false;
+		}
+		$name             = Manifest::unit_name( $n, $f );
+		[ $have, $done ] = Push::progress( $this->in, $name );
+		$sum              = $done && $have === $u['size'] ? Files::sum( "{$this->in}/{$name}", null, $tick ) : null;
+		return null !== $sum && hash_equals( $u['sha256'], $sum[0] );
+	}
+
+	/**
+	 * What a root keeps (Tree's rules, as the walk and ready() apply them): its kept folders, leave_alone's patterns for
+	 * it, whether it's WordPress's folder; and kept(), the same test on a path from the list.
+	 */
+	private function kept( string $role ): array {
+		$roots    = $this->roots();
+		$root     = (string) $roots[ $role ];
+		$items    = Lists::items( (array) $this->store->release( $this->id ) );
+		$kept     = array_values( array_filter( array( $this->env->plugin, $this->env->private_dir() ) ) );
+		foreach ( $roots as $other => $path ) {
+			if ( $other !== $role && is_string( $path ) && str_starts_with( $path . '/', $root . '/' ) && $path !== $root ) {
+				$kept[] = $path; // another root inside this one: walked as itself
+			}
+		}
+		$patterns = array();
+		foreach ( $items['leave_alone'] as $spec ) {
+			$p = Layout::parse( (string) $spec, true );
+			if ( null !== $p && ( '*' === $p[0] || $role === $p[0] ) ) {
+				$patterns[] = array( 'root' => $p[0], 'regex' => FileList::regex( $p[1] ), 'folder' => str_ends_with( $p[1], '/' ) );
+			}
+		}
+		$abs = rtrim( realpath( $this->env->abspath ) ?: $this->env->abspath, '/' );
+		$top = $root === $abs;
+		return array(
+			'root'     => $root,
+			'folders'  => $kept,
+			'patterns' => $patterns,
+			'top'      => $top,
+			'kept'     => static function ( string $p, bool $dir ) use ( $root, $kept, $patterns, $top ): bool {
+				$base = basename( $p );
+				foreach ( explode( '/', $p ) as $i => $part ) { // a path under a kept folder is kept
+					$at = implode( '/', array_slice( explode( '/', $p ), 0, $i + 1 ) );
+					if ( in_array( "{$root}/{$at}", $kept, true ) || preg_match( FileList::PRIVATE_RE, $part ) && ( $dir || $at !== $p ) ) {
+						return true;
+					}
+					if ( null !== FileList::match( $patterns, $at, $at !== $p || $dir ) ) {
+						return true;
+					}
+				}
+				return (bool) preg_match( Tree::OWN_RE, $base ) || ( $top && ! str_contains( $p, '/' ) && (bool) preg_match( Tree::KEPT_TOP, $p ) );
+			},
+		);
+	}
+
+	/** The work, from $step (where a stopped restore got to). */
+	private function work( array $r, string $step ): void {
+		try {
+			$this->pass = $this->maintenance->on();
+			$this->set( array( 'pass_hash' => $this->maintenance->hash() ) + ( $this->swapped ? array() : array( 'step' => 'maintenance' ) ) );
+			if ( function_exists( 'do_action' ) ) {
+				do_action( 'mw_restore_maintenance', $this->id );
+			}
+			$point = RestorePoint::backup( $this->dir, $this->env->prefix, "{$this->in}/" . Restores::DATABASE );
+			if ( ! $this->swapped ) {
+				$this->set( array( 'step' => 'database' ) );
+				$point->restore( fn() => $this->tick(), function ( array $restored ): void {
+					// The database is the backup's from here: noted at once, and maintenance held on until the end.
+					$this->swapped = true;
+					$this->set( array( 'step' => 'swapped', 'restored_names' => Out::json( $restored ) ) );
+					$this->maintenance->forever();
+					if ( function_exists( 'do_action' ) ) {
+						do_action( 'mw_restore_swapped', $this->id );
+					}
+				} );
+			} else {
+				$this->maintenance->forever();
+				$this->tick( true );
+				if ( 'swapped' === $step ) {
+					$point->repair( (array) json_decode( (string) ( $r['restored_names'] ?? '' ), true ) );
+				}
+			}
+			if ( function_exists( 'wp_cache_flush' ) ) {
+				wp_cache_flush(); // what this process (and any object cache) held is from before
+			}
+			$done  = array_search( $step, self::STEPS, true );
+			$items = Lists::items( (array) $this->store->release( $this->id ) );
+			foreach ( Layout::ROLES as $role ) {
+				if ( ! isset( $items['lists'][ $role ] ) || ( false !== $done && $done >= array_search( "files:{$role}", self::STEPS, true ) ) ) {
+					continue;
+				}
+				$k = $this->kept( $role );
+				$n = Restores::LIST_UNIT[ $role ] + Restores::FILES;
+				( new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['top'], fn() => $this->tick() ) )->sync();
+				$this->set( array( 'step' => "files:{$role}" ) );
+				if ( function_exists( 'do_action' ) ) {
+					do_action( 'mw_restore_root', $this->id, $role );
+				}
+			}
+			Files::opcache();
+			$this->set( array( 'step' => 'checking' ) );
+			if ( function_exists( 'do_action' ) ) {
+				do_action( 'mw_restore_checking', $this->id ); // the site as the restore left it, before a page of it loads
+			}
+			$checks = Checks::run( $this->env, $this->pass, function ( int $timeout ): void {
+				$this->tick( true );
+				if ( ! $this->lease->extend( $this->holder, $timeout + 120, time() ) ) {
+					throw new Failure( 'lease_lost', "The restore lost the site's lease, so it stopped." );
+				}
+			} );
+			$this->env->set_option( Changes::OPTION, bin2hex( random_bytes( 8 ) ) ); // the change mark: no pull from before is streamed after
+			$ok = $this->store->set( $this->id, array(
+				'state'      => 'restored',
+				'outcome'    => null === $checks['failed'] ? 'restored' : 'checks_failed',
+				'checks'     => Out::json( array_filter( array( 'checks' => $checks['checks'], 'failed_check' => $checks['failed'] ) ) ),
+				'step'       => null,
+				'finished'   => gmdate( 'Y-m-d H:i:s' ),
+				'holder'     => null,
+				'pass_hash'  => null,
+				'token_hash' => null,
+			), array( 'applying' ), $this->holder );
+			if ( ! $ok ) {
+				return; // another process has it now
+			}
+			$this->env->delete_option( Restores::ACTIVE, $this->id );
+			$this->lease->release( $this->holder );
+			$this->maintenance->off();
+			PrivateDir::remove_tree( $this->in );
+			$this->history();
+			if ( function_exists( 'do_action' ) ) {
+				do_action( 'mw_restore_restored', $this->id );
+			}
+		} catch ( \Throwable $e ) {
+			$this->stopped( $e );
+		}
+	}
+
+	/**
+	 * A failure: before the swap, nothing changed (working tables dropped by the loader), maintenance ends and the
+	 * restore is created again, code and why saying what failed; after it, the restore stays applying, in maintenance,
+	 * named (blocked_by), for restore.apply to take up again. A lease lost leaves everything to whoever holds it now.
+	 */
+	private function stopped( \Throwable $e ): void {
+		$code = $e instanceof Refusal ? ( 'busy' === $e->refused ? 'lock_timeout' : 'internal' ) : Failure::code( $e );
+		if ( 'lease_lost' === $code ) {
+			return;
+		}
+		$why = Restores::why( $this->env, $e );
+		try {
+			if ( ! $this->swapped ) {
+				$this->maintenance->off();
+				$this->store->set( $this->id, array( 'state' => 'created', 'step' => null, 'code' => $code, 'why' => substr( "Nothing was changed: {$why}", 0, 900 ), 'holder' => null, 'pass_hash' => null, 'by_person' => null ), array( 'applying' ), $this->holder );
+				$this->env->delete_option( Restores::ACTIVE, $this->id );
+			} else {
+				$this->env->set_option( Changes::OPTION, bin2hex( random_bytes( 8 ) ) ); // the site has changed: no pull from before is streamed after
+				$this->store->set( $this->id, array( 'code' => $code, 'why' => substr( "The restore stopped part-way after the database was swapped in: {$why} The site stays in maintenance; send restore.apply again to take it up from there.", 0, 900 ), 'holder' => null ), array( 'applying' ), $this->holder );
+			}
+		} finally {
+			$this->lease->release( $this->holder );
+		}
+	}
+
+	/** The restore in the site's history: entity site, action restore, by the request's person or Managed Word. */
+	private function history(): void {
+		try {
+			[ $type, $actor ] = Entry::ours( $this->by ?? ( $this->store->release( $this->id )['by_person'] ?? null ) );
+			$db               = $this->env->db;
+			$now              = Entry::now();
+			$db->q( 'INSERT INTO `' . $this->env->prefix . 'mw_journal` (entry, first_at, `at`, kind, entity, parts, cols, parts_more, count, action, actor_type, actor, login, source, release_id) VALUES ('
+				. $db->str( Ids::make( 'hist' ) ) . ', ' . $db->str( $now ) . ', ' . $db->str( $now ) . ", 'site', 'site', '[\"database\",\"files\"]', 0, 0, 1, 'restore', " . $db->str( $type ) . ', ' . $db->str( $actor ) . ", '', 'plugin:managedword', " . $db->str( $this->id ) . ')' );
+		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement -- the history's problem is never the restore's
+		}
+	}
+}

@@ -1,0 +1,571 @@
+<?php
+namespace ManagedWord\Tests\WordPress;
+
+use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Link;
+use ManagedWord\Plugin\Pull\Export;
+use ManagedWord\Plugin\Pull\FileList;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Pull\Pull;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Release\Rows;
+use ManagedWord\Plugin\Restore\Endpoint;
+use ManagedWord\Plugin\Restore\Env;
+use ManagedWord\Plugin\Restore\Restores;
+use ManagedWord\Plugin\Stream\Push;
+use ManagedWord\Plugin\Update\Maintenance;
+use ManagedWord\Tests\Support\Restorer;
+
+/**
+ * Real restores of the test site from a real pull of it: in this process through the signed route, and over HTTP
+ * through restore.php, served by wp-env's web server (Apache), with WordPress whole, only its database layer, or
+ * nothing of it (a broken core file). The test process and the web server share the database and WordPress's folder;
+ * a restore puts both back as the pull found them, so each test leaves the site as it began.
+ */
+final class RestoreTest extends \WP_UnitTestCase {
+
+	use Signing;
+
+	const CAS = '/tmp/mw-restore-test';
+
+	/** Files a test broke or replaced, put back however it ends: path => bytes. */
+	private array $saved = array();
+
+	/** Folders a test made outside what a restore puts back, removed however it ends. */
+	private array $made = array();
+
+	public function set_up(): void {
+		global $wpdb;
+		parent::set_up();
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		$wpdb->query( 'COMMIT' );
+		$wpdb->query( 'SET autocommit = 1' ); // a restore swaps every table: nothing of the test's may hold one open
+		$this->clean();
+		$this->link_restore();
+		$origin = self::origin();
+		add_filter( 'mw_update_loopback', static function ( array $to ) use ( $origin ): array {
+			// The site's address is the host's (localhost:8888); inside wp-env its web server is "wordpress".
+			return array( 'url' => 'http://wordpress' . substr( $to['url'], strlen( $origin ) ), 'headers' => $to['headers'] + array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ) ) );
+		} );
+	}
+
+	public function tear_down(): void {
+		foreach ( $this->saved as $path => $bytes ) {
+			file_put_contents( $path, $bytes );
+		}
+		foreach ( $this->made as $d ) {
+			exec( 'rm -rf ' . escapeshellarg( $d ) );
+		}
+		$this->clean();
+		parent::tear_down();
+	}
+
+	private static function origin(): string {
+		$h = wp_parse_url( home_url( '/' ) );
+		return "{$h['scheme']}://{$h['host']}" . ( isset( $h['port'] ) ? ":{$h['port']}" : '' );
+	}
+
+	private function clean(): void {
+		global $wpdb;
+		$c = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		$p = $wpdb->prefix;
+		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_pulls' ) as $t ) {
+			$c->query( "DELETE FROM {$p}{$t}" );
+		}
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_extra" );
+		$c->query( "DELETE FROM {$p}mw_keys" );
+		$c->query( "DELETE FROM {$p}options WHERE option_name IN ('" . Releases::ACTIVE . "', '" . Restores::ACTIVE . "', '" . Lease::OPTION . "', 'mw_pause', 'mw_test_rst', 'mw_link', 'mw_link_code') OR option_name LIKE 'mw\\_nonce\\_%'" );
+		$c->close();
+		wp_cache_flush();
+		if ( is_file( Maintenance::path() ) ) {
+			unlink( Maintenance::path() );
+		}
+		@unlink( ABSPATH . Maintenance::PASS );
+		$base = PrivateDir::path( false );
+		foreach ( '' === $base ? array() : array_merge( glob( "{$base}/release-*" ) ?: array(), glob( "{$base}/pull-*" ) ?: array() ) as $d ) {
+			PrivateDir::remove_tree( $d );
+		}
+		exec( 'rm -rf ' . escapeshellarg( self::CAS ) );
+	}
+
+	/** Linked for care, with Backups' key allowed the restore's operations, and Staging's and hosting's keys. */
+	private function link_restore(): void {
+		$ops = array(
+			'care'    => array( 'site.link', 'site.get', 'history.list', 'restore.create', 'restore.get', 'restore.apply' ),
+			'staging' => array( 'site.get', 'pull.create', 'release.create', 'release.get', 'release.apply', 'update.apply', 'reservation.create', 'restore.create', 'restore.get', 'restore.apply' ),
+			'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create', 'restore.get', 'restore.apply' ),
+			'hosting' => array( 'site.get', 'site.pause', 'site.resume', 'restore.create' ),
+		);
+		$ids  = array( 'care' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'staging' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'backups' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'hosting' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WT' );
+		$keys = array();
+		foreach ( $ids as $caller => $id ) {
+			$this->callers[ $caller ] = array( 'key' => $id ) + $this->pair();
+			$keys[] = array( 'key' => $id, 'caller' => $caller, 'public' => $this->callers[ $caller ]['public'], 'ops' => $ops[ $caller ] );
+		}
+		$r = $this->send( 'site.link', array( 'code' => Link::new_code( time() ), 'for' => 'care', 'keys' => $keys ), $ids['care'], $this->callers['care']['secret'] );
+		$this->assertSame( 200, $r->get_status(), (string) wp_json_encode( $r->get_data() ) );
+	}
+
+	/* ------------------------------------------------------------------------------------------ transports */
+
+	/** Backups in this process: the signed route, and pushes straight into Endpoint::push. */
+	private function here(): Restorer {
+		return new Restorer(
+			fn( string $op, array $args ): array => $this->call( 'backups', $op, $args ),
+			static function ( string $body, string $token ): array {
+				$out    = '';
+				$status = 0;
+				$env    = Env::wordpress();
+				try {
+					Endpoint::push( $env, $body, $token, new Push( static function ( int $s ) use ( &$status ): void {
+						$status = $s;
+					}, static function ( string $x ) use ( &$out ): void {
+						$out .= $x;
+					} ) );
+				} finally {
+					$env->close();
+				}
+				return array( $status, $out );
+			}
+		);
+	}
+
+	/** Backups over HTTP, to restore.php on wp-env's web server. $loaded gets how far WordPress loaded there. */
+	private function http( string $caller = 'backups', ?string &$loaded = null ): Restorer {
+		$post = function ( string $body, array $headers ) use ( &$loaded ): array {
+			$origin = self::origin();
+			$r      = wp_remote_post( 'http://wordpress/wp-content/plugins/managedword/restore.php', array( 'headers' => array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ) ) + $headers, 'body' => $body, 'timeout' => 300, 'redirection' => 0 ) );
+			$this->assertNotWPError( $r );
+			$loaded = (string) wp_remote_retrieve_header( $r, 'x-mw-wordpress' );
+			return array( (int) wp_remote_retrieve_response_code( $r ), (string) wp_remote_retrieve_body( $r ) );
+		};
+		return new Restorer(
+			function ( string $op, array $args ) use ( $post, $caller ): array {
+				$body             = (string) wp_json_encode( array( 'site' => self::$site, 'op' => $op, 'args' => (object) $args, 'at' => time(), 'nonce' => bin2hex( random_bytes( 16 ) ) ) );
+				[ $status, $out ] = $post( $body, array( 'X-MW-Key' => $this->callers[ $caller ]['key'], 'X-MW-Signature' => base64_encode( sodium_crypto_sign_detached( $body, $this->callers[ $caller ]['secret'] ) ), 'Content-Type' => 'application/json' ) );
+				$got              = json_decode( $out, true );
+				return array( $status, is_array( $got ) ? $got : array( 'raw' => substr( $out, 0, 2000 ) ) );
+			},
+			static fn( string $body, string $token ): array => $post( $body, array( 'X-MW-Token' => $token ) )
+		);
+	}
+
+	/* ------------------------------------------------------------------------------------------ the site */
+
+	/** A backup of the site as it is now (a real pull at level backup). */
+	private function backup(): array {
+		$made = Pull::create( array( 'level' => 'backup' ), $this->callers['backups']['key'], 'backups', false );
+		$this->assertSame( 'ready', $made['state'], (string) ( Pull::record( $made['pull'] )['why'] ?? '' ) );
+		return Restorer::backup( $made['pull'], self::CAS );
+	}
+
+	/**
+	 * The site's database as a restore puts it back: each of the install's tables but the plugin's own, by its contents
+	 * (the options without the plugin's own, WordPress's cron and transients, which a page load rewrites).
+	 *
+	 * @return array<string, string>
+	 */
+	private function tables(): array {
+		global $wpdb;
+		$c   = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		Export::prepare( $c );
+		$out = array();
+		foreach ( array_keys( ( new Export( $c, $wpdb->prefix ) )->tables() ) as $t ) {
+			$short = substr( $t, strlen( $wpdb->prefix ) );
+			if ( Rows::own_table( $short ) ) {
+				continue;
+			}
+			if ( 'options' === $short ) {
+				$h = hash_init( 'sha256' );
+				foreach ( $c->query( "SELECT option_name, option_value, autoload FROM `{$t}` WHERE option_name NOT LIKE 'mw\\_%' AND option_name <> 'cron' AND option_name NOT LIKE '%transient%' ORDER BY option_name" )->fetch_all() as $row ) {
+					hash_update( $h, json_encode( $row ) . "\n" );
+				}
+				$own = array();
+				foreach ( $c->query( "SELECT option_name, option_value FROM `{$t}` WHERE option_name LIKE 'mw\\_%' ORDER BY option_name" )->fetch_all() as [ $name, $value ] ) {
+					if ( ! Rows::own_name( $name ) ) {
+						hash_update( $h, json_encode( array( $name, $value ) ) . "\n" ); // an option of a plugin named mw_ but not ours
+					}
+				}
+				$out[ $t ] = hash_final( $h );
+				continue;
+			}
+			$out[ $t ] = (string) $c->query( "CHECKSUM TABLE `{$t}` EXTENDED" )->fetch_row()[1];
+		}
+		$c->close();
+		ksort( $out );
+		return $out;
+	}
+
+	/** Every file and empty folder a backup lists is on the site exactly (but the plugin's own folder's). */
+	private function assert_files( array $backup ): void {
+		$checked = 0;
+		foreach ( $backup['lists'] as $role => $entries ) {
+			foreach ( $entries as $e ) {
+				$rel = (string) FileList::bytes( $e[0] );
+				$abs = $backup['roots'][ $role ] . '/' . $rel;
+				if ( 2 === count( $e ) ) {
+					$this->assertDirectoryExists( $abs, "{$role}:{$rel}" );
+					continue;
+				}
+				if ( str_repeat( '0', 64 ) === $e[2] ) {
+					continue; // the plugin's own: never touched
+				}
+				clearstatcache( true, $abs );
+				$this->assertTrue( is_file( $abs ) && ! is_link( $abs ), "{$role}:{$rel} is there" );
+				$this->assertSame( $e[2], hash_file( 'sha256', $abs ), "{$role}:{$rel}" );
+				$this->assertSame( $e[3], sprintf( '%04o', fileperms( $abs ) & 0777 ), "{$role}:{$rel}'s permissions" );
+				++$checked;
+			}
+		}
+		$this->assertGreaterThan( 1000, $checked );
+	}
+
+	/** Changes rows, files and a plugin after the backup, as a site's life would; returns what to look for after. */
+	private function change_the_site(): array {
+		global $wpdb;
+		$post = self::factory()->post->create( array( 'post_title' => 'Written after the backup' ) );
+		update_option( 'blogname', 'Changed after the backup' );
+		update_option( 'mw_test_rst', 'after' );
+		$wpdb->query( "CREATE TABLE {$wpdb->prefix}mw_t_extra ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$wpdb->query( "UPDATE {$wpdb->users} SET display_name = 'Changed' WHERE ID = 1" );
+		// Files: one changed, one removed, one added; a plugin installed, and its own file in uploads.
+		$index = WP_CONTENT_DIR . '/index.php';
+		$this->saved[ $index ] = (string) file_get_contents( $index );
+		file_put_contents( $index, "<?php // changed after the backup\n" );
+		$readme = ABSPATH . 'readme.html';
+		$this->saved[ $readme ] = (string) file_get_contents( $readme );
+		unlink( $readme );
+		chmod( ABSPATH . 'license.txt', 0600 );
+		$plugin = WP_PLUGIN_DIR . '/mw-test-rst';
+		$this->made[] = $plugin;
+		mkdir( "{$plugin}/inc/empty", 0755, true );
+		file_put_contents( "{$plugin}/mw-test-rst.php", "<?php\n/**\n * Plugin Name: MW test restore\n */\n" );
+		file_put_contents( "{$plugin}/inc/a.php", "<?php\n" );
+		$up = wp_upload_dir()['basedir'] . '/mw-test-rst';
+		$this->made[] = $up;
+		mkdir( $up, 0755, true );
+		file_put_contents( "{$up}/later.txt", 'later' );
+		$history = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_journal" );
+		return array( 'post' => $post, 'plugin' => $plugin, 'uploads' => $up, 'history' => $history );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the tests */
+
+	public function test_a_full_restore_puts_every_table_and_file_back_as_the_backup_held_them_and_keeps_the_plugins_own(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$before = $this->tables();
+		$keys   = $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A );
+		$link   = get_option( Link::OPTION );
+		$after  = $this->change_the_site();
+		$this->assertNotSame( $before, $this->tables(), 'the site changed since the backup' );
+		$pulls  = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_pulls" );
+		$mark   = Changes::mark();
+
+		$r            = $this->here();
+		[ $id, $got ] = $r->prepare( $backup );
+		$this->assertSame( 'created', $got['state'] );
+		// The database as the restore left it, before its checks load a page (which WordPress may write on: a block
+		// theme makes its navigation post, rewrite rules are flushed).
+		$restored = null;
+		add_action( 'mw_restore_checking', function () use ( &$restored ): void {
+			$restored = $this->tables();
+		} );
+		$this->assertFalse( $got['push']['complete'] ?? true, 'only what the site no longer holds was pushed' );
+		[ $status, $done ] = $r->apply( $id );
+		$this->assertSame( 200, $status, wp_json_encode( $done ) );
+		$done = $done['result'];
+		$this->assertSame( array( 'restored', 'restored' ), array( $done['state'], $done['outcome'] ?? null ), wp_json_encode( $done ) );
+		$this->assertSame( array( 'home' => 200, 'login' => 200 ), $done['checks'] );
+		$this->assertArrayNotHasKey( 'blocked_by', $done );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/restore.apply.response', $done )['ok'] );
+
+		wp_cache_flush();
+		$this->assertSame( $before, $restored, 'every table is the backup\'s. Posts now: ' . wp_json_encode( $wpdb->get_results( "SELECT ID, post_type, post_status, post_title, post_date FROM {$wpdb->posts}" ) ) . ' Options now: ' . wp_json_encode( $wpdb->get_col( "SELECT option_name FROM {$wpdb->options} WHERE option_name NOT LIKE '%transient%' ORDER BY option_id DESC LIMIT 15" ) ) );
+		$this->assertSame( '0', $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_title = 'Written after the backup'" ), 'a post written since is gone (its ID may be taken again: the table is the backup\'s, its counter too)' );
+		$this->assertFalse( get_option( 'mw_test_rst' ) );
+		$this->assertNull( $wpdb->get_var( "SHOW TABLES LIKE '{$wpdb->prefix}mw\\_t\\_extra'" ), 'a table made since is dropped' );
+		$this->assert_files( $backup );
+		$this->assertDirectoryDoesNotExist( $after['plugin'], 'a plugin installed since is removed' );
+		$this->assertDirectoryDoesNotExist( $after['uploads'] );
+		$this->assertFileExists( ABSPATH . 'wp-config.php' );
+		$this->assertDirectoryExists( Env::plugin_dir() . '/src', 'the plugin\'s own folder is never touched' );
+		$this->assertFileDoesNotExist( Maintenance::path() );
+
+		// The plugin's own records are live's: its keys, link, pulls; the history, with the restore in it.
+		$this->assertSame( $keys, $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A ) );
+		$this->assertSame( $link, get_option( Link::OPTION ) );
+		$this->assertSame( $pulls, (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_pulls" ) );
+		$this->assertGreaterThanOrEqual( $after['history'], (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}mw_journal" ) - 1 );
+		$entry = $wpdb->get_row( $wpdb->prepare( "SELECT entity, action, parts, actor_type, source, release_id FROM {$wpdb->prefix}mw_journal WHERE release_id = %s", $id ), ARRAY_A );
+		$this->assertSame( array( 'entity' => 'site', 'action' => 'restore', 'parts' => '["database","files"]', 'actor_type' => 'managedword', 'source' => 'plugin:managedword', 'release_id' => $id ), $entry );
+		[ , $listed ] = $this->call( 'care', 'history.list', array() );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/history.list.response', $listed['result'] )['ok'] );
+		$this->assertNotSame( $mark, Changes::mark(), 'the change mark moved: no pull from before is streamed' );
+		$this->assertNull( get_option( Restores::ACTIVE, null ) );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+
+		// Asked again, it answers how it ended; the same restore.create answers its state.
+		$this->assertSame( 'restored', $r->get( $id )['state'] );
+		[ , $again ] = $this->call( 'backups', 'restore.create', array( 'restore' => $id, 'summary' => array( 'size' => 2, 'sha256' => str_repeat( 'a', 64 ) ) ) );
+		$this->assertSame( 'request_reused', $again['refused'] );
+	}
+
+	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
+		$backup = $this->backup();
+		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';
+		$this->made[] = $plugin;
+		mkdir( $plugin );
+		file_put_contents( "{$plugin}/mw-test-fatal.php", "<?php\n/**\n * Plugin Name: MW test fatal\n */\nmw_no_such_function_at_load();\n" );
+		update_option( 'active_plugins', array_merge( (array) get_option( 'active_plugins' ), array( 'mw-test-fatal/mw-test-fatal.php' ) ) );
+		sleep( 3 ); // the web server's compiled code revalidated
+		$this->assertTrue( $this->broken(), 'WordPress can\'t start: a plugin fatals as it loads' );
+		$loaded       = null;
+		$r            = $this->http( 'backups', $loaded );
+		[ $id, $got ] = $r->prepare( $backup );
+		$this->assertSame( 'database', $loaded, 'restore.php ran with WordPress\'s database layer only' );
+		[ $status, $done ] = $r->apply( $id );
+		$this->assertSame( 200, $status, wp_json_encode( $done ) );
+		$this->assertSame( array( 'restored', 'restored' ), array( $done['result']['state'], $done['result']['outcome'] ?? null ), wp_json_encode( $done ) );
+		$this->assertDirectoryDoesNotExist( $plugin );
+		sleep( 3 );
+		$this->assertFalse( $this->broken(), 'the site answers again' );
+		$this->assert_files( $backup );
+	}
+
+	public function test_a_restore_when_a_core_file_is_broken_uses_the_fallback_with_nothing_of_wordpress(): void {
+		$backup = $this->backup();
+		$this->literal_config();
+		$version = ABSPATH . WPINC . '/version.php';
+		$this->saved[ $version ] = (string) file_get_contents( $version );
+		file_put_contents( $version, "<?php\n\$wp_version = ;\n" ); // a parse error: WordPress can't load, even its database layer
+		sleep( 3 );
+		$this->assertTrue( $this->broken() );
+		$loaded       = null;
+		$r            = $this->http( 'backups', $loaded );
+		[ $id ]       = $r->prepare( $backup );
+		$this->assertSame( 'none', $loaded, 'restore.php ran with nothing of WordPress' );
+		[ $status, $done ] = $r->apply( $id );
+		$this->assertSame( 200, $status, wp_json_encode( $done ) );
+		$this->assertSame( array( 'restored', 'restored' ), array( $done['result']['state'], $done['result']['outcome'] ?? null ), wp_json_encode( $done ) );
+		$this->assertSame( $this->saved[ $version ], file_get_contents( $version ), 'WordPress\'s own file is the backup\'s again' );
+		sleep( 3 );
+		$this->assertFalse( $this->broken() );
+	}
+
+	public function test_without_wordpress_a_site_whose_database_settings_are_not_literal_is_refused_with_why(): void {
+		// wp-env's own wp-config.php reads every setting from the environment (getenv_docker).
+		$version = ABSPATH . WPINC . '/version.php';
+		$this->saved[ $version ] = (string) file_get_contents( $version );
+		file_put_contents( $version, "<?php\nclass Exception {}\n" ); // a fatal error PHP can't catch: the endpoint answers as the request ends
+		sleep( 3 );
+		$loaded            = null;
+		$r                 = $this->http( 'backups', $loaded );
+		[ $status, $out ]  = $r->call( 'restore.get', array( 'restore' => 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N' ) );
+		$this->assertSame( 503, $status, wp_json_encode( $out ) );
+		$this->assertSame( 'config_not_literal', $out['refused'] ?? null, wp_json_encode( $out ) );
+		$this->assertStringContainsString( 'DB_NAME', $out['why'] );
+		$this->assertFalse( $out['passes'] );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/refusal', $out )['ok'] );
+		$this->assertSame( 'none', $loaded );
+	}
+
+	public function test_a_restore_stopped_part_way_is_named_keeps_the_site_in_maintenance_refuses_other_changes_and_resumes(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$before = $this->tables();
+		$after  = $this->change_the_site();
+		$r               = $this->here();
+		[ $id, , $token ] = $r->prepare( $backup );
+
+		// Before the database is swapped in, a failure changes nothing, and the restore can be applied again.
+		$fail = static function (): void {
+			throw new \RuntimeException( 'Stopped before the swap, for the test.' );
+		};
+		add_action( 'mw_restore_maintenance', $fail );
+		[ , $got ] = $r->apply( $id );
+		remove_action( 'mw_restore_maintenance', $fail );
+		$this->assertSame( array( 'created', 'internal' ), array( $got['result']['state'], $got['result']['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringStartsWith( 'Nothing was changed:', $got['result']['why'] );
+		$this->assertFileDoesNotExist( Maintenance::path() );
+		$this->assertDirectoryExists( $after['plugin'] );
+		$this->assertSame( 'Changed after the backup', $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'blogname'" ) );
+
+		// After the swap: stopped once WordPress's own folder is done.
+		$stop = static function ( string $rst, string $role ): void {
+			if ( 'wordpress' === $role ) {
+				throw new \RuntimeException( 'Stopped after the swap, for the test.' );
+			}
+		};
+		add_action( 'mw_restore_root', $stop, 10, 2 );
+		[ , $got ] = $r->apply( $id );
+		remove_action( 'mw_restore_root', $stop, 10 );
+		$got = $got['result'];
+		$this->assertSame( array( 'applying', 'files:wordpress', 'internal' ), array( $got['state'], $got['step'] ?? null, $got['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( $id, $got['blocked_by']['release'] ?? null );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/restore.get.response', $got )['ok'] );
+		$this->assertSame( $id, Maintenance::current(), 'the site stays in maintenance' );
+		clearstatcache();
+		$this->assertGreaterThan( time() + 86400 * 365, filemtime( Maintenance::path() ), 'held on, however long it takes' );
+		$this->assertSame( 503, $this->page( '/' )[0] );
+		$this->assertDirectoryExists( $after['plugin'], 'the content root isn\'t done yet' );
+		wp_cache_flush();
+		$this->assertSame( $id, get_option( Restores::ACTIVE ) );
+
+		// Nothing else changes the site meanwhile: each is refused as busy, the restore named.
+		[ , $site ] = $this->call( 'care', 'site.get', array() );
+		$this->assertSame( $id, $site['result']['blocked_by']['release'] ?? null, wp_json_encode( $site ) );
+		foreach ( array(
+			array( 'staging', 'reservation.create', array( 'release' => 'rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ', 'counters' => array( 'posts' => 1 ) ) ),
+			array( 'hosting', 'site.pause', array( 'until' => 600 ) ),
+			array( 'backups', 'pull.create', array( 'level' => 'backup' ) ),
+		) as [ $caller, $op, $args ] ) {
+			[ $status, $no ] = $this->call( $caller, $op, $args );
+			$this->assertSame( array( 409, 'busy', $id ), array( $status, $no['refused'] ?? null, $no['blocked_by']['release'] ?? null ), "{$op}: " . wp_json_encode( $no ) );
+		}
+
+		// A file the site held as the backup did (so it wasn't pushed) changes meanwhile: the restore stops for it, naming
+		// its unit, which can still be pushed, and goes on.
+		$silence                   = WP_CONTENT_DIR . '/plugins/index.php';
+		$this->saved[ $silence ] = (string) file_get_contents( $silence );
+		file_put_contents( $silence, "<?php // changed while the restore was stopped\n" );
+		[ , $got ] = $r->apply( $id );
+		$this->assertSame( array( 'applying', 'push_incomplete' ), array( $got['result']['state'], $got['result']['code'] ?? null ), wp_json_encode( $got ) );
+		$f = null;
+		foreach ( $backup['lists']['content'] as $i => $e ) {
+			$f = 'plugins/index.php' === $e[0] ? $i : $f;
+		}
+		$this->assertStringContainsString( "unit 6.{$f}", $got['result']['why'] );
+		$r->send( $id, $token, array( array( 6, $f, (string) file_get_contents( self::CAS . '/' . $backup['lists']['content'][ $f ][2] ) ) ) );
+
+		// Sent again, it takes up from where it stopped: the database isn't loaded again.
+		$wpdb->query( "UPDATE {$wpdb->options} SET option_value = 'written during the stop' WHERE option_name = 'blogname'" );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( array( 'restored', 'restored' ), array( $done['result']['state'], $done['result']['outcome'] ?? null ), wp_json_encode( $done ) );
+		$this->assertSame( 'written during the stop', $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'blogname'" ), 'the database is loaded once' );
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'blogname'", 'Test Blog' ) );
+		$this->assert_files( $backup );
+		$this->assertDirectoryDoesNotExist( $after['plugin'] );
+		$this->assertFileDoesNotExist( Maintenance::path() );
+		wp_cache_flush();
+		$this->assertNull( get_option( Restores::ACTIVE, null ) );
+		[ , $site ] = $this->call( 'care', 'site.get', array() );
+		$this->assertArrayNotHasKey( 'blocked_by', $site['result'] );
+		unset( $before );
+	}
+
+	public function test_a_restore_is_refused_as_busy_while_the_site_is_leased_paused_or_a_release_stopped_part_way(): void {
+		$backup = $this->backup();
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		$lease  = Lease::wordpress();
+		$lease->take( 'rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ:x', 'release.apply', 60, time() );
+		[ $status, $no ] = $r->apply( $id );
+		$this->assertSame( array( 409, 'busy' ), array( $status, $no['refused'] ?? null ), wp_json_encode( $no ) );
+		$this->assertTrue( $no['passes'] );
+		$lease->release( 'rel_01JDX8B3K7M2Q8R4T6V0W2X4YZ:x' );
+
+		update_option( 'mw_pause', wp_json_encode( array( 'until' => time() + 600, 'since' => time(), 'reason' => 'move' ) ) );
+		[ $status, $no ] = $r->apply( $id );
+		$this->assertSame( array( 409, 'busy' ), array( $status, $no['refused'] ?? null ) );
+		$this->assertArrayHasKey( 'paused', $no );
+		delete_option( 'mw_pause' );
+
+		$rel = 'upd_01JDX8B3K7M2Q8R4T6V0W2X4YZ';
+		Releases::with( static fn( $db, $store ) => $store->add( array( 'release_id' => $rel, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'state' => 'held', 'kind' => 'update', 'manifest_hash' => str_repeat( 'a', 64 ), 'units' => '[]', 'created' => gmdate( 'Y-m-d H:i:s' ), 'why' => 'Held for the test.' ) ) );
+		update_option( Releases::ACTIVE, $rel );
+		[ $status, $no ] = $r->apply( $id );
+		$this->assertSame( array( 409, 'busy', $rel ), array( $status, $no['refused'] ?? null, $no['blocked_by']['release'] ?? null ), wp_json_encode( $no ) );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/refusal', $no )['ok'] );
+		delete_option( Releases::ACTIVE );
+
+		$this->assertSame( 'created', $r->get( $id )['state'], 'nothing changed' );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+	}
+
+	public function test_only_backups_keys_can_restore_on_either_endpoint_and_a_push_needs_the_restores_own_token(): void {
+		$id   = 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N';
+		$args = array( 'restore' => $id, 'summary' => array( 'size' => 10, 'sha256' => str_repeat( 'a', 64 ) ) );
+		foreach ( array( 'care', 'staging', 'hosting' ) as $caller ) {
+			[ $status, $no ] = $this->call( $caller, 'restore.create', $args );
+			$this->assertSame( array( 403, 'not_allowed' ), array( $status, $no['refused'] ?? null ), $caller );
+			$r = $this->http( $caller );
+			[ $status, $no ] = $r->call( 'restore.create', $args );
+			$this->assertSame( array( 403, 'not_allowed' ), array( $status, $no['refused'] ?? null ), "{$caller} at restore.php" );
+		}
+		global $wpdb;
+		$this->assertSame( array(), array_intersect( array( 'restore.create', 'restore.get', 'restore.apply' ), json_decode( (string) $wpdb->get_var( $wpdb->prepare( "SELECT ops FROM {$wpdb->prefix}mw_keys WHERE key_id = %s", $this->callers['staging']['key'] ) ), true ) ), 'a key is never stored with operations its caller can\'t have' );
+		[ $status, $made ] = $this->http()->call( 'restore.create', $args );
+		$this->assertSame( 200, $status, wp_json_encode( $made ) );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/restore.create.response', $made['result'] )['ok'] );
+		$this->assertStringEndsWith( '/wp-content/plugins/managedword/restore.php', $made['result']['endpoint'] );
+		foreach ( array( str_repeat( 'b', 64 ), 'nope' ) as $token ) {
+			$out = '';
+			try {
+				$this->http()->send( $id, $token, array( array( 0, null, 'x' ) ) );
+			} catch ( \RuntimeException $e ) {
+				$out = $e->getMessage();
+			}
+			$this->assertStringContainsString( '"bad_token"', $out );
+		}
+		// Unsigned, or not POST: refused before WordPress loads.
+		$origin = self::origin();
+		$host   = array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ) );
+		$get    = wp_remote_get( 'http://wordpress/wp-content/plugins/managedword/restore.php', array( 'headers' => $host ) );
+		$this->assertSame( 400, wp_remote_retrieve_response_code( $get ) );
+		$none   = wp_remote_post( 'http://wordpress/wp-content/plugins/managedword/restore.php', array( 'headers' => $host, 'body' => '{}' ) );
+		$this->assertSame( array( 403, 'unknown_key' ), array( wp_remote_retrieve_response_code( $none ), json_decode( wp_remote_retrieve_body( $none ), true )['refused'] ?? null ) );
+	}
+
+	/** Whether the home page fails: an error status, or PHP's fatal error shown (wp-env displays errors, with 200). */
+	private function broken(): bool {
+		[ $code, $body ] = $this->page( '/' );
+		return 200 !== $code || \ManagedWord\Plugin\Update\Loopback::fatal( $body );
+	}
+
+	public function test_where_a_host_refuses_restore_php_a_restores_push_goes_through_the_streams_fallback_route(): void {
+		$was = get_option( 'active_plugins' );
+		update_option( 'active_plugins', array( 'managedword/managedword.php' ) ); // the web server's site runs the plugin
+		try {
+			$origin = self::origin();
+			$r      = new Restorer(
+				fn( string $op, array $args ): array => $this->call( 'backups', $op, $args ),
+				function ( string $body, string $token ) use ( $origin ): array {
+					$got = wp_remote_post( 'http://wordpress/?rest_route=/managedword/v1/stream', array( 'headers' => array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ), 'X-MW-Token' => $token ), 'body' => $body, 'timeout' => 120 ) );
+					$this->assertNotWPError( $got );
+					return array( (int) wp_remote_retrieve_response_code( $got ), (string) wp_remote_retrieve_body( $got ) );
+				}
+			);
+			[ $id, $got ] = $r->prepare( $this->backup() );
+			$this->assertSame( array( 'created', true ), array( $got['state'], $got['manifest']['checked'] ), wp_json_encode( $got ) );
+			$this->assertTrue( $got['push']['units'][1]['complete'], 'the database dump came through the fallback route' );
+		} finally {
+			update_option( 'active_plugins', $was );
+		}
+	}
+
+	/** A page from the web server, as a visitor asks for it. @return array{0: int, 1: string} */
+	private function page( string $path ): array {
+		$origin = self::origin();
+		$r      = wp_remote_get( 'http://wordpress' . $path, array( 'headers' => array( 'Host' => substr( $origin, strpos( $origin, '//' ) + 2 ) ), 'redirection' => 0, 'timeout' => 60 ) );
+		$this->assertNotWPError( $r );
+		return array( (int) wp_remote_retrieve_response_code( $r ), (string) wp_remote_retrieve_body( $r ) );
+	}
+
+	/** wp-config.php with its database settings and table prefix as literals (wp-env's reads them from the environment). */
+	private function literal_config(): void {
+		global $wpdb;
+		$file = ABSPATH . 'wp-config.php';
+		$was  = (string) file_get_contents( $file );
+		$this->saved[ $file ] = $was;
+		$now = $was;
+		foreach ( array( 'DB_NAME' => DB_NAME, 'DB_USER' => DB_USER, 'DB_PASSWORD' => DB_PASSWORD, 'DB_HOST' => DB_HOST ) as $name => $value ) {
+			$now = (string) preg_replace( "/define\\(\\s*'{$name}',.*\\);/", "define( '{$name}', " . var_export( $value, true ) . ' );', $now, 1 );
+		}
+		$now = (string) preg_replace( '/^\$table_prefix\s*=.*;$/m', '$table_prefix = ' . var_export( $wpdb->prefix, true ) . ';', $now, 1 );
+		file_put_contents( $file, $now );
+		$this->assertStringContainsString( "define( 'DB_NAME', " . var_export( DB_NAME, true ), (string) file_get_contents( $file ) );
+	}
+}

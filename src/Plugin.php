@@ -25,6 +25,7 @@ final class Plugin {
 		Release\Releases::register( $ops );
 		Update\Updates::register( $ops );
 		Pause\Pause::register( $ops ); // and a pause that has run out is ended now
+		Restore\Restores::register( $ops ); // also answered by restore.php, which runs without WordPress
 		History\History::register( $ops );
 		Changes::register();
 		Admin::register();

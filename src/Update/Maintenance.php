@@ -44,6 +44,13 @@
  * exactly then, and ignores it after, with nothing renewing it, however long the pause (WordPress counts a time still
  * ahead as recent). Only the plugin's own routes, stream.php and its fallback get through, so the final pull and
  * site.get still work. An update is refused while a pause's maintenance is on, and a pause while an update's is.
+ *
+ * A restore (Restore\Run) is this same gate too, its first comment naming the restore, with its own pass (its checks).
+ * It's written without WordPress where restore.php runs without it (place() gives the gate the REST path and the
+ * plugin's name WordPress would). Until the restore's database is swapped in it lapses like an update's; from then on
+ * there's no going back, so forever() sets its time as a moved site's pause does: WordPress honours it until the
+ * restore ends it, however long that takes, and sweep() leaves it while the restore is still named
+ * (Restore\Restores::ACTIVE).
  */
 
 namespace ManagedWord\Plugin\Update;
@@ -79,6 +86,19 @@ final class Maintenance {
 	private string $hash = '';
 	private int $at      = 0;
 
+	/** Held on for good (forever()): refresh() no longer moves its time. */
+	private bool $held = false;
+
+	/** The gate's REST path and the plugin's name, where WordPress isn't there to give them (place()). */
+	private static ?string $rest   = null;
+	private static ?string $plugin = null;
+
+	/** What code() needs from WordPress, given where WordPress isn't loaded: its REST path, and the plugin's basename. */
+	public static function place( string $rest, string $plugin ): void {
+		self::$rest   = $rest;
+		self::$plugin = $plugin;
+	}
+
 	public function __construct( private string $id ) {}
 
 	public static function path(): string {
@@ -96,7 +116,7 @@ final class Maintenance {
 			return null;
 		}
 		$head = (string) @file_get_contents( self::path(), false, null, 0, 200 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		return preg_match( '#^<\?php\n' . preg_quote( self::MARK, '#' ) . '(upd_[0-7][0-9A-HJKMNP-TV-Z]{25}|' . self::PAUSE . ')\n#', $head, $m ) ? $m[1] : '';
+		return preg_match( '#^<\?php\n' . preg_quote( self::MARK, '#' ) . '((?:upd|rst)_[0-7][0-9A-HJKMNP-TV-Z]{25}|' . self::PAUSE . ')\n#', $head, $m ) ? $m[1] : '';
 	}
 
 	/** Puts the site in maintenance with a new pass, and returns the pass. */
@@ -123,7 +143,7 @@ final class Maintenance {
 
 	/** Moves WordPress's ten minutes on (at most every REFRESH seconds, unless $now). */
 	public function refresh( bool $now = false ): void {
-		if ( '' === $this->hash || ( ! $now && time() - $this->at < self::REFRESH ) ) {
+		if ( '' === $this->hash || $this->held || ( ! $now && time() - $this->at < self::REFRESH ) ) {
 			return;
 		}
 		$cur = self::current();
@@ -137,6 +157,26 @@ final class Maintenance {
 			throw new Failure( 'write_failed', "The site's maintenance couldn't be renewed." );
 		}
 		$this->at = time();
+	}
+
+	/**
+	 * Keeps this maintenance on until it's ended (off()), however long that takes: its time set as a moved site's pause
+	 * sets it (FOREVER), and refresh() no longer moves it. Put back first if something removed it.
+	 */
+	public function forever(): void {
+		if ( '' === $this->hash ) {
+			throw new Failure( 'internal', 'Maintenance is held on only once it is on.' );
+		}
+		if ( self::current() !== $this->id ) {
+			self::put( self::pass_path(), $this->hash . "\n" );
+			self::put( self::path(), self::code( $this->id ) );
+		}
+		clearstatcache( true, self::path() );
+		if ( ! @touch( self::path(), self::FOREVER - self::LIFE ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new Failure( 'write_failed', "The site's maintenance couldn't be kept on." );
+		}
+		clearstatcache( true, self::path() );
+		$this->held = true;
 	}
 
 	/**
@@ -183,6 +223,7 @@ final class Maintenance {
 	/** Ends maintenance: the files removed, if they're this update's. */
 	public function off(): void {
 		$this->hash = '';
+		$this->held = false;
 		self::remove( $this->id );
 	}
 
@@ -223,15 +264,16 @@ final class Maintenance {
 			return;
 		}
 		global $wpdb; // as the database holds it now, never a cache: another process may have started the update
-		if ( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Releases::ACTIVE ) ) !== $now ) {
+		$active = str_starts_with( $now, 'rst_' ) ? \ManagedWord\Plugin\Restore\Restores::ACTIVE : Releases::ACTIVE; // a restore's is kept while the restore is named
+		if ( $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $active ) ) !== $now ) {
 			self::remove( $now );
 		}
 	}
 
 	/** The .maintenance: the same code for every update, its first comment naming this one. */
 	private static function code( string $id ): string {
-		$rest   = untrailingslashit( (string) wp_parse_url( home_url( '/' . rest_get_url_prefix() ), PHP_URL_PATH ) );
-		$plugin = plugin_basename( Plugin::dir() . '/managedword.php' );
+		$rest   = self::$rest ?? untrailingslashit( (string) wp_parse_url( home_url( '/' . rest_get_url_prefix() ), PHP_URL_PATH ) );
+		$plugin = self::$plugin ?? plugin_basename( Plugin::dir() . '/managedword.php' );
 		return "<?php\n" . self::MARK . "{$id}\n"
 			. "// WordPress ends this maintenance itself ten minutes after the file's time: an update moves it on as it works, a pause sets it ten minutes before the pause ends. The plugin removes it when the update or the pause ends.\n"
 			. "\$upgrading = (float) @filemtime( __FILE__ );\n"

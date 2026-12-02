@@ -101,6 +101,71 @@ final class Config {
 	 */
 	public static function parse( string $source, ?callable $is_path = null ): array {
 		$is_path ??= array( self::class, 'is_path' );
+		[ $found, $prefix, $not_followed ] = self::scan( $source );
+		$constants = new \stdClass();
+		$not       = array();
+		$left      = array();
+		foreach ( $found as $name => $all ) {
+			[ $value, $why ] = self::settle( $all );
+			$path            = null === $why && is_string( $value ) && $is_path( $value );
+			if ( preg_match( self::INSTALL, $name ) || preg_match( self::SERVICES, $name ) || preg_match( self::HOSTS, $name ) || ( 'WP_DEBUG_LOG' === $name && ! is_bool( $value ) ) || $path ) {
+				$left[] = $name;
+			} elseif ( null !== $why ) {
+				$not[] = array( 'name' => $name, 'why' => $why );
+			} else {
+				$constants->{$name} = $value;
+			}
+		}
+		return array(
+			'table_prefix' => self::prefix( $prefix ),
+			'constants'    => $constants,
+			'not_literal'  => $not,
+			'not_followed' => $not_followed,
+			'left_out'     => $left,
+		);
+	}
+
+	/**
+	 * Settings of the install itself, as restore.php's fallback reads them without running anything (the database's,
+	 * the folders'): each of $names wp-config.php gives as a literal, settled as parse() settles a define; why for each it
+	 * gives otherwise (expression, conditional, redefined, no_value, unrepresentable); the table prefix when it's a
+	 * literal (null otherwise); and whether anything in the file couldn't be followed (an include, a parse error...), so a
+	 * name that's absent may still be set elsewhere.
+	 *
+	 * @param string[] $names
+	 * @return array{values: array<string, mixed>, not_literal: array<string, string>, table_prefix: ?string, followed: bool}
+	 */
+	public static function settings( string $source, array $names ): array {
+		[ $found, $prefix, $not_followed ] = self::scan( $source );
+		$values = array();
+		$not    = array();
+		foreach ( $names as $name ) {
+			if ( ! isset( $found[ $name ] ) ) {
+				continue;
+			}
+			[ $value, $why ] = self::settle( $found[ $name ] );
+			if ( null === $why ) {
+				$values[ $name ] = $value;
+			} else {
+				$not[ $name ] = $why;
+			}
+		}
+		return array( 'values' => $values, 'not_literal' => $not, 'table_prefix' => self::prefix( $prefix ), 'followed' => ! $not_followed );
+	}
+
+	/** The table prefix when every assignment of it is the same literal, and it's one WordPress takes. */
+	private static function prefix( array $prefix ): ?string {
+		$prefix = array_values( array_unique( $prefix, SORT_REGULAR ) );
+		return 1 === count( $prefix ) && is_string( $prefix[0] ) && preg_match( '/^[A-Za-z0-9_]{1,64}$/', $prefix[0] ) ? $prefix[0] : null;
+	}
+
+	/**
+	 * The file's defines, as found: each name's every define [ value or null, why or null, conditional ], every
+	 * assignment of $table_prefix (its literal, or null), and what couldn't be followed.
+	 *
+	 * @return array{0: array<string, array<int, array{0: mixed, 1: ?string, 2: bool}>>, 1: array<int, ?string>, 2: array<int, array>}
+	 */
+	private static function scan( string $source ): array {
 		$not_followed = array();
 		try {
 			$raw = token_get_all( $source, TOKEN_PARSE );
@@ -251,28 +316,7 @@ final class Config {
 			}
 			$found[ $named['name'] ][] = array( $v[0], ( is_string( $v[0] ) && ! preg_match( '//u', $v[0] ) ) || $v[0] instanceof \stdClass ? 'unrepresentable' : null, $conditional );
 		}
-		$constants = new \stdClass();
-		$not       = array();
-		$left      = array();
-		foreach ( $found as $name => $all ) {
-			[ $value, $why ] = self::settle( $all );
-			$path            = null === $why && is_string( $value ) && $is_path( $value );
-			if ( preg_match( self::INSTALL, $name ) || preg_match( self::SERVICES, $name ) || preg_match( self::HOSTS, $name ) || ( 'WP_DEBUG_LOG' === $name && ! is_bool( $value ) ) || $path ) {
-				$left[] = $name;
-			} elseif ( null !== $why ) {
-				$not[] = array( 'name' => $name, 'why' => $why );
-			} else {
-				$constants->{$name} = $value;
-			}
-		}
-		$prefix = array_values( array_unique( $prefix, SORT_REGULAR ) );
-		return array(
-			'table_prefix' => 1 === count( $prefix ) && is_string( $prefix[0] ) && preg_match( '/^[A-Za-z0-9_]{1,64}$/', $prefix[0] ) ? $prefix[0] : null,
-			'constants'    => $constants,
-			'not_literal'  => $not,
-			'not_followed' => $not_followed,
-			'left_out'     => $left,
-		);
+		return array( $found, $prefix, $not_followed );
 	}
 
 	/**

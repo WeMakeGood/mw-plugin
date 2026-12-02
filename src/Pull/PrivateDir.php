@@ -23,23 +23,37 @@ final class PrivateDir {
 			if ( ! $make ) {
 				return '';
 			}
-			$outside = dirname( rtrim( ABSPATH, '/' ) );
-			$choice  = self::outside_allowed( $outside, $_SERVER['DOCUMENT_ROOT'] ?? null, PHP_SAPI ) // phpcs:ignore WordPress.Security
-				? 'outside' : 'mw-private-' . bin2hex( random_bytes( 16 ) );
+			$choice = self::choose( ABSPATH );
 			if ( ! add_option( self::OPTION, $choice, '', false ) ) {
 				$choice = (string) get_option( self::OPTION ); // another request chose first
 			}
 		}
-		$dir = 'outside' === $choice ? dirname( rtrim( ABSPATH, '/' ) ) . '/mw-private' : self::content_dir() . '/' . basename( $choice );
-		if ( $make && ! is_dir( $dir ) ) {
-			mkdir( $dir, 0700, true );
-		}
+		$dir = self::at( (string) $choice, ABSPATH, self::content_dir() );
 		if ( $make ) {
-			foreach ( array( 'index.php' => "<?php // Silence.\n", '.htaccess' => "Require all denied\nDeny from all\n" ) as $f => $c ) {
-				is_file( "{$dir}/{$f}" ) || file_put_contents( "{$dir}/{$f}", $c );
-			}
+			self::make( $dir );
 		}
 		return $dir;
+	}
+
+	/** A new choice of folder, as path() makes it the first time ($abspath: WordPress's folder). */
+	public static function choose( string $abspath ): string {
+		return self::outside_allowed( dirname( rtrim( $abspath, '/' ) ), $_SERVER['DOCUMENT_ROOT'] ?? null, PHP_SAPI ) // phpcs:ignore WordPress.Security
+			? 'outside' : 'mw-private-' . bin2hex( random_bytes( 16 ) );
+	}
+
+	/** The folder made if it isn't there, with its deny rule. */
+	public static function make( string $dir ): void {
+		if ( ! is_dir( $dir ) ) {
+			mkdir( $dir, 0700, true );
+		}
+		foreach ( array( 'index.php' => "<?php // Silence.\n", '.htaccess' => "Require all denied\nDeny from all\n" ) as $f => $c ) {
+			is_file( "{$dir}/{$f}" ) || file_put_contents( "{$dir}/{$f}", $c );
+		}
+	}
+
+	/** The folder a choice names: beside WordPress's folder ("outside"), or in the content folder under its name. */
+	public static function at( string $choice, string $abspath, string $content ): string {
+		return 'outside' === $choice ? dirname( rtrim( $abspath, '/' ) ) . '/mw-private' : rtrim( $content, '/' ) . '/' . basename( $choice );
 	}
 
 	/** Whether a folder beside WordPress's is outside the web root, writable, and asked from the web. */

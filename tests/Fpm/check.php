@@ -5,7 +5,9 @@
  * after it and streams. Then a release: made, its file pushed through stream.php (SHORTINIT) and the fallback route,
  * applied, and undone by a second release, all over HTTP. Then an update: a test plugin updated from v1 to v2 with
  * update.apply, whose own requests (through maintenance with its pass, its migration as an administrator, its checks)
- * PHP-FPM serves after the update resets its compiled code. Exits non-zero on the first failure.
+ * PHP-FPM serves after the update resets its compiled code. Then a restore: a backup made from a pull, the site changed,
+ * and the backup put back through restore.php (signed requests, pushes, the apply and its checks), all over HTTP.
+ * Exits non-zero on the first failure.
  */
 
 use ManagedWord\Plugin\Link;
@@ -45,7 +47,7 @@ $backups = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV' ) + $pair();
 $staging = array( 'key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX' ) + $pair();
 $keys    = array(
 	array( 'key' => $care['key'], 'caller' => 'care', 'public' => $care['public'], 'ops' => array( 'site.link', 'site.get' ) ),
-	array( 'key' => $backups['key'], 'caller' => 'backups', 'public' => $backups['public'], 'ops' => array( 'pull.create', 'pull.get', 'pull.delete' ) ),
+	array( 'key' => $backups['key'], 'caller' => 'backups', 'public' => $backups['public'], 'ops' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create', 'restore.get', 'restore.apply' ) ),
 	array( 'key' => $staging['key'], 'caller' => 'staging', 'public' => $staging['public'], 'ops' => array( 'release.create', 'release.get', 'release.apply', 'update.apply' ) ),
 );
 $GLOBALS['wpdb']->query( 'DELETE FROM ' . $GLOBALS['wpdb']->prefix . 'mw_keys' ); // an earlier run's keys and link
@@ -189,4 +191,59 @@ clearstatcache();
 '2' === get_option( 'mw_fpm_upd_db' ) || $fail( "the update's migration didn't run: " . wp_json_encode( get_option( 'mw_fpm_upd_db' ) ) );
 "v2\n" === file_get_contents( "{$folder}/readme.txt" ) || $fail( 'the plugin folder is not v2' );
 is_file( ABSPATH . '.maintenance' ) && $fail( 'maintenance was left on' );
-printf( "update.apply under PHP-FPM: applied in %.1f s, its migration run, checks %s, maintenance off\nOK\n", $secs, wp_json_encode( $applied['result']['checks'] ) );
+printf( "update.apply under PHP-FPM: applied in %.1f s, its migration run, checks %s, maintenance off\n", $secs, wp_json_encode( $applied['result']['checks'] ) );
+
+// A restore: a backup of the site now (a pull), then an option and a file changed and a file added, then the backup
+// pushed and applied through restore.php, which PHP-FPM serves with only WordPress's database layer.
+$later = wp_upload_dir( null, false )['basedir'] . '/mw-fpm-restore-later.txt';
+@unlink( $later ); // an earlier run's, which a backup would otherwise hold
+register_shutdown_function( static fn() => @unlink( $later ) );
+$made = Pull::create( array( 'level' => 'backup' ), $backups['key'], 'backups', false );
+'ready' === $made['state'] || $fail( 'the backup\'s pull: ' . wp_json_encode( $made ) );
+$backup = \ManagedWord\Tests\Support\Restorer::backup( $made['pull'], '/tmp/mw-fpm-restore' );
+register_shutdown_function( static fn() => exec( 'rm -rf /tmp/mw-fpm-restore' ) );
+$blog   = get_option( 'blogname' );
+update_option( 'blogname', 'Changed after the backup' );
+$readme = ABSPATH . 'readme.html';
+$was    = (string) file_get_contents( $readme );
+file_put_contents( $readme, 'changed after the backup' );
+file_put_contents( $later, 'later' );
+$endpoint = "{$base}/wp-content/plugins/managedword/restore.php";
+$loaded   = '';
+$restorer = new \ManagedWord\Tests\Support\Restorer(
+	static function ( string $op, array $args ) use ( $endpoint, $backups, $site, &$loaded ): array {
+		$body = (string) wp_json_encode( array( 'site' => $site, 'op' => $op, 'args' => (object) $args, 'at' => time(), 'nonce' => bin2hex( random_bytes( 16 ) ) ) );
+		$c    = curl_init( $endpoint );
+		curl_setopt_array( $c, array( CURLOPT_POST => true, CURLOPT_POSTFIELDS => $body, CURLOPT_HTTPHEADER => array( 'Content-Type: application/json', "X-MW-Key: {$backups['key']}", 'X-MW-Signature: ' . base64_encode( sodium_crypto_sign_detached( $body, $backups['secret'] ) ) ), CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 600, CURLOPT_HEADERFUNCTION => static function ( $c, string $h ) use ( &$loaded ): int {
+			if ( 0 === stripos( $h, 'X-MW-WordPress:' ) ) {
+				$loaded = trim( substr( $h, 15 ) );
+			}
+			return strlen( $h );
+		} ) );
+		$out  = (string) curl_exec( $c );
+		$code = (int) curl_getinfo( $c, CURLINFO_RESPONSE_CODE );
+		curl_close( $c );
+		return array( $code, (array) json_decode( $out, true ) );
+	},
+	static function ( string $body, string $token ) use ( $post, $endpoint ): array {
+		[ $code, $out ] = $post( $endpoint, $body, array( "X-MW-Token: {$token}", 'Content-Type: ' . Stream::TYPE ) );
+		return array( $code, $out );
+	},
+	1000000 // nginx takes 1 MB bodies by default: a caller starts at 1 MB, and grows only to what the site takes
+);
+try {
+	[ $rst ] = $restorer->prepare( $backup );
+} catch ( \RuntimeException $e ) {
+	$fail( 'the restore\'s push: ' . $e->getMessage() );
+}
+'database' === $loaded || $fail( "restore.php didn't run with WordPress's database layer ({$loaded})" );
+[ $code, $done ] = $restorer->apply( $rst );
+'restored' === ( $done['result']['state'] ?? '' ) && 'restored' === ( $done['result']['outcome'] ?? '' ) || $fail( "restore.apply answered {$code}: " . wp_json_encode( $done ) );
+array( 'home' => 200, 'login' => 200 ) === $done['result']['checks'] || $fail( 'the restore\'s checks: ' . wp_json_encode( $done['result']['checks'] ) );
+wp_cache_flush();
+clearstatcache();
+$blog === get_option( 'blogname' ) || $fail( 'the restored option is ' . wp_json_encode( get_option( 'blogname' ) ) );
+$was === file_get_contents( $readme ) || $fail( 'readme.html is not the backup\'s' );
+is_file( $later ) && $fail( 'a file added since the backup is still there' );
+is_file( ABSPATH . '.maintenance' ) && $fail( 'maintenance was left on' );
+echo "restore.apply under PHP-FPM through restore.php: restored, checks " . wp_json_encode( $done['result']['checks'] ) . ", maintenance off\nOK\n";

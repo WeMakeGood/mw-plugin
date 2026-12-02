@@ -57,6 +57,12 @@ final class Releases {
 	/** A release's ID, or an update's (upd_): Staging's. */
 	const ID_RE = '/^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
 
+	/**
+	 * Any record kept in the release tables, a restore's (rst_: Backups', Restore\Restores) too: each has its folder
+	 * and is cleaned up alike. Only releases and updates (ID_RE) are ever reached by a release's operations.
+	 */
+	const DIR_RE = '/^(rel|upd|rst)_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
+
 	/** The option naming the release applying or reversing now. */
 	const ACTIVE = 'mw_release_active';
 
@@ -95,7 +101,7 @@ final class Releases {
 
 	/** The release's folder in the private folder, its real path; its ID is checked before it names a path. */
 	public static function dir( string $id, bool $make ): string {
-		if ( ! preg_match( self::ID_RE, $id ) ) {
+		if ( ! preg_match( self::DIR_RE, $id ) ) {
 			throw new \InvalidArgumentException( 'Not a release ID.' );
 		}
 		$base = PrivateDir::path( $make );
@@ -169,6 +175,7 @@ final class Releases {
 			$lease->take( $holder, 'reservation.create', 60, time() ); // busy, while anything else changes the site
 			try {
 				Pause::refuse( 'reservation.create' ); // the lease is given back below
+				\ManagedWord\Plugin\Restore\Restores::refuse( 'reservation.create' );
 				return (array) $reservations->create( $id, (array) $args['counters'], $key, false );
 			} finally {
 				$lease->release( $holder );
@@ -659,6 +666,7 @@ final class Releases {
 			$holder = Lease::holder( $id );
 			$lease->take( $holder, 'release.apply', Apply::LEASE, time() ); // busy, while anything else holds it; before the long checks
 			Pause::refuse( 'release.apply', static fn() => $lease->release( $holder ) ); // read after the lease was taken: a pause started meanwhile is seen
+			\ManagedWord\Plugin\Restore\Restores::refuse( 'release.apply', static fn() => $lease->release( $holder ) ); // and a restore stopped part-way
 			$other = get_option( self::ACTIVE );
 			if ( is_string( $other ) && $other !== $id && preg_match( self::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 				$lease->release( $holder );
@@ -913,7 +921,7 @@ final class Releases {
 			$n = 0;
 			foreach ( $store->older_than( gmdate( 'Y-m-d H:i:s', time() - $keep ) ) as $id ) {
 				$r = $store->release( $id );
-				if ( preg_match( self::ID_RE, $id ) && ! in_array( $r['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
+				if ( preg_match( self::DIR_RE, $id ) && ! in_array( $r['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 					self::remove_beside( $store, $id );
 					$store->remove( $id );
 					PrivateDir::remove_tree( self::dir( $id, false ) );
@@ -922,7 +930,7 @@ final class Releases {
 			}
 			foreach ( $db->all( 'SELECT release_id FROM `' . $store->list_table() . "` WHERE state = 'created' AND created < " . $db->str( gmdate( 'Y-m-d H:i:s', time() - $unused ) ) ) as $r ) {
 				$id = (string) $r['release_id'];
-				if ( preg_match( self::ID_RE, $id ) && $store->set( $id, array( 'state' => 'failed', 'code' => 'expired', 'why' => 'The release was never applied, so what was pushed for it was removed.', 'token_hash' => null, 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) ) ) {
+				if ( preg_match( self::DIR_RE, $id ) && $store->set( $id, array( 'state' => 'failed', 'code' => 'expired', 'why' => 'It was never applied, so what was pushed for it was removed.', 'token_hash' => null, 'finished' => gmdate( 'Y-m-d H:i:s' ) ), array( 'created' ) ) ) {
 					PrivateDir::remove_tree( self::dir( $id, false ) . '/in' );
 				}
 			}

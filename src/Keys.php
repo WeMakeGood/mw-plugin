@@ -21,7 +21,7 @@ final class Keys {
 		global $wpdb;
 		$out = array();
 		foreach ( (array) $wpdb->get_results( 'SELECT * FROM ' . Schema::keys() . ' ORDER BY key_id', ARRAY_A ) as $row ) { // phpcs:ignore WordPress.DB.PreparedSQL
-			$out[ $row['key_id'] ] = self::row( $row );
+			$out[ $row['key_id'] ] = self::from_row( $row );
 		}
 		return $out;
 	}
@@ -32,7 +32,7 @@ final class Keys {
 			return null;
 		}
 		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . Schema::keys() . ' WHERE key_id = %s', $key_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-		return is_array( $row ) ? self::row( $row ) : null;
+		return is_array( $row ) ? self::from_row( $row ) : null;
 	}
 
 	/**
@@ -81,8 +81,8 @@ final class Keys {
 		$wpdb->query( 'DELETE FROM ' . Schema::keys() ); // phpcs:ignore WordPress.DB.PreparedSQL
 	}
 
-	/** @return array{key: string, caller: string, public: string, ops: string[], added: string} */
-	private static function row( array $row ): array {
+	/** A stored key's row as a key. @return array{key: string, caller: string, public: string, ops: string[], added: string} */
+	public static function from_row( array $row ): array {
 		$ops = json_decode( (string) $row['ops'], true );
 		return array(
 			'key'    => (string) $row['key_id'],

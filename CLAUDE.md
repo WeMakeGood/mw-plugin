@@ -107,6 +107,46 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `site.pause {moved: true}`, once the move has succeeded, makes it permanent: the file's time 2038-01-19 (the latest
   every filesystem holds), so WordPress keeps honouring it; only `site.resume` ends it, while the keys still exist. A move
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).
+- Restores (`src/Restore/`): `restore.create`, `restore.get`, `restore.apply`, Backups only (no other caller's key can
+  ever be allowed them), answered by `restore.php` beside `stream.php` and by the signed route where WordPress runs
+  whole. `restore.php` refuses a request without well-formed headers before WordPress is touched, then loads WordPress
+  only under `SHORTINIT` (with `MW_PLUGIN_STREAM`); when even that fails (an error thrown, a fatal error, or WordPress
+  ending the request while it loads, caught by a shutdown function with its output dropped), it answers with nothing of
+  WordPress (`Env::bare`): the database's settings, `$table_prefix`, `WP_CONTENT_DIR` and `UPLOADS` read from
+  wp-config.php by `Pull\Config::settings` (literals only), refused `config_not_literal` otherwise (our team restores by
+  hand). The answer's `X-MW-WordPress` says which (`database`, `none`). Signed requests pass the signed route's own
+  checks (`Request\Envelope`), with keys, link and one-use values read on the plugin's own connection. Everything a
+  restore reads or writes goes through `Env` on `Release\Db`, never `$wpdb` or WordPress's caches; the lease through
+  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is a record of kind `restore` (ID `rst_`)
+  in the release tables, its folder `release-<id>` (cleaned up as a release's: `Releases::DIR_RE`). Its units: 0 the
+  manifest (`files/restore-manifest`: prefix, layout, lists' sizes, `leave_alone`), 1 the dump (the pull's
+  `database.sql.gz` format), 2 to 4 each walked root's list (`files/restore-list`, a line per entry, in a depth-first
+  walk's byte order: the path with `/` as NUL), then n 5 to 7 and f its line for each file of more than 0 bytes. Pushes
+  go to `restore.php` (`Restore\Endpoint::push`, reusing `Push::receive`), or the stream's fallback route while
+  WordPress runs; never `stream.php`. `Lists` checks the manifest (the site's prefix; its roots laid out now as the
+  backup's: `Layout::plan` compared with the pull's `roots`) and then the lists a line at a time, writing the file
+  units in one transaction. The roots are `Layout::current()` under WordPress whole, else the newest pull's recorded
+  roots (each still that folder), else as WordPress works them out with no plugin; recorded at the check, and the apply
+  refused if they've moved. `Run` (the apply): refused busy (paused, a release/update or another restore stopped, a
+  lease held, another tool's or an update's maintenance, tables behind); `ready()` reads again every unit it needs and,
+  for each file not pushed, the site's own (the same size and SHA-256 needs no push), and refuses a link where the
+  backup has a folder; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
+  `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
+  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in); a failure up to
+  the swap changes nothing and leaves the restore created with code and why. From the swap: `step` recorded, maintenance
+  held on (`Maintenance::forever`: the moved pause's time, untouched by `refresh`, left by `sweep` while ACTIVE names
+  it); each root made exactly its list (`Tree`: merged with the live walk, a folder's names at a time; put by
+  `.mw-restore-*.tmp` and rename; never touched: the plugin's folder, the private folder, nested roots, `wp-config.php`
+  and the maintenance files at WordPress's top, `leave_alone`, links unless a file replaces one at its very path);
+  OPcache reset; checks (`Restore\Checks`: home and wp-login.php through maintenance's pass, to the server that answered
+  the request, or `Update\Loopback` from the CLI; they gate nothing: outcome `restored` or `checks_failed`); the change
+  mark raised; history (`site`, action `restore`, parts `database`, `files`). A stop after the swap leaves it
+  `applying`, in maintenance, named `blocked_by` (site.get; release.apply, update.apply, reservation.create, pull.create
+  and site.pause refuse busy through `Restores::refuse`); restore.apply again resumes from its step (the dump never
+  loaded twice: `RestorePoint::repair`). Known limits: two names differing only by case on a case-insensitive
+  filesystem aren't told apart; the REST prefix in the gate written without WordPress is `wp-json` (a filtered one
+  isn't known). `tests/Measure/restore.php` measures a root of 100,000 files under 128M (about 2 MiB above WordPress's
+  own). `tests/Support/Restorer.php` plays Backups for the tests and the FPM check.
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
   test process waits out that server's compiled-code revalidation after each swap, and each test's plugin has a folder
   name of its own. Its core test fetches WordPress's packages from wordpress.org into the container's `/tmp/mw-core`
@@ -114,7 +154,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
 - `bin/check-fpm`: a pull under real PHP-FPM (nginx and the official WordPress FPM image on wp-env's network), which
   shows `pull.create` answering before the pull finishes; wp-env's own Apache (mod_php) and the CLI can't. It also
   makes a release (its manifest pushed as unit 0), pushes its file through `stream.php` and the fallback route,
-  applies it, and undoes it with a second release, over HTTP; and applies an update to a test plugin.
+  applies it, and undoes it with a second release, over HTTP; applies an update to a test plugin; and restores a backup
+  of the site through `restore.php` (its pushes in bodies of 1 MB, nginx's default limit).
 - `vendor/bin/phpunit`: the unit tests, no WordPress. `bin/check-wordpress`: WordPress's own suite under wp-env
   (needs Docker; `npm install` first).
 - Each piece of work is a branch off `main`, merged back fast-forward when tagged, then deleted.
