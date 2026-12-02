@@ -77,6 +77,25 @@ final class RestoreTest extends TestCase {
 		unlink( $f );
 	}
 
+	public function test_on_a_case_blind_root_a_list_with_names_colliding_by_case_is_refused(): void {
+		$sha = str_repeat( 'a', 64 );
+		foreach ( array(
+			'two files'          => array( array( 'Readme.txt', 1, $sha, '0644' ), array( 'readme.txt', 1, $sha, '0644' ) ),
+			'two folders'        => array( array( 'Dir/x', 1, $sha, '0644' ), array( 'dir/y', 1, $sha, '0644' ) ),
+			'a file and a folder' => array( array( 'a/b/C', 1, $sha, '0644' ), array( 'a/b/c/', '0755' ) ),
+		) as $what => $lines ) {
+			$f = $this->list( $lines );
+			$this->assertNull( Lists::scan( $f, 'content', count( $lines ), null ), "{$what}: a case-sensitive root holds both" );
+			$p = Lists::scan( $f, 'content', count( $lines ), null, true );
+			unlink( $f );
+			$this->assertNotNull( $p, $what );
+			$this->assertStringContainsString( 'differ only by case', $p['why'], $what );
+		}
+		$f = $this->list( array( array( 'a/X', 1, $sha, '0644' ), array( 'b/x', 1, $sha, '0644' ) ) );
+		$this->assertNull( Lists::scan( $f, 'content', 2, null, true ), 'the same name in two folders is fine' );
+		unlink( $f );
+	}
+
 	public function test_the_fallback_reads_the_databases_settings_only_as_literals(): void {
 		$s = Config::settings( "<?php\ndefine( 'DB_NAME', 'site' );\ndefine( 'DB_USER', 'u' );\ndefine( 'DB_PASSWORD', 'p\\'w' );\ndefine( 'DB_HOST', 'db:3307' );\n\$table_prefix = 'wp_';\nrequire_once ABSPATH . 'wp-settings.php';\n", array( 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'WP_CONTENT_DIR' ) );
 		$this->assertSame( array( 'values' => array( 'DB_NAME' => 'site', 'DB_USER' => 'u', 'DB_PASSWORD' => "p'w", 'DB_HOST' => 'db:3307' ), 'not_literal' => array(), 'table_prefix' => 'wp_', 'followed' => true ), $s );

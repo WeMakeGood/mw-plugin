@@ -312,18 +312,24 @@ final class Run {
 		$files = self::kept_files( $this->env->abspath );
 		$rst   = @stat( $root ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		$apart = array(); // folders looked at: another WordPress's, or another device's
+		$blind = Files::case_blind( $root );
+		$fold  = static fn( string $x ): string => $blind ? Tree::fold( $x ) : $x;
+		$fkept = array_map( $fold, $kept );
+		$ffile = array_map( $fold, $files );
+		$i     = $blind ? 'i' : '';
 		return array(
 			'root'     => $root,
 			'folders'  => $kept,
 			'patterns' => $patterns,
 			'files'    => $files,
-			'kept'     => static function ( string $p, bool $dir ) use ( $root, $kept, $patterns, $files, $rst, &$apart ): bool {
+			'blind'    => $blind,
+			'kept'     => static function ( string $p, bool $dir ) use ( $root, $fkept, $patterns, $ffile, $rst, &$apart, $fold, $i ): bool {
 				$base  = basename( $p );
 				$parts = explode( '/', $p );
 				foreach ( $parts as $i => $part ) { // a path under a kept folder is kept
 					$at     = implode( '/', array_slice( $parts, 0, $i + 1 ) );
 					$folder = $at !== $p || $dir;
-					if ( $folder && ( in_array( "{$root}/{$at}", $kept, true ) || preg_match( FileList::PRIVATE_RE, $part ) ) ) {
+					if ( $folder && ( in_array( $fold( "{$root}/{$at}" ), $fkept, true ) || preg_match( FileList::PRIVATE_RE . $i, $part ) ) ) {
 						return true;
 					}
 					if ( null !== FileList::match( $patterns, $at, $folder ) ) {
@@ -342,7 +348,7 @@ final class Run {
 						}
 					}
 				}
-				return (bool) preg_match( Tree::OWN_RE, $base ) || in_array( "{$root}/{$p}", $files, true ) || ( preg_match( Tree::MAINTENANCE_TMP, $base ) && in_array( dirname( "{$root}/{$p}" ) . '/.maintenance', $files, true ) );
+				return (bool) preg_match( Tree::OWN_RE . $i, $base ) || in_array( $fold( "{$root}/{$p}" ), $ffile, true ) || ( preg_match( Tree::MAINTENANCE_TMP . $i, $base ) && in_array( $fold( dirname( "{$root}/{$p}" ) . '/.maintenance' ), $ffile, true ) );
 			},
 		);
 	}
@@ -407,7 +413,7 @@ final class Run {
 				$n      = Restores::LIST_UNIT[ $role ] + Restores::FILES;
 				$cursor = ( $this->progress['root'] ?? null ) === $role ? base64_decode( (string) ( $this->progress['key'] ?? '' ), true ) : null;
 				$this->tree_role = $role;
-				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['files'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ) );
+				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['files'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ), $k['blind'] );
 				$this->tree->sync();
 				$this->tree     = null;
 				$this->progress = array_intersect_key( $this->progress, array( 'failed' => 1 ) );

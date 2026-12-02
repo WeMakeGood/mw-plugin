@@ -155,8 +155,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `cron event run`/`action-scheduler run` don't run, as while paused: `Pause::held_why`); restore.apply again resumes from its step (the dump never
   loaded twice: `RestorePoint::repair`), and within a root from its recorded cursor (`progress`, written every 500 entries
   or 10 s: the key of the last entry made; everything up to it is passed over unread); a failure on the same entry as
-  the last is counted in why. Known limits: two names differing only by case on a case-insensitive
-  filesystem aren't told apart; the REST prefix in the gate written without WordPress is `wp-json` (a filtered one
+  the last is counted in why. On a root whose filesystem ignores case (`Files::case_blind`), a list with two names in one
+  folder differing only by case is refused, and the protected names are matched whatever their case. Known limits: the REST prefix in the gate written without WordPress is `wp-json` (a filtered one
   isn't known). `tests/Measure/restore.php` measures a root of 100,000 files under 128M (about 2 MiB above WordPress's
   own). `tests/Support/Restorer.php` plays Backups for the tests and the FPM check.
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the

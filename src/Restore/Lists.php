@@ -77,7 +77,8 @@ final class Lists {
 			}
 		}
 		foreach ( $items['lists'] as $role => $l ) {
-			$problem = self::scan( "{$in}/" . Restores::LIST_UNIT[ $role ], $role, (int) $l['entries'], null );
+			$root    = $items['roots'][ $role ] ?? null;
+			$problem = self::scan( "{$in}/" . Restores::LIST_UNIT[ $role ], $role, (int) $l['entries'], null, is_string( $root ) && \ManagedWord\Plugin\Release\Files::case_blind( $root ) );
 			if ( null !== $problem ) {
 				return self::fail( $store, $id, $in, $problem );
 			}
@@ -183,16 +184,20 @@ final class Lists {
 	 * Reads a list a line at a time, checking each (see the top) and passing each entry to $each when given. Returns a
 	 * problem, or null.
 	 *
-	 * @param ?\Closure $each fn( array $entry ): void, each entry as entry() gives it.
+	 * @param ?\Closure $each  fn( array $entry ): void, each entry as entry() gives it.
+	 * @param bool      $blind The root's filesystem ignores case (Release\Files::case_blind): two names in one folder
+	 *                         that differ only by case would be one file there, so a list holding both is refused.
 	 */
-	public static function scan( string $file, string $role, int $entries, ?\Closure $each ): ?array {
+	public static function scan( string $file, string $role, int $entries, ?\Closure $each, bool $blind = false ): ?array {
 		$fh = @fopen( $file, 'rb' ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( false === $fh ) {
 			return self::bad( "The {$role} list can't be read." );
 		}
 		try {
-			$prev = null;
-			$f    = 0;
+			$prev  = null;
+			$f     = 0;
+			$names = array(); // on a case-blind root: per depth, the folded names seen in the folder at that depth
+			$was   = array(); // the last entry's parts
 			while ( false !== ( $line = fgets( $fh, self::LINE_MAX + 2 ) ) ) {
 				$e = self::entry( $line, $f );
 				if ( is_string( $e ) ) {
@@ -206,6 +211,27 @@ final class Lists {
 					if ( str_starts_with( $e['key'], $under ) ) {
 						return self::bad( "The {$role} list's line " . ( $f + 1 ) . ' is inside ' . ( 'file' === $prev['kind'] ? 'a file' : 'a folder listed empty' ) . '.' );
 					}
+				}
+				if ( $blind ) {
+					$parts = explode( '/', $e['path'] );
+					$d     = 0;
+					while ( $d < count( $parts ) && ( $was[ $d ] ?? null ) === $parts[ $d ] ) {
+						++$d; // the folders it shares with the last entry: their names are known already
+					}
+					foreach ( array_keys( $names ) as $k ) {
+						if ( $k > $d ) {
+							unset( $names[ $k ] ); // a folder left behind: the walk's order never comes back to it
+						}
+					}
+					for ( $i = $d; $i < count( $parts ); $i++ ) {
+						$fold = preg_match( '//u', $parts[ $i ] ) ? mb_strtolower( $parts[ $i ], 'UTF-8' ) : strtolower( $parts[ $i ] );
+						if ( isset( $names[ $i ][ $fold ] ) && $names[ $i ][ $fold ] !== $parts[ $i ] ) {
+							return self::bad( "The {$role} list's line " . ( $f + 1 ) . ' names ' . Tree::name( $parts[ $i ] ) . ' beside ' . Tree::name( $names[ $i ][ $fold ] ) . ": names that differ only by case are one file on this site's filesystem, which ignores case." );
+						}
+						$names[ $i ][ $fold ] = $parts[ $i ];
+						unset( $names[ $i + 1 ] );
+					}
+					$was = $parts;
 				}
 				if ( null !== $each ) {
 					$each( $e );

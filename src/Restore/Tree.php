@@ -77,8 +77,13 @@ final class Tree {
 		private array $files,
 		private \Closure $tick,
 		private ?string $cursor = null,
-		private ?\Closure $done = null
+		private ?\Closure $done = null,
+		private bool $blind = false
 	) {
+		if ( $this->blind ) { // the root ignores case: what's kept is matched whatever its case
+			$this->kept  = array_map( array( self::class, 'fold' ), $this->kept );
+			$this->files = array_map( array( self::class, 'fold' ), $this->files );
+		}
 		$this->list = Lists::read( $list );
 		$this->next = $this->list->valid() ? $this->list->current() : null;
 	}
@@ -133,6 +138,11 @@ final class Tree {
 		return '' === $rel ? $name : "{$rel}/{$name}";
 	}
 
+	/** A path as a filesystem that ignores case sees it. */
+	public static function fold( string $p ): string {
+		return preg_match( '//u', $p ) ? mb_strtolower( $p, 'UTF-8' ) : strtolower( $p );
+	}
+
 	/** A path as a reason may carry it. */
 	public static function name( string $p ): string {
 		return preg_match( '//u', $p ) ? $p : '(a name that isn\'t UTF-8)';
@@ -146,10 +156,12 @@ final class Tree {
 	private function kept( string $p, bool $dir ): bool {
 		$base = basename( $p );
 		$abs  = $this->abs( $p );
-		if ( preg_match( self::OWN_RE, $base ) || in_array( $abs, $this->files, true ) || ( preg_match( self::MAINTENANCE_TMP, $base ) && in_array( dirname( $abs ) . '/.maintenance', $this->files, true ) ) ) {
+		$cmp  = $this->blind ? self::fold( $abs ) : $abs;
+		$i    = $this->blind ? 'i' : '';
+		if ( preg_match( self::OWN_RE . $i, $base ) || in_array( $cmp, $this->files, true ) || ( preg_match( self::MAINTENANCE_TMP . $i, $base ) && in_array( dirname( $cmp ) . '/.maintenance', $this->files, true ) ) ) {
 			return true;
 		}
-		if ( $dir && ( in_array( $abs, $this->kept, true ) || preg_match( FileList::PRIVATE_RE, $base ) ) ) {
+		if ( $dir && ( in_array( $cmp, $this->kept, true ) || preg_match( FileList::PRIVATE_RE . $i, $base ) ) ) {
 			return true;
 		}
 		if ( $dir ) {
