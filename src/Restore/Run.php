@@ -115,7 +115,9 @@ final class Run {
 			if ( ! in_array( $step, self::SWAPPED, true ) && null === $this->marked() ) {
 				$this->ready( $r );
 			}
-			if ( ! $this->store->set( $this->id, array( 'state' => 'applying', 'holder' => $this->holder, 'by_person' => $this->by ?? $r['by_person'], 'code' => null, 'why' => null, 'finished' => null ), array( $resume ? 'applying' : 'created' ) ) ) {
+			// Its connection is recorded: Recovery takes a restore as dead only once that's gone (and its lease has lapsed).
+			$connection = (string) $this->env->db->one( 'SELECT CONNECTION_ID()' );
+			if ( ! $this->store->set( $this->id, array( 'state' => 'applying', 'holder' => $this->holder, 'by_person' => $this->by ?? $r['by_person'], 'code' => null, 'why' => null, 'finished' => null, 'connection_id' => $connection ), array( $resume ? 'applying' : 'created' ) ) ) {
 				throw new Refusal( 'busy', 'The restore is being applied by another request.' );
 			}
 			$this->env->set_option( Restores::ACTIVE, $this->id, true ); // autoloaded: every boot reads it for nothing (Recovery)
@@ -455,7 +457,7 @@ final class Run {
 			$point = RestorePoint::backup( $this->dir, $this->env->prefix, "{$this->in}/" . Restores::DATABASE, $this->id );
 			if ( ! $this->swapped ) {
 				$this->set( array( 'step' => 'database' ) );
-				$point->restore( fn() => $this->tick(), function ( array $restored ): void {
+				$point->restore( fn( bool $now = false ) => $this->tick( $now ), function ( array $restored ): void {
 					// The database is the backup's from here (the marker in live's options says so already): noted at
 					// once, and maintenance held on until the end.
 					$this->swapped = true;
@@ -540,6 +542,25 @@ final class Run {
 		} catch ( \Throwable $e ) {
 			$this->stopped( $e );
 		}
+	}
+
+	/**
+	 * restore.update's part when a stopped restore is abandoned (under its lease, before its maintenance ends): before
+	 * the swap, its working tables dropped; after it, the swap finished (RestorePoint::repair: constraint names given
+	 * back, the live tables moved aside dropped) and the plugin kept active (keep_active()), and the marker let go.
+	 */
+	public function abandon( array $r ): void {
+		$marked  = $this->marked();
+		$swapped = in_array( (string) $r['step'], self::SWAPPED, true ) || null !== $marked;
+		$point   = RestorePoint::backup( $this->dir, $this->env->prefix, "{$this->in}/" . Restores::DATABASE, $this->id );
+		if ( ! $swapped ) {
+			$point->drop_working();
+			return;
+		}
+		$restored = $marked ?? (array) json_decode( (string) ( $r['restored_names'] ?? '' ), true );
+		$point->repair( $restored );
+		$this->keep_active();
+		$this->env->delete_option( RestorePoint::SWAPPED );
 	}
 
 	/** What the swap left to repair, when live's options say this restore's tables went in (RestorePoint::SWAPPED). */

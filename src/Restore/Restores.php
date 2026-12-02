@@ -234,9 +234,9 @@ final class Restores {
 			if ( ! $store->set( $id, array( 'state' => 'abandoned', 'resolution' => Out::json( $resolution ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'holder' => null, 'pass_hash' => null, 'token_hash' => null ), array( 'applying' ) ) ) {
 				throw new Refusal( 'restore_state', 'The restore changed meanwhile.' );
 			}
+			( new Run( $env, $store, $id, null ) )->abandon( $r ); // its working tables, or the swap finished, before maintenance ends
 			\ManagedWord\Plugin\Update\Maintenance::remove( $id );
 			$env->delete_option( self::ACTIVE, $id );
-			$env->delete_option( \ManagedWord\Plugin\Update\RestorePoint::SWAPPED );
 			$env->set_option( \ManagedWord\Plugin\Changes::OPTION, bin2hex( random_bytes( 8 ) ) );
 			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( self::dir( $env, $id, false ) . '/in' );
 		} finally {

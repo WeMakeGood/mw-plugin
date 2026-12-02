@@ -108,7 +108,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   every filesystem holds), so WordPress keeps honouring it; only `site.resume` ends it, while the keys still exist. A move
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).
 - Restores (`src/Restore/`): `restore.create`, `restore.get`, `restore.apply`, `restore.update` (a stopped restore
-  ended, `abandoned`, with a note and the step it stopped at; maintenance off, no longer named), Backups only (no other caller's key can
+  ended, `abandoned`, with a note and the step it stopped at; before the swap its working tables dropped, after it the
+  swap finished by `repair()` and the plugin kept active, then maintenance off, no longer named), Backups only (no other caller's key can
   ever be allowed them), answered by `restore.php` beside `stream.php` and by the signed route where WordPress runs
   whole. `restore.php` refuses a request without well-formed headers before WordPress is touched, then loads WordPress
   only under `SHORTINIT` (with `MW_PLUGIN_STREAM`); when even that fails (an error thrown, a fatal error, or WordPress
@@ -137,7 +138,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   longest statement within `max_allowed_packet`), all before maintenance; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
   `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
   (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in, and live's `home` and `siteurl`: a restore never changes the site's address, so the link still matches); a failure up to
-  the swap changes nothing and leaves the restore created with code and why. Just before the RENAME, `mw_restore_swapped` (the restore's ID and what the swap leaves to repair) is written into
+  the swap changes nothing and leaves the restore created with code and why. The lease is renewed (forced) immediately before the marker and the RENAME, and the loader ticks every 20 statements
+  and every 2 s of wall time. Just before the RENAME, `mw_restore_swapped` (the restore's ID and what the swap leaves to repair) is written into
   the loaded options table, so the swap and its record are one act: a crash between them is read from live's options on
   resume and by Recovery, and the dump is never loaded twice; it's removed when the restore ends. From the swap: `step` recorded, maintenance
   held on (`Maintenance::forever`: the moved pause's time, untouched by `refresh`, left by `sweep` while ACTIVE names
@@ -152,8 +154,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   name (`keep_active`);
   OPcache reset; checks (`Restore\Checks`: home and wp-login.php through maintenance's pass, to the server that answered
   the request, or `Update\Loopback` from the CLI; they gate nothing: outcome `restored` or `checks_failed`); the change
-  mark raised; history (`site`, action `restore`, parts `database`, `files`). A process that died before the swap (its lease run out, step before `swapped`) is ended
-  by the next boot (`Restore\Recovery`: failed `stopped`, nothing changed, working tables dropped, maintenance and
+  mark raised; history (`site`, action `restore`, parts `database`, `files`). A process that died before the swap (its lease run out, its recorded `connection_id` gone
+  from `information_schema.PROCESSLIST`, or, where that can't be read, its lease lapsed more than twice its length ago;
+  step before `swapped`, and no swap marker when read again under the lease) is ended by the next boot
+  (`Restore\Recovery`: failed `stopped`, nothing changed, working tables dropped, maintenance and
   the autoloaded marker cleared). A stop after the swap leaves it
   `applying`, in maintenance, named `blocked_by` (site.get; release.apply, update.apply, reservation.create, pull.create
   and site.pause refuse busy through `Restores::refuse`; no cron event is ready and Action Scheduler and WP-CLI's

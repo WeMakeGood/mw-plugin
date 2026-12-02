@@ -50,8 +50,9 @@ final class RestorePoint {
 	/** The SET lines the export writes at the top of a dump, and only these. */
 	const SETS = array( 'SET NAMES utf8mb4', "SET TIME_ZONE='+00:00'", 'SET FOREIGN_KEY_CHECKS=0', 'SET UNIQUE_CHECKS=0', "SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO'" );
 
-	/** Statements between calls to the tick. */
-	const TICK_EVERY = 20;
+	/** Statements between calls to the tick, and seconds of wall time at most. */
+	const TICK_EVERY   = 20;
+	const TICK_SECONDS = 2;
 
 	/** Seconds a RENAME or DROP waits for another connection's hold on a table. */
 	const WAIT = 60;
@@ -302,11 +303,11 @@ final class RestorePoint {
 	 * This update's working tables, dropped; and, with $stale (only ever under the site's lease, which no other update
 	 * holds meanwhile), every other update's a restore or preflight stopped part-way left.
 	 */
-	private function clear( \mysqli $db, bool $stale ): void {
+	private function clear( \mysqli $db, bool $stale, bool $moved_aside = true ): void {
 		$res = $db->query( "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '" . $db->real_escape_string( addcslashes( $this->prefix, '\\%_' ) ) . "mw\\\\_restor%'" );
 		foreach ( false === $res ? array() : $res->fetch_all( MYSQLI_NUM ) as [ $t ] ) {
 			$short = substr( (string) $t, strlen( $this->prefix ) );
-			if ( preg_match( Export::RESTORING_RE, $short ) && ( $stale || preg_match( '/^mw_restor(ing|ed)_' . $this->tag . '_/', $short ) ) ) {
+			if ( preg_match( Export::RESTORING_RE, $short ) && ( $moved_aside || str_starts_with( $short, 'mw_restoring_' ) ) && ( $stale || preg_match( '/^mw_restor(ing|ed)_' . $this->tag . '_/', $short ) ) ) {
 				$db->query( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
 				if ( false === $db->query( 'DROP TABLE IF EXISTS ' . Sql::name( (string) $t ) ) ) {
 					throw new Failure( 'database', 'A table a restore left part-way couldn\'t be dropped: ' . $db->error );
@@ -315,11 +316,14 @@ final class RestorePoint {
 		}
 	}
 
-	/** This restore's or update's working tables dropped (a load that stopped part-way), the site's never touched. */
+	/**
+	 * This restore's or update's working tables dropped (a load that stopped part-way before its swap). Never the site's,
+	 * and never a table the swap moved aside (mw_restored_*: live's own, which only the swap's own end drops).
+	 */
 	public function drop_working(): void {
 		$db = Export::connect();
 		try {
-			$this->clear( $db, false );
+			$this->clear( $db, false, false );
 		} finally {
 			$db->close();
 		}
@@ -340,7 +344,7 @@ final class RestorePoint {
 		} catch ( \Throwable $e ) {
 			if ( 'lease_lost' !== Failure::code( $e ) ) { // only while it still holds the lease: otherwise they're whoever holds it now's
 				try {
-					$this->clear( $db, false ); // this restore's working tables, never the site's: its reason is the one that counts
+					$this->clear( $db, false, false ); // this restore's working tables, never the site's nor those the swap moved aside (repair() ends them): its reason is the one that counts
 				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
 				}
 			}
@@ -394,9 +398,12 @@ final class RestorePoint {
 		$current = null;    // the table whose statements come now
 		$passed  = null;    // a backup's table of the plugin's own, whose statements are passed over
 		$n       = 0;
+		$last    = microtime( true );
 		foreach ( Statements::read( $this->path() ) as $sql ) {
-			if ( 0 === ++$n % self::TICK_EVERY && null !== $tick ) {
+			// Every TICK_EVERY statements, and every TICK_SECONDS of wall time whatever they hold (a slow statement).
+			if ( null !== $tick && ( 0 === ++$n % self::TICK_EVERY || microtime( true ) - $last >= self::TICK_SECONDS ) ) {
 				$tick();
+				$last = microtime( true );
 			}
 			if ( in_array( $sql, self::SETS, true ) ) {
 				$q( $sql );
@@ -488,6 +495,9 @@ final class RestorePoint {
 			$pairs[] = Sql::name( $s ) . ' TO ' . Sql::name( $t );
 		}
 		$restored = array( 'names' => array_filter( $keys ), 'tables' => array_keys( $side ) );
+		if ( null !== $tick ) {
+			$tick( true ); // the lease renewed (forced) immediately before the marker and the RENAME
+		}
 		if ( '' !== $this->marker ) {
 			$q( "INSERT INTO {$loaded} (option_name, option_value, autoload) VALUES ('" . self::SWAPPED . "', '" . $db->real_escape_string( (string) json_encode( array( 'restore' => $this->marker, 'restored' => $restored ) ) ) . "', 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
 		}

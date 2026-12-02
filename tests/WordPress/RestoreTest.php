@@ -404,13 +404,14 @@ final class RestoreTest extends \WP_UnitTestCase {
 		[ $id ] = $this->here()->prepare( $this->backup() );
 		// As a process killed while it loaded the dump leaves it: applying, step database, its lease run out, named, in
 		// maintenance, and a working table beside the site's.
-		Releases::with( static fn( $db, $store ) => $store->set( $id, array( 'state' => 'applying', 'step' => 'database', 'holder' => "{$id}:dead" ) ) );
-		update_option( Restores::ACTIVE, $id, true );
-		( new Maintenance( $id ) )->on();
+		$this->stopped_before_the_swap( $id, $this->gone_connection() );
 		$working = $wpdb->prefix . 'mw_restoring_' . \ManagedWord\Plugin\Update\RestorePoint::tag( $id ) . '_0';
-		$wpdb->query( "CREATE TABLE `{$working}` ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$restored = $wpdb->prefix . 'mw_restored_' . \ManagedWord\Plugin\Update\RestorePoint::tag( $id ) . '_0';
+		$wpdb->query( "CREATE TABLE `{$restored}` ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" ); // a live table moved aside: never Recovery's to drop
 		$blog = get_option( 'blogname' );
 		\ManagedWord\Plugin\Restore\Recovery::boot();
+		$this->assertSame( $restored, $wpdb->get_var( "SHOW TABLES LIKE '" . $wpdb->esc_like( $restored ) . "'" ), 'never a moved-aside live table' );
+		$wpdb->query( "DROP TABLE `{$restored}`" );
 		wp_cache_flush();
 		$got = $this->here()->get( $id );
 		$this->assertSame( array( 'failed', 'stopped' ), array( $got['state'], $got['code'] ?? null ), wp_json_encode( $got ) );
@@ -643,6 +644,90 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertContains( 'managedword/managedword.php', $active, 'active under live\'s name' );
 		$this->assertNotContains( 'mw-old-managedword/managedword.php', $active );
 		$this->assertContains( 'akismet/akismet.php', $active, 'the backup\'s other plugins as it had them' );
+	}
+
+	/** As a process killed while it loaded the dump leaves a restore: applying, step database, its lease run out, named, in maintenance, a working table beside the site's. */
+	private function stopped_before_the_swap( string $id, int $connection ): void {
+		global $wpdb;
+		Releases::with( static fn( $db, $store ) => $store->set( $id, array( 'state' => 'applying', 'step' => 'database', 'holder' => "{$id}:dead", 'connection_id' => (string) $connection ) ) );
+		update_option( Restores::ACTIVE, $id, true );
+		$wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)", Lease::OPTION, wp_json_encode( array( 'holder' => "{$id}:dead", 'op' => 'restore.apply', 'until' => time() - 5 ) ) ) );
+		( new Maintenance( $id ) )->on();
+		$working = $wpdb->prefix . 'mw_restoring_' . \ManagedWord\Plugin\Update\RestorePoint::tag( $id ) . '_0';
+		$wpdb->query( "CREATE TABLE IF NOT EXISTS `{$working}` ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		wp_cache_flush();
+	}
+
+	/** A database connection's ID that no longer exists. */
+	private function gone_connection(): int {
+		$c  = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		$id = (int) $c->query( 'SELECT CONNECTION_ID()' )->fetch_row()[0];
+		$c->close();
+		usleep( 200000 );
+		return $id;
+	}
+
+	public function test_recovery_leaves_a_restore_whose_process_still_has_its_connection_open_however_late_its_lease(): void {
+		global $wpdb;
+		[ $id ] = $this->here()->prepare( $this->backup() );
+		$alive  = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME ); // the restoring process, held up in one long statement
+		$this->stopped_before_the_swap( $id, (int) $alive->query( 'SELECT CONNECTION_ID()' )->fetch_row()[0] );
+		\ManagedWord\Plugin\Restore\Recovery::boot();
+		$this->assertSame( 'applying', $this->here()->get( $id )['state'], 'its connection is open: it is still working' );
+		$working = $wpdb->prefix . 'mw_restoring_' . \ManagedWord\Plugin\Update\RestorePoint::tag( $id ) . '_0';
+		$this->assertSame( $working, $wpdb->get_var( "SHOW TABLES LIKE '" . $wpdb->esc_like( $working ) . "'" ) );
+		$alive->close();
+		usleep( 200000 );
+		\ManagedWord\Plugin\Restore\Recovery::boot();
+		$this->assertSame( 'failed', $this->here()->get( $id )['state'], 'its connection gone and its lease run out: it died' );
+	}
+
+	public function test_the_lease_is_renewed_immediately_before_the_swap(): void {
+		$backup = $this->backup();
+		$calls  = array();
+		$point  = \ManagedWord\Plugin\Update\RestorePoint::backup( '/tmp/mw-restore-lease-test', $GLOBALS['wpdb']->prefix, $backup['dump'], 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N' );
+		$point->restore( static function ( bool $now = false ) use ( &$calls ): void {
+			$calls[] = $now ? 'now' : 'tick';
+		}, static function () use ( &$calls ): void {
+			$calls[] = 'swapped';
+		} );
+		$at = array_search( 'swapped', $calls, true );
+		$this->assertSame( 'now', $calls[ $at - 1 ] ?? null, 'renewed (forced) right before the marker and the RENAME: ' . implode( ',', $calls ) );
+		$GLOBALS['wpdb']->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = 'mw_restore_swapped'" );
+	}
+
+	public function test_abandoning_a_restore_drops_its_working_tables_before_the_swap_and_finishes_the_swap_after_it(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		[ $id ] = $this->here()->prepare( $backup );
+		$this->stopped_before_the_swap( $id, $this->gone_connection() );
+		$working = $wpdb->prefix . 'mw_restoring_' . \ManagedWord\Plugin\Update\RestorePoint::tag( $id ) . '_0';
+		[ $status, $done ] = $this->call( 'backups', 'restore.update', array( 'restore' => $id, 'resolution' => 'abandoned' ) );
+		$this->assertSame( array( 200, 'abandoned' ), array( $status, $done['result']['state'] ?? null ), wp_json_encode( $done ) );
+		$this->assertNull( $wpdb->get_var( "SHOW TABLES LIKE '" . $wpdb->esc_like( $working ) . "'" ), 'its working tables are dropped' );
+
+		// After the swap, stopped the moment the tables were renamed: the live tables moved aside are still there, and the
+		// plugin's activation not yet kept.
+		$active = $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'active_plugins'" );
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'active_plugins'", serialize( array() ) ) );
+		$second = $this->backup();
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'active_plugins'", (string) $active ) );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $second );
+		$crash  = static function (): void {
+			throw new \RuntimeException( 'Stopped the moment the tables were renamed, for the test.' );
+		};
+		add_action( 'mw_restore_renamed', $crash );
+		$r->apply( $id );
+		remove_action( 'mw_restore_renamed', $crash );
+		$tag = \ManagedWord\Plugin\Update\RestorePoint::tag( $id );
+		$this->assertNotEmpty( $wpdb->get_col( "SHOW TABLES LIKE '" . $wpdb->esc_like( "{$wpdb->prefix}mw_restored_{$tag}_" ) . "%'" ) );
+		[ $status, $done ] = $this->call( 'backups', 'restore.update', array( 'restore' => $id, 'resolution' => 'abandoned' ) );
+		$this->assertSame( array( 200, 'abandoned' ), array( $status, $done['result']['state'] ?? null ), wp_json_encode( $done ) );
+		$this->assertSame( array(), $wpdb->get_col( "SHOW TABLES LIKE '" . $wpdb->esc_like( "{$wpdb->prefix}mw_restored_{$tag}_" ) . "%'" ), 'the swap finished (repair)' );
+		$this->assertContains( 'managedword/managedword.php', unserialize( (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'active_plugins'" ) ), 'the plugin kept active' );
+		$this->assertNull( Maintenance::current() );
+		unset( $backup );
 	}
 
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
