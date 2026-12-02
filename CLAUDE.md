@@ -33,8 +33,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `MW_PLUGIN_STREAM` so it's let through; the plugin's two REST routes only through core's `index.php`, and only when WordPress parses them as those routes; WordPress's own `wp_installing()` bypasses, `wp-activate.php` and `wp-admin/upgrade.php`, are accepted), checks the site before anything changes (`Checks`), takes a restore point
   (`RestorePoint`: the pull's export, read back by `Statements`), swaps the code, runs the migration in fresh requests
   (`Migrate`, as an administrator through a session of its own), checks again, and rolls back to the restore point if
-  anything fails; `Recovery` rolls back one that stopped. The update's own requests go to the site's own address; the
-  filter `mw_update_loopback` sends them elsewhere (tests, a host that can't reach itself).
+  anything fails; `Recovery` rolls back one that stopped. The update's own requests go to the site's own address through the Requests library itself, never WordPress's
+  HTTP API (no plugin's hook sees their pass or cookie); the filter `mw_update_loopback` sends them elsewhere (tests, a
+  host that can't reach itself) and sees only their address.
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
   test process waits out that server's compiled-code revalidation after each swap, and each test's plugin has a folder
   name of its own. Its core test fetches WordPress's packages from wordpress.org into the container's `/tmp/mw-core`

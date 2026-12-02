@@ -400,6 +400,24 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 'failed', 'check_failed', 'admin', 302 ), array( $got['state'], $got['code'] ?? null, $got['failed_check']['check'] ?? null, $got['failed_check']['status'] ?? null ), wp_json_encode( $got ) );
 	}
 
+	public function test_no_plugin_sees_the_updates_pass_or_its_session(): void {
+		$seen = array();
+		$spy  = static function ( ...$args ) use ( &$seen ) {
+			$seen[] = wp_json_encode( $args );
+			return $args[0];
+		};
+		foreach ( array( 'pre_http_request', 'http_request_args', 'http_api_debug', 'http_response', 'requests-requests.before_request' ) as $hook ) {
+			add_filter( $hook, $spy, 10, 5 );
+		}
+		add_filter( 'mw_update_loopback', $spy, 10, 1 );
+		$got = $this->ok( 'update.apply', array( 'release' => $this->plugin_update( 2 ) ) );
+		$this->assertSame( 'applied', $got['state'] );
+		$all = implode( "\n", $seen );
+		$this->assertStringNotContainsString( 'X-MW-Pass', $all, 'the pass never passes through a hook' );
+		$this->assertStringNotContainsString( AUTH_COOKIE, $all, 'nor the session\'s cookie' );
+		$this->assertStringNotContainsString( 'mw-check', implode( '', array_filter( $seen, static fn( $s ) => ! str_contains( $s, '"url"' ) ) ), 'the update\'s requests don\'t go through WordPress\'s HTTP API at all' );
+	}
+
 	public function test_an_update_that_breaks_the_site_is_rolled_back_to_exactly_what_was_there(): void {
 		$before = $this->tables();
 		$code   = OwnCode::hash( $this->folder )['hash'];
