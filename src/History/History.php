@@ -241,12 +241,8 @@ final class History {
 		$at               = null === $r['finished'] ? Entry::now() : substr( (string) $r['finished'], 0, 19 ) . '.999999';
 		[ $type, $actor ] = Entry::ours( $by );
 		$t                = Journal::table();
-		$db               = Journal::db();
-		$tries            = $store->bump( $id, 'history_tries' ); // a try is counted once its connection is open
-		// Each statement its own, reading only what's committed: no long transaction, and no range held that would keep
-		// a visitor's write waiting (the history's own records of the recording cover a stop part-way: history_recorded,
-		// and the redo, which removes what a stopped recording left and records it all again).
-		$db->q( 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED' );
+		$db               = Journal::db(); // failing here, no try is counted
+		$tries            = 0;
 		$map              = array(); // entity => what its changes wrote, not yet written
 		$written          = array(); // entity => its entry's ID, once written (a few bytes each, however large the release)
 		$late             = array(); // entity => what it wrote after its entry was written
@@ -267,6 +263,11 @@ final class History {
 			$map = array();
 		};
 		try {
+			// Each statement its own, reading only what's committed: no long transaction, and no range held that would
+			// keep a visitor's write waiting (history_recorded and the redo cover a stop part-way). A failure here, before
+			// the try is counted, leaves it uncounted.
+			$db->q( 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED' );
+			$tries = $store->bump( $id, 'history_tries' ); // counted from here: a failure after it is a try, given up at TRIES
 			$db->q( "DELETE FROM `{$t}` WHERE release_id = " . $db->str( $id ) . " AND source = 'plugin:managedword'" ); // what a stopped recording left
 			do_action( 'mw_history_recording', $id ); // (tests: a recording that fails, or a visitor's write meanwhile)
 			$from = 0;
