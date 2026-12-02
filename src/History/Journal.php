@@ -577,11 +577,12 @@ final class Journal {
 	 * first writer's (later parts in the same window aren't added, only counted in parts_more, and cols is 1 if any
 	 * writer wrote a column: approximate, never under-reported, for automatic writes only).
 	 */
-	private static function upsert( Db $db, array $entries ): void {
+	public static function upsert( Db $db, array $entries ): void {
 		$t     = self::table();
 		$keyed = array();
 		foreach ( $entries as $e ) {
-			$keyed[ self::upsert_key( $e ) ] = $e;
+			$k           = self::upsert_key( $e );
+			$keyed[ $k ] = isset( $keyed[ $k ] ) ? Entry::merge( $keyed[ $k ], $e ) : $e; // one key, one row: merged, never overwritten
 		}
 		ksort( $keyed, SORT_STRING ); // every request takes the rows' locks in one order: no deadlock between two
 		foreach ( array_chunk( $keyed, self::ROWS, true ) as $chunk ) {

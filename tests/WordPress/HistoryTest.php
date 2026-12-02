@@ -358,6 +358,16 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertSame( 2, $got[0]['count'] );
 	}
 
+	public function test_automatic_entries_with_one_key_in_a_batch_are_merged_not_overwritten(): void {
+		$now  = Entry::now();
+		$base = array( 'entity' => 'option:mw_test_twice', 'actor_type' => 'cron', 'actor' => '', 'login' => '', 'source' => 'wordpress', 'release' => '', 'action' => 'update', 'first_at' => $now, 'at' => $now, 'more' => 0 );
+		$db   = Journal::db();
+		Journal::upsert( $db, array( $base + array( 'count' => 2, 'parts' => array( 'a' ) ), $base + array( 'count' => 3, 'parts' => array( 'b' ) ) ) );
+		$db->close();
+		$got = $this->of( 'option:mw_test_twice' );
+		$this->assertSame( array( 5, array( 'a', 'b' ) ), array( $got[0]['count'] ?? null, $got[0]['parts'] ?? null ) );
+	}
+
 	public function test_scheduled_tasks_and_a_queue_running_a_job_are_recorded_as_such(): void {
 		add_filter( 'wp_doing_cron', '__return_true' );
 		update_option( 'mw_test_cron_wrote', 1 );
