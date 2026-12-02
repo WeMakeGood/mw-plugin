@@ -38,6 +38,12 @@
  * trips. MW_MAINTENANCE says which: pass, stream, ours or closed.
  *
  * Another .maintenance (WordPress's own updater, another tool) is left alone: the update is refused as busy.
+ *
+ * A pause (Pause\Pause: a move's final copy) is this same gate, its first comment naming pause, with no pass (nothing
+ * gets through by one) and its time set to LIFE seconds before the pause ends (pause()): WordPress then honours it until
+ * exactly then, and ignores it after, with nothing renewing it, however long the pause (WordPress counts a time still
+ * ahead as recent). Only the plugin's own routes, stream.php and its fallback get through, so the final pull and
+ * site.get still work. An update is refused while a pause's maintenance is on, and a pause while an update's is.
  */
 
 namespace ManagedWord\Plugin\Update;
@@ -57,6 +63,12 @@ final class Maintenance {
 	/** How often the file's time is moved on, at most. */
 	const REFRESH = 60;
 
+	/** Seconds after the file's time that WordPress still honours a .maintenance (wp_is_maintenance_mode()). */
+	const LIFE = 600;
+
+	/** What a pause's .maintenance names, in place of an update. */
+	const PAUSE = 'pause';
+
 	private string $hash = '';
 	private int $at      = 0;
 
@@ -70,20 +82,24 @@ final class Maintenance {
 		return ABSPATH . self::PASS;
 	}
 
-	/** The update a .maintenance of ours names, '' for one that isn't ours, or null when there's none. */
+	/** The update a .maintenance of ours names (or PAUSE, a pause's), '' for one that isn't ours, or null when there's none. */
 	public static function current(): ?string {
 		clearstatcache( true, self::path() );
 		if ( ! is_file( self::path() ) ) {
 			return null;
 		}
 		$head = (string) @file_get_contents( self::path(), false, null, 0, 200 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		return preg_match( '#^<\?php\n' . preg_quote( self::MARK, '#' ) . '(upd_[0-7][0-9A-HJKMNP-TV-Z]{25})\n#', $head, $m ) ? $m[1] : '';
+		return preg_match( '#^<\?php\n' . preg_quote( self::MARK, '#' ) . '(upd_[0-7][0-9A-HJKMNP-TV-Z]{25}|' . self::PAUSE . ')\n#', $head, $m ) ? $m[1] : '';
 	}
 
 	/** Puts the site in maintenance with a new pass, and returns the pass. */
 	public function on(): string {
-		if ( '' === self::current() ) {
+		$cur = self::current();
+		if ( '' === $cur ) {
 			throw new Refusal( 'busy', 'The site is in maintenance by another tool (WordPress updating itself, perhaps): try again later.' );
+		}
+		if ( self::PAUSE === $cur ) {
+			throw new Refusal( 'busy', 'The site is paused: try again once it has resumed.' );
 		}
 		$pass       = bin2hex( random_bytes( 32 ) );
 		$this->hash = hash( 'sha256', $pass );
@@ -116,6 +132,45 @@ final class Maintenance {
 		$this->at = time();
 	}
 
+	/**
+	 * Puts the site in maintenance for a pause that ends at $until (Unix seconds), or moves the end of the one on now:
+	 * its time set LIFE seconds before $until, so WordPress honours it until then and not a second after. No pass: the
+	 * update's pass file is removed first, so nothing gets through by one. Refused as busy while another tool's or an
+	 * update's maintenance is on.
+	 */
+	public static function pause( int $until ): void {
+		$cur = self::current();
+		if ( '' === $cur ) {
+			throw new Refusal( 'busy', 'The site is in maintenance by another tool (WordPress updating itself, perhaps): try again later.' );
+		}
+		if ( null !== $cur && self::PAUSE !== $cur ) {
+			throw new Refusal( 'busy', 'An update is being applied to the site: try again once it has finished.' );
+		}
+		if ( ! @unlink( self::pass_path() ) && is_file( self::pass_path() ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new Failure( 'write_failed', "The site's maintenance couldn't be prepared for the pause." );
+		}
+		if ( null === $cur ) {
+			self::put( self::path(), self::code( self::PAUSE ) );
+		}
+		clearstatcache( true, self::path() );
+		if ( ! @touch( self::path(), $until - self::LIFE ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( null === $cur ) {
+				@unlink( self::path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- never a pause's maintenance without its end
+			}
+			throw new Failure( 'write_failed', "The site's maintenance couldn't be set to end with the pause." );
+		}
+		clearstatcache( true, self::path() );
+	}
+
+	/** When a pause's maintenance ends (its time plus LIFE), or null when none is on. */
+	public static function pause_ends(): ?int {
+		if ( self::PAUSE !== self::current() ) {
+			return null;
+		}
+		$t = @filemtime( self::path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return false === $t ? null : $t + self::LIFE;
+	}
+
 	/** Ends maintenance: the files removed, if they're this update's. */
 	public function off(): void {
 		$this->hash = '';
@@ -140,11 +195,18 @@ final class Maintenance {
 
 	/**
 	 * A .maintenance of ours that no update running now names is removed: maintenance is never left on. An update that
-	 * stopped (still named by Releases::ACTIVE) is left to Recovery, which ends it.
+	 * stopped (still named by Releases::ACTIVE) is left to Recovery, which ends it. A pause's is removed when no pause is
+	 * on (Pause\Pause::state(), as the database holds it now).
 	 */
 	public static function sweep(): void {
 		$now = self::current(); // one stat, on every run
 		if ( null === $now || '' === $now ) {
+			return;
+		}
+		if ( self::PAUSE === $now ) {
+			if ( null === \ManagedWord\Plugin\Pause\Pause::state( true ) ) {
+				self::remove( self::PAUSE );
+			}
 			return;
 		}
 		global $wpdb; // as the database holds it now, never a cache: another process may have started the update
@@ -158,7 +220,7 @@ final class Maintenance {
 		$rest   = untrailingslashit( (string) wp_parse_url( home_url( '/' . rest_get_url_prefix() ), PHP_URL_PATH ) );
 		$plugin = plugin_basename( Plugin::dir() . '/managedword.php' );
 		return "<?php\n" . self::MARK . "{$id}\n"
-			. "// WordPress ends this maintenance itself ten minutes after the file was last changed; the plugin removes it when the update ends.\n"
+			. "// WordPress ends this maintenance itself ten minutes after the file's time: an update moves it on as it works, a pause sets it ten minutes before the pause ends. The plugin removes it when the update or the pause ends.\n"
 			. "\$upgrading = (float) @filemtime( __FILE__ );\n"
 			. "if ( ! defined( 'MW_MAINTENANCE' ) ) {\n"
 			. "\t\$mw_post  = 'POST' === ( \$_SERVER['REQUEST_METHOD'] ?? '' );\n"

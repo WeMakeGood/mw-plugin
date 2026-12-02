@@ -28,7 +28,7 @@ final class Screen {
 		'visitor' => 'Visitor',
 	);
 
-	const KINDS = array( 'post', 'user', 'term', 'comment', 'link', 'option', 'table', 'plugin', 'theme', 'mu-plugin', 'code', 'file', 'wordpress', 'history' );
+	const KINDS = array( 'post', 'user', 'term', 'comment', 'link', 'option', 'table', 'plugin', 'theme', 'mu-plugin', 'code', 'file', 'wordpress', 'history', 'site' );
 
 	const CSV = array( 'id', 'first_at', 'at', 'count', 'entity', 'parts', 'parts_more', 'action', 'actor_type', 'actor', 'login', 'source', 'release' );
 

@@ -11,14 +11,15 @@
  *   its pass's SHA-256 while it's in maintenance, its outcome and its checks' answers are kept on its row; and the
  *   person behind a release or an update (by_person, from the request that applied it) and when its changes were
  *   recorded in the site's history (history_recorded);
- * - {prefix}mw_journal: the site's history (History\Journal), one row per entry.
+ * - {prefix}mw_journal: the site's history (History\Journal), one row per entry;
+ * - {prefix}mw_mail: the site's mail held while it's paused (Pause\Mail), one row per message, sent when the pause ends.
  */
 
 namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 21;
+	const VERSION = 22;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -57,6 +58,10 @@ final class Schema {
 		'journal' => array(
 			'columns' => array( 'id', 'entry', 'upsert_key', 'first_at', 'at', 'kind', 'entity', 'parts', 'cols', 'parts_more', 'count', 'action', 'actor_type', 'actor', 'login', 'source', 'release_id' ),
 			'indexes' => array( 'PRIMARY' => true, 'entry' => true, 'upsert_key' => true, 'first_at' => false, 'entity' => false, 'kind' => false, 'release_id' => false, 'actor_type' => false, 'source' => false, 'login' => false ),
+		),
+		'mail' => array(
+			'columns' => array( 'id', 'held', 'size', 'message', 'claimed' ),
+			'indexes' => array( 'PRIMARY' => true ),
 		),
 	);
 
@@ -265,6 +270,14 @@ final class Schema {
   KEY source (source,id),
   KEY login (login,id)
 ) ENGINE=InnoDB {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'mail' ) . " (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  held datetime NOT NULL,
+  size int unsigned NOT NULL,
+  message longtext CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  claimed datetime NULL,
+  PRIMARY KEY  (id)
+) {$charset};" );
 		// dbDelta never changes an engine: a history table made otherwise (an older version, a host's default) is moved.
 		$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', self::table( 'journal' ) ) );
 		if ( is_string( $engine ) && 'InnoDB' !== $engine ) {

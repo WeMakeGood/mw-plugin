@@ -24,6 +24,7 @@ final class Plugin {
 		Pull\Pull::register( $ops );
 		Release\Releases::register( $ops );
 		Update\Updates::register( $ops );
+		Pause\Pause::register( $ops ); // and a pause that has run out is ended now
 		History\History::register( $ops );
 		Changes::register();
 		Admin::register();

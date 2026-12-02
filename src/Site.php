@@ -1,5 +1,5 @@
 <?php
-/** site.get: what the site runs, as care and Staging need to know it. */
+/** site.get: what the site runs, as care and Staging need to know it, and whether it's paused (Pause\Pause). */
 
 namespace ManagedWord\Plugin;
 
@@ -36,6 +36,6 @@ final class Site {
 			'php'          => PHP_VERSION,
 			'plugins'      => $plugins,
 			'themes'       => $themes,
-		) + ( null === ( $blocked = Release\Releases::blocked_by() ) ? array() : array( 'blocked_by' => $blocked ) );
+		) + ( null === ( $blocked = Release\Releases::blocked_by() ) ? array() : array( 'blocked_by' => $blocked ) ) + Pause\Pause::report();
 	}
 }

@@ -90,9 +90,12 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_rel, {$p}mw_t_rel_myisam" );
 		// What the test's calls committed (each op commits the test's transaction): the link, its keys, used one-use values.
 		$c->query( "DELETE FROM {$p}mw_keys" );
-		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw\\_nonce\\_%' ) );
+		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', \ManagedWord\Plugin\Pause\Pause::OPTION, 'mw\\_nonce\\_%' ) );
 		wp_cache_flush();
 		$c->close();
+		if ( \ManagedWord\Plugin\Update\Maintenance::PAUSE === \ManagedWord\Plugin\Update\Maintenance::current() ) {
+			unlink( \ManagedWord\Plugin\Update\Maintenance::path() );
+		}
 		foreach ( array( wp_upload_dir( null, false )['basedir'] . '/mw-release-test', WP_CONTENT_DIR . '/plugins/' . self::ACME, WP_CONTENT_DIR . '/plugins/mw-test-new', WP_CONTENT_DIR . '/mu-plugins/mw-test-mu' ) as $d ) {
 			exec( 'rm -rf ' . escapeshellarg( $d ) );
 		}
@@ -701,6 +704,19 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'applied', $got['state'] );
 		$this->assertSame( array( 'applied' ), array_column( $got['changes'], 'state' ), 'applied once' );
 		$this->assertNull( $this->lease_now() );
+	}
+
+	/** While the site is paused for a move, a release waits: busy, the pause named, the lease given back. */
+	public function test_a_release_waits_while_the_site_is_paused(): void {
+		$id = $this->release( array( 'rows' => array( array( 'n' => 1, 'table' => 'mw_t_rel', 'key' => '3', 'op' => 'delete', 'expect' => $this->row( 'mw_t_rel', '3' )['fingerprint'] ) ) ), array() );
+		\ManagedWord\Plugin\Pause\Pause::pause( 600, 'move', null );
+		[ $status, $r ] = $this->op( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 409, 'busy', true ), array( $status, $r['refused'], $r['passes'] ), wp_json_encode( $r ) );
+		$this->assertSame( 'move', $r['paused']['reason'] ?? null, 'the pause named' );
+		$this->assertNull( $this->lease_now(), 'the lease given back' );
+		$this->assertSame( 'created', $this->ok( 'release.get', array( 'release' => $id ) )['state'], 'nothing applied' );
+		\ManagedWord\Plugin\Pause\Pause::resume( null );
+		$this->assertSame( 'applied', $this->ok( 'release.apply', array( 'release' => $id ) )['state'], 'applied once the site resumes' );
 	}
 
 	/** A reservation retried while its release applies: busy, and the apply's lease untouched. */

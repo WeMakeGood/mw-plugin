@@ -216,6 +216,9 @@ final class PullTest extends \WP_UnitTestCase {
 		$manifest = json_decode( (string) file_get_contents( "{$dir}/manifest.json" ), true );
 		$this->assertSame( array( 'rows' => 0, 'structure_only' => true ), $manifest['tables'][ $wpdb->prefix . 'mw_t_secret' ] );
 		$this->assertSame( array( 'note', 'email', 'made' ), $manifest['tables'][ $wpdb->prefix . 'mw_t_cols' ]['columns_left_out'] );
+		$this->assertFileDoesNotExist( "{$dir}/config.json", "a staging pull never carries the site's settings" );
+		[ , $got ] = $this->call( 'staging', 'pull.get', array( 'pull' => $pull['pull'] ) );
+		$this->assertArrayNotHasKey( 'config.json', $got['result']['files'] );
 
 		$copy = $this->load( $dir );
 		$live = $this->connect();

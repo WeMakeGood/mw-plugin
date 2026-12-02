@@ -82,7 +82,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		}
 		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_keyless, {$p}mw_t_big, {$p}mw_t_made" );
 		$c->query( "DELETE FROM {$p}mw_keys" );
-		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_upd_db', 'mw\\_nonce\\_%' ) );
+		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s, %s) OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_upd_db', \ManagedWord\Plugin\Pause\Pause::OPTION, 'mw\\_nonce\\_%' ) );
 		$c->close();
 		wp_cache_flush();
 		if ( is_file( Maintenance::path() ) ) {
@@ -356,6 +356,19 @@ final class UpdateTest extends \WP_UnitTestCase {
 	}
 
 	/** The site's history of one update, as history.list gives it. */
+	public function test_an_update_waits_while_the_site_is_paused(): void {
+		$id = $this->plugin_update( 2 );
+		\ManagedWord\Plugin\Pause\Pause::pause( 600, 'move', null );
+		[ $status, $r ] = $this->op( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( array( 409, 'busy', true ), array( $status, $r['refused'], $r['passes'] ), wp_json_encode( $r ) );
+		$this->assertSame( 'move', $r['paused']['reason'] ?? null, 'the pause named' );
+		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease given back' );
+		$this->assertSame( Maintenance::PAUSE, Maintenance::current(), "the pause's maintenance, never the update's" );
+		$this->assertSame( 'created', $this->report( $id )['state'], 'nothing applied' );
+		\ManagedWord\Plugin\Pause\Pause::resume( null );
+		$this->assertFileDoesNotExist( Maintenance::path() );
+	}
+
 	private function history_of( string $id ): array {
 		\ManagedWord\Plugin\History\Journal::flush();
 		[ $rows ] = \ManagedWord\Plugin\History\History::rows( array( 'release' => $id ), false, 0, 500 );

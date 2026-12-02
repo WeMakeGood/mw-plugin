@@ -4,8 +4,8 @@
  * to the same thing within WINDOW seconds of the entry's first write are one entry. Its parts are the set of what was
  * written (at most MAX_PARTS names, each at most PART_LENGTH characters; any beyond are only counted, in more), its at
  * the latest write, its first_at the first, its count how many writes it holds, its action the last one's, except that
- * an update after an insert stays insert (the thing was made then, and written to since). Activating and deactivating
- * are entries of their own (OWN), never merged with other actions.
+ * an update after an insert stays insert (the thing was made then, and written to since). Activating and
+ * deactivating, and a pause and its end (pause, resume), are entries of their own (OWN), never merged with other actions.
  */
 
 namespace ManagedWord\Plugin\History;
@@ -19,10 +19,10 @@ final class Entry {
 	const PART_LENGTH = 191;
 
 	/** What an entry's actions may be. */
-	const ACTIONS = array( 'insert', 'update', 'delete', 'ddl', 'activate', 'deactivate' );
+	const ACTIONS = array( 'insert', 'update', 'delete', 'ddl', 'activate', 'deactivate', 'pause', 'resume' );
 
-	/** Actions never merged with another: activating a plugin, then deactivating it, are two entries. */
-	const OWN = array( 'activate', 'deactivate' );
+	/** Actions never merged with another: activating a plugin, then deactivating it, are two entries; so are a pause and its end. */
+	const OWN = array( 'activate', 'deactivate', 'pause', 'resume' );
 
 	/** Who: the kinds of actor. */
 	const ACTORS = array( 'person', 'agent', 'managedword', 'cron', 'queue', 'rest', 'cli', 'visitor' );

@@ -40,6 +40,7 @@ use ManagedWord\Plugin\History\History;
 use ManagedWord\Plugin\History\Journal;
 use ManagedWord\Plugin\Lease;
 use ManagedWord\Plugin\Ops;
+use ManagedWord\Plugin\Pause\Pause;
 use ManagedWord\Plugin\Plugin;
 use ManagedWord\Plugin\Pull\Failure;
 use ManagedWord\Plugin\Pull\Layout;
@@ -167,6 +168,7 @@ final class Releases {
 			$holder = Lease::holder( $id );
 			$lease->take( $holder, 'reservation.create', 60, time() ); // busy, while anything else changes the site
 			try {
+				Pause::refuse( 'reservation.create' ); // the lease is given back below
 				return (array) $reservations->create( $id, (array) $args['counters'], $key, false );
 			} finally {
 				$lease->release( $holder );
@@ -656,6 +658,7 @@ final class Releases {
 			$lease  = Lease::wordpress();
 			$holder = Lease::holder( $id );
 			$lease->take( $holder, 'release.apply', Apply::LEASE, time() ); // busy, while anything else holds it; before the long checks
+			Pause::refuse( 'release.apply', static fn() => $lease->release( $holder ) ); // read after the lease was taken: a pause started meanwhile is seen
 			$other = get_option( self::ACTIVE );
 			if ( is_string( $other ) && $other !== $id && preg_match( self::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing', 'held' ), true ) ) {
 				$lease->release( $holder );
