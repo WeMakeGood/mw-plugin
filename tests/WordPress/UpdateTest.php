@@ -569,6 +569,39 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertSame( 200, $this->get( '/' )[0], 'and the next visitor gets the site' );
 	}
 
+	public function test_a_command_that_rolls_back_a_stopped_update_ends_before_init_with_an_error(): void {
+		$code = OwnCode::hash( $this->folder )['hash'];
+		$id   = $this->plugin_update( 2 );
+		add_action( 'mw_update_migrated', static function (): void {
+			throw new Failure( 'lease_lost', 'The test: the process is gone.' );
+		} );
+		$this->ok( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_migrated' );
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
+		touch( Maintenance::path(), time() - 601 );
+		$init = WP_CONTENT_DIR . '/mw-test-init.txt';
+		@unlink( $init );
+		$mus = array(
+			$this->mu( 'loopback', "add_filter( 'mw_update_loopback', static fn( array \$to ): array => array( 'url' => 'http://wordpress' . substr( \$to['url'], strlen( " . var_export( self::origin(), true ) . " ) ), 'headers' => \$to['headers'] + array( 'Host' => " . var_export( substr( self::origin(), strpos( self::origin(), '//' ) + 2 ), true ) . " ) ) );" ),
+			$this->mu( 'init', "if ( 'cli' === PHP_SAPI ) {\n\tadd_action( 'init', static fn() => file_put_contents( " . var_export( $init, true ) . ", 'init' ) );\n}" ), // the command's own init, not the rollback's checks'
+		);
+		try {
+			exec( 'wp --path=' . escapeshellarg( rtrim( ABSPATH, '/' ) ) . " eval 'echo \"the command ran\";' 2>&1", $out, $exit );
+		} finally {
+			array_map( 'unlink', $mus );
+		}
+		$out = implode( "\n", $out );
+		$this->assertNotSame( 0, $exit, 'it ends with an error: ' . $out );
+		$this->assertStringContainsString( 'rolled back', $out );
+		$this->assertStringNotContainsString( 'the command ran', $out );
+		$this->assertFileDoesNotExist( $init, 'before init: none of the new code\'s hooks ran' );
+		$got = $this->report( $id );
+		$this->assertSame( array( 'reversed', 'rolled_back' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'] );
+		$this->assert_ended( $id );
+	}
+
 	public function test_maintenance_lets_only_its_pass_through_and_ends_by_itself(): void {
 		$id   = \ManagedWord\Plugin\Ids::make( 'upd' );
 		update_option( Releases::ACTIVE, $id ); // as while it applies (otherwise the plugin ends a maintenance no update names)

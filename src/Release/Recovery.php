@@ -35,11 +35,11 @@ final class Recovery {
 		$id = get_option( Releases::ACTIVE );
 		if ( is_string( $id ) && '' !== $id ) {
 			if ( str_starts_with( $id, 'upd_' ) && ! did_action( 'plugins_loaded' ) ) {
-				add_action( 'plugins_loaded', static function (): void {
+				add_action( 'plugins_loaded', static function () use ( $id ): void {
 					if ( '' !== self::run() ) {
-						self::stop_here();
+						self::stop_here( $id );
 					}
-				}, PHP_INT_MIN );
+				}, PHP_INT_MIN ); // before any other plugin's plugins_loaded work
 				return;
 			}
 			self::run();
@@ -47,14 +47,19 @@ final class Recovery {
 	}
 
 	/**
-	 * After this request rolled an update back: one that isn't the plugin's own (a visitor's, cron's) has already loaded
-	 * the plugins' files as they were before, the update's new code among them, so it ends here, as maintenance would
-	 * have answered it, and the next request runs the site as it is again. The plugin's own requests (let through
-	 * maintenance: they load no other plugin) and the command line go on.
+	 * After this request rolled an update back: it had already loaded the plugins' files as they were before, the
+	 * update's new code among them, so it goes no further. On the web it ends as maintenance would have answered it (503,
+	 * Retry-After), and the next request runs the site as it is again; on the command line (WP-CLI included) it ends
+	 * with an error, so the command is run again rather than taken as done.
 	 */
-	public static function stop_here(): void {
-		if ( 'cli' === PHP_SAPI || ( defined( 'MW_MAINTENANCE' ) && 'closed' !== MW_MAINTENANCE ) ) {
-			return;
+	public static function stop_here( string $id ): void {
+		$why = "Managed Word rolled back the update {$id}, which had stopped part-way, so this request goes no further: run it again.";
+		if ( 'cli' === PHP_SAPI ) {
+			if ( class_exists( '\\WP_CLI' ) ) {
+				\WP_CLI::error( $why ); // exits 1
+			}
+			fwrite( STDERR, "Error: {$why}\n" );
+			exit( 1 );
 		}
 		if ( ! headers_sent() ) {
 			header( 'Retry-After: 60' );
