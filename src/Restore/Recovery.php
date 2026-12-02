@@ -53,6 +53,12 @@ final class Recovery {
 			if ( null === $r || 'applying' !== $r['state'] || in_array( (string) $r['step'], Run::SWAPPED, true ) ) {
 				return false;
 			}
+			$marked = json_decode( (string) $env->option( RestorePoint::SWAPPED ), true );
+			if ( is_array( $marked ) && ( $marked['restore'] ?? null ) === $id ) {
+				// Its tables went in before it stopped: no going back. Recorded as swapped, for restore.apply to finish.
+				$store->set( $id, array( 'step' => 'swapped', 'restored_names' => (string) json_encode( $marked['restored'] ?? array() ) ), array( 'applying' ) );
+				return false;
+			}
 			RestorePoint::backup( Restores::dir( $env, $id, false ), $env->prefix, '' )->drop_working();
 			$store->set( $id, array( 'state' => 'failed', 'code' => 'stopped', 'why' => 'Nothing was changed: the restore stopped before its database was swapped in (its process ended), so it was ended. Make a new restore to try again.', 'finished' => gmdate( 'Y-m-d H:i:s' ), 'holder' => null, 'pass_hash' => null, 'token_hash' => null ), array( 'applying' ) );
 			Maintenance::remove( $id );

@@ -73,10 +73,21 @@ final class RestorePoint {
 		$this->tag = self::tag( (string) preg_replace( '/^release-/', '', basename( $dir ) ) );
 	}
 
-	/** A backup's dump, loaded by restore() as a restore point is, the plugin's own tables in it passed over. */
-	public static function backup( string $dir, string $prefix, string $file ): self {
-		$point       = new self( $dir, $prefix );
-		$point->file = $file;
+	/** The restore whose swap this is: its marker is written into the loaded options table before the RENAME. */
+	private string $marker = '';
+
+	/** The option that says, from the moment of the swap, that a restore's tables went in (and what's left to repair). */
+	const SWAPPED = 'mw_restore_swapped';
+
+	/**
+	 * A backup's dump, loaded by restore() as a restore point is, the plugin's own tables in it passed over. $restore
+	 * names the restore: SWAPPED, written in the loaded options table just before the RENAME, makes the swap and its
+	 * record one act (a crash between the two leaves the live options table saying it happened).
+	 */
+	public static function backup( string $dir, string $prefix, string $file, string $restore = '' ): self {
+		$point         = new self( $dir, $prefix );
+		$point->file   = $file;
+		$point->marker = $restore;
 		return $point;
 	}
 
@@ -476,10 +487,14 @@ final class RestorePoint {
 			}
 			$pairs[] = Sql::name( $s ) . ' TO ' . Sql::name( $t );
 		}
+		$restored = array( 'names' => array_filter( $keys ), 'tables' => array_keys( $side ) );
+		if ( '' !== $this->marker ) {
+			$q( "INSERT INTO {$loaded} (option_name, option_value, autoload) VALUES ('" . self::SWAPPED . "', '" . $db->real_escape_string( (string) json_encode( array( 'restore' => $this->marker, 'restored' => $restored ) ) ) . "', 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
+		}
 		$q( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
 		$q( 'RENAME TABLE ' . implode( ', ', $pairs ) ); // every table at once
 		if ( null !== $swapped ) {
-			$swapped( array( 'names' => array_filter( $keys ), 'tables' => array_keys( $side ) ) ); // the database is the restore point's now
+			$swapped( $restored ); // the database is the restore point's now
 		}
 		foreach ( $old as $o ) {
 			$q( 'DROP TABLE ' . Sql::name( $o ) );

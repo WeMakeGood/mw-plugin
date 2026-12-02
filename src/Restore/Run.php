@@ -111,7 +111,7 @@ final class Run {
 		$this->ticked = time();
 		try {
 			$this->refuse_now();
-			if ( ! in_array( $step, self::SWAPPED, true ) ) {
+			if ( ! in_array( $step, self::SWAPPED, true ) && null === $this->marked() ) {
 				$this->ready( $r );
 			}
 			if ( ! $this->store->set( $this->id, array( 'state' => 'applying', 'holder' => $this->holder, 'by_person' => $this->by ?? $r['by_person'], 'code' => null, 'why' => null, 'finished' => null ), array( $resume ? 'applying' : 'created' ) ) ) {
@@ -121,6 +121,13 @@ final class Run {
 		} catch ( \Throwable $e ) {
 			$this->lease->release( $this->holder );
 			throw $e;
+		}
+		$marked = $this->marked();
+		if ( ! in_array( $step, self::SWAPPED, true ) && null !== $marked ) {
+			// The tables went in, but the process stopped before it recorded so: the marker in live's options says it did.
+			$step = 'swapped';
+			$this->store->set( $this->id, array( 'step' => $step, 'restored_names' => Out::json( $marked ) ), array( 'applying' ) );
+			$r['restored_names'] = Out::json( $marked );
 		}
 		$this->swapped  = in_array( $step, self::SWAPPED, true );
 		$this->progress = $this->swapped ? (array) json_decode( (string) ( $r['progress'] ?? '' ), true ) : array();
@@ -315,12 +322,16 @@ final class Run {
 			if ( function_exists( 'do_action' ) ) {
 				do_action( 'mw_restore_maintenance', $this->id );
 			}
-			$point = RestorePoint::backup( $this->dir, $this->env->prefix, "{$this->in}/" . Restores::DATABASE );
+			$point = RestorePoint::backup( $this->dir, $this->env->prefix, "{$this->in}/" . Restores::DATABASE, $this->id );
 			if ( ! $this->swapped ) {
 				$this->set( array( 'step' => 'database' ) );
 				$point->restore( fn() => $this->tick(), function ( array $restored ): void {
-					// The database is the backup's from here: noted at once, and maintenance held on until the end.
+					// The database is the backup's from here (the marker in live's options says so already): noted at
+					// once, and maintenance held on until the end.
 					$this->swapped = true;
+					if ( function_exists( 'do_action' ) ) {
+						do_action( 'mw_restore_renamed', $this->id );
+					}
 					$this->set( array( 'step' => 'swapped', 'restored_names' => Out::json( $restored ) ) );
 					$this->maintenance->forever();
 					if ( function_exists( 'do_action' ) ) {
@@ -383,6 +394,7 @@ final class Run {
 				return; // another process has it now
 			}
 			$this->env->delete_option( Restores::ACTIVE, $this->id );
+			$this->env->delete_option( RestorePoint::SWAPPED );
 			$this->lease->release( $this->holder );
 			$this->maintenance->off();
 			PrivateDir::remove_tree( $this->in );
@@ -393,6 +405,12 @@ final class Run {
 		} catch ( \Throwable $e ) {
 			$this->stopped( $e );
 		}
+	}
+
+	/** What the swap left to repair, when live's options say this restore's tables went in (RestorePoint::SWAPPED). */
+	private function marked(): ?array {
+		$v = json_decode( (string) $this->env->option( RestorePoint::SWAPPED ), true );
+		return is_array( $v ) && ( $v['restore'] ?? null ) === $this->id ? (array) ( $v['restored'] ?? array() ) : null;
 	}
 
 	/** Entries made between records of how far a root's walk got, and seconds at most. */
@@ -434,6 +452,14 @@ final class Run {
 		}
 		$why = Restores::why( $this->env, $e );
 		try {
+			if ( ! $this->swapped && null !== $this->marked() ) {
+				$this->swapped = true; // stopped between the RENAME and its record: the marker says it happened
+				$this->store->set( $this->id, array( 'step' => 'swapped', 'restored_names' => Out::json( $this->marked() ) ), array( 'applying' ), $this->holder );
+				try {
+					$this->maintenance->forever();
+				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+				}
+			}
 			if ( ! $this->swapped ) {
 				$this->maintenance->off();
 				$this->store->set( $this->id, array( 'state' => 'created', 'step' => null, 'code' => $code, 'why' => substr( "Nothing was changed: {$why}", 0, 900 ), 'holder' => null, 'pass_hash' => null, 'by_person' => null ), array( 'applying' ), $this->holder );

@@ -31,7 +31,7 @@ final class Rows {
 	}
 
 	/** The plugin's own options, never changed by a release. */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link|mw_link_code|mw_private_dir|mw_change|mw_schema|mw_schema_problem|mw_release_active|mw_restore_active|mw_history_problem|mw_pause|mw_nonce_.*)$/';
+	const OWN_OPTIONS = '/^(mw_lease|mw_link|mw_link_code|mw_private_dir|mw_change|mw_schema|mw_schema_problem|mw_release_active|mw_restore_active|mw_restore_swapped|mw_history_problem|mw_pause|mw_nonce_.*)$/';
 
 	/** @var array<string, ?array> table name without prefix => its description, or null when it can't be a release's */
 	private array $tables = array();

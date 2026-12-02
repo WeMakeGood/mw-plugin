@@ -454,6 +454,31 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 409, 'restore_state' ), array( $status, $no['refused'] ?? null ), wp_json_encode( $no ) );
 	}
 
+	public function test_a_restore_stopped_between_its_rename_and_recording_it_knows_it_swapped_and_never_loads_twice(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		$crash  = static function (): void {
+			throw new \RuntimeException( 'Stopped the moment the tables were renamed, before anything recorded it, for the test.' );
+		};
+		add_action( 'mw_restore_renamed', $crash );
+		[ , $got ] = $r->apply( $id );
+		remove_action( 'mw_restore_renamed', $crash );
+		$this->assertSame( 'applying', $got['result']['state'] ?? null, 'the swap happened, so there is no going back: ' . wp_json_encode( $got ) );
+		$this->assertSame( $id, Maintenance::current() );
+		// Recovery on a boot meanwhile leaves it: the marker in the live options table says it swapped.
+		\ManagedWord\Plugin\Restore\Recovery::boot();
+		$this->assertSame( 'applying', $r->get( $id )['state'] );
+		$wpdb->query( "UPDATE {$wpdb->options} SET option_value = 'written during the stop' WHERE option_name = 'blogname'" );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertSame( 'written during the stop', $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'blogname'" ), 'the dump is never loaded twice' );
+		$this->assertNull( $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'mw_restore_swapped'" ), 'the marker goes with the restore' );
+		$wpdb->query( "UPDATE {$wpdb->options} SET option_value = 'Test Blog' WHERE option_name = 'blogname'" );
+		$this->assert_files( $backup );
+	}
+
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
 		$backup = $this->backup();
 		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';

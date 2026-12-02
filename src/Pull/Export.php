@@ -47,7 +47,7 @@ final class Export {
 	 * applying now (Restore\Restores::ACTIVE), and the site's pause (Pause\Pause): a copy is never paused by the pull
 	 * it's made from.
 	 */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_restore_active|mw_pause|mw_nonce_.*)$/';
+	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_restore_active|mw_restore_swapped|mw_pause|mw_nonce_.*)$/';
 
 	/**
 	 * The plugin's own tables whose rows never travel (a pull's records, a release's, the site's history, and the

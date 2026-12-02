@@ -134,7 +134,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   backup has a folder; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
   `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
   (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in, and live's `home` and `siteurl`: a restore never changes the site's address, so the link still matches); a failure up to
-  the swap changes nothing and leaves the restore created with code and why. From the swap: `step` recorded, maintenance
+  the swap changes nothing and leaves the restore created with code and why. Just before the RENAME, `mw_restore_swapped` (the restore's ID and what the swap leaves to repair) is written into
+  the loaded options table, so the swap and its record are one act: a crash between them is read from live's options on
+  resume and by Recovery, and the dump is never loaded twice; it's removed when the restore ends. From the swap: `step` recorded, maintenance
   held on (`Maintenance::forever`: the moved pause's time, untouched by `refresh`, left by `sweep` while ACTIVE names
   it); each root made exactly its list (`Tree`: merged with the live walk, a folder's names at a time; put by
   `.mw-restore-*.tmp` and rename; never touched: the plugin's folder, the private folder, nested roots, `wp-config.php`

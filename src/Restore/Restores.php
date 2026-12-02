@@ -236,6 +236,7 @@ final class Restores {
 			}
 			\ManagedWord\Plugin\Update\Maintenance::remove( $id );
 			$env->delete_option( self::ACTIVE, $id );
+			$env->delete_option( \ManagedWord\Plugin\Update\RestorePoint::SWAPPED );
 			$env->set_option( \ManagedWord\Plugin\Changes::OPTION, bin2hex( random_bytes( 8 ) ) );
 			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( self::dir( $env, $id, false ) . '/in' );
 		} finally {
