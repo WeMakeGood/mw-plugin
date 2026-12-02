@@ -58,7 +58,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   a scheduled post publishing) is caught by `transition_post_status`. Counts WordPress derives and writes straight to
   its own tables (a post's `comment_count`, a term's `count`) aren't recorded: they follow from changes that are.
   `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
-  (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin.
+  (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin;
+  `tests/Measure/history-release.php` records a large release under a 128M limit (the suite runs it at 63,360 changes).
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
   test process waits out that server's compiled-code revalidation after each swap, and each test's plugin has a folder
   name of its own. Its core test fetches WordPress's packages from wordpress.org into the container's `/tmp/mw-core`

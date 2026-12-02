@@ -365,6 +365,15 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertTrue( Contracts::get()->check( 'roles/live/history.list.response', array( 'entries' => $this->entries() ) )['ok'] );
 	}
 
+	public function test_recording_a_63360_change_release_stays_within_a_128m_site(): void {
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		exec( 'php -d memory_limit=128M "$(command -v wp)" eval-file ' . escapeshellarg( dirname( __DIR__ ) . '/Measure/history-release.php' ) . ' 63360 48 2>&1', $out, $code );
+		$this->assertSame( 0, $code, implode( "\n", $out ) );
+		$got = json_decode( (string) end( $out ), true );
+		$this->assertSame( array( 63360, 1320, 63360 ), array( $got['changes'] ?? null, $got['entries'] ?? null, $got['writes_counted'] ?? null ) );
+		$this->assertLessThan( 128, $got['peak_mb'] );
+	}
+
 	/** Calls an operation as Staging; returns its result, checked against its contract. */
 	private function staging( string $op, array $args ): array {
 		$GLOBALS['wpdb']->query( 'COMMIT' );
