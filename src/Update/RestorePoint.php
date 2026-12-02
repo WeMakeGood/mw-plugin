@@ -11,7 +11,8 @@
  * restore(): reads that dump back with Statements, a statement at a time, and runs only what the export writes: its
  * SET lines (each the export's own), CREATE TABLE for a table of this install that isn't the plugin's own (never
  * another install's sharing the database), and INSERT INTO a table this restore made. Nothing live is dropped while it
- * loads: each table is made beside the site's under a working name (mw_restoring_<tag>_<n>, its foreign keys under
+ * loads: each table is made beside the site's under a working name (mw_restoring_<tag>_<n>, the tag the update's own,
+ * its foreign keys under
  * working names too, since a constraint's name is the database's to keep unique) and filled there; the dump's own DROP
  * TABLE lines are taken as where a table begins, never run. Once every table is whole, the plugin's own option rows (the
  * lease, the link, the change mark, the update running now, one-use values: Rows::OWN_OPTIONS) are copied from the live
@@ -56,8 +57,18 @@ final class RestorePoint {
 	/** @var ?string[] other installs' prefixes in this database */
 	private ?array $others = null;
 
+	/** This update's mark in its working tables' names, so a restore only ever clears its own. */
+	private string $tag;
+
 	/** @param string $dir The update's folder (Releases::dir). */
-	public function __construct( private string $dir, private string $prefix ) {}
+	public function __construct( private string $dir, private string $prefix ) {
+		$this->tag = self::tag( (string) preg_replace( '/^release-/', '', basename( $dir ) ) );
+	}
+
+	/** An update's mark in its working tables' names. */
+	public static function tag( string $id ): string {
+		return substr( hash( 'sha256', $id ), 0, 6 );
+	}
 
 	public function path(): string {
 		return $this->dir . '/' . self::FILE;
@@ -109,7 +120,7 @@ final class RestorePoint {
 	}
 
 	/** Why this site's database can't have a restore point that brings it back exactly, or null (see the top). */
-	public static function preflight( string $prefix ): ?string {
+	public static function preflight( string $prefix, string $id ): ?string {
 		$db = Export::connect();
 		try {
 			$res = $db->query( 'SELECT EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE LIKE \'' . $db->real_escape_string( addcslashes( $prefix, '\\%_' ) ) . '%\' LIMIT 1' );
@@ -121,9 +132,9 @@ final class RestorePoint {
 			if ( null !== $row ) {
 				return "the table {$row[0]} has a trigger, which a restore point doesn't keep";
 			}
-			$point = new self( '', $prefix );
-			$point->clear( $db );
-			$tag = bin2hex( random_bytes( 3 ) );
+			$point = new self( "release-{$id}", $prefix );
+			$point->clear( $db, true ); // run under the update's lease: any other working table is a stopped restore's
+			$tag = self::tag( $id );
 			$n   = 0;
 			foreach ( array_keys( ( new Export( $db, $prefix ) )->tables() ) as $t ) {
 				if ( ! $point->ours( $db, $t ) ) {
@@ -135,7 +146,7 @@ final class RestorePoint {
 				}
 				$create = (string) $res->fetch_row()[1];
 				$res->free();
-				[ $sql ] = self::beside( $create, $t, $prefix . "mw_restoring_{$tag}_" . ++$n, "mwr{$tag}_{$n}" );
+				[ $sql ] = self::beside( $create, $t, $prefix . "mw_restoring_{$tag}_" . ++$n, "mwr" . bin2hex( random_bytes( 3 ) ) . "_{$n}" );
 				$db->query( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
 				$ok  = $db->query( $sql );
 				$why = $db->error;
@@ -186,11 +197,15 @@ final class RestorePoint {
 		return true;
 	}
 
-	/** Working tables a restore (or a preflight) stopped part-way left, dropped. */
-	private function clear( \mysqli $db ): void {
+	/**
+	 * This update's working tables, dropped; and, with $stale (only ever under the site's lease, which no other update
+	 * holds meanwhile), every other update's a restore or preflight stopped part-way left.
+	 */
+	private function clear( \mysqli $db, bool $stale ): void {
 		$res = $db->query( "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE '" . $db->real_escape_string( addcslashes( $this->prefix, '\\%_' ) ) . "mw\\\\_restor%'" );
 		foreach ( false === $res ? array() : $res->fetch_all( MYSQLI_NUM ) as [ $t ] ) {
-			if ( preg_match( Export::RESTORING_RE, substr( (string) $t, strlen( $this->prefix ) ) ) ) {
+			$short = substr( (string) $t, strlen( $this->prefix ) );
+			if ( preg_match( Export::RESTORING_RE, $short ) && ( $stale || preg_match( '/^mw_restor(ing|ed)_' . $this->tag . '_/', $short ) ) ) {
 				$db->query( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
 				if ( false === $db->query( 'DROP TABLE IF EXISTS ' . Sql::name( (string) $t ) ) ) {
 					throw new Failure( 'database', 'A table a restore left part-way couldn\'t be dropped: ' . $db->error );
@@ -223,10 +238,10 @@ final class RestorePoint {
 			}
 		};
 		$q( 'SET SESSION lock_wait_timeout = ' . self::WAIT );
-		$this->clear( $db );
+		$this->clear( $db, true ); // a restore runs under its update's lease
 		$before  = array_keys( ( new Export( $db, $this->prefix ) )->tables() );
 		$options = $this->prefix . 'options';
-		$tag     = bin2hex( random_bytes( 3 ) );
+		$tag     = $this->tag;
 		$name    = static fn( string $quoted ): string => str_replace( '``', '`', $quoted );
 		$side    = array(); // table => its working name
 		$keys    = array(); // table => its foreign keys' own definitions, by working name
@@ -254,7 +269,7 @@ final class RestorePoint {
 					throw new Failure( 'internal', "The restore point makes a table out of order ({$t})." );
 				}
 				$side[ $t ] = $this->prefix . "mw_restoring_{$tag}_" . count( $side );
-				[ $create, $keys[ $t ] ] = self::beside( $sql, $t, $side[ $t ], "mwr{$tag}_" . count( $side ) );
+				[ $create, $keys[ $t ] ] = self::beside( $sql, $t, $side[ $t ], "mwr" . bin2hex( random_bytes( 3 ) ) . "_" . count( $side ) );
 				$q( $create );
 				continue;
 			}

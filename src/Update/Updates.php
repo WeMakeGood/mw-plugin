@@ -56,20 +56,10 @@ final class Updates {
 			if ( null === $r['checked'] ) {
 				throw new Refusal( 'push_incomplete', "The update's manifest (unit 0) hasn't been pushed whole yet." );
 			}
-			$dir      = Releases::dir( $id, false );
-			$problems = Releases::recheck( $store, $rows, $id, $key, Releases::items( $r ) ); // the site may have changed since
-			$why      = $problems ? null : RestorePoint::preflight( $GLOBALS['wpdb']->prefix ); // what a restore point couldn't bring back
-			if ( null !== $why ) {
-				$problems = array( array( 'why' => "The database: {$why}. A person handles it.", 'code' => 'not_covered' ) );
-			}
-			if ( $problems ) {
-				$store->set( $id, array( 'state' => 'failed', 'code' => 'refused', 'why' => 'Nothing was changed: ' . substr( Releases::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ), array( 'created' ) );
-				PrivateDir::remove_tree( "{$dir}/in" );
-				return Releases::report( $store, (array) $store->release( $id ) );
-			}
+			$dir    = Releases::dir( $id, false );
 			$lease  = Lease::wordpress();
 			$holder = Lease::holder( $id );
-			$lease->take( $holder, 'update.apply', Apply::LEASE, time() ); // busy, while anything else holds it
+			$lease->take( $holder, 'update.apply', Apply::LEASE, time() ); // busy, while anything else holds it: before the preflight's trial tables
 			$other = get_option( Releases::ACTIVE );
 			if ( is_string( $other ) && $other !== $id && preg_match( Releases::ID_RE, $other ) && in_array( $store->release( $other )['state'] ?? '', array( 'applying', 'reversing' ), true ) ) {
 				$lease->release( $holder );
@@ -79,6 +69,22 @@ final class Updates {
 			if ( '' === Maintenance::current() ) {
 				$lease->release( $holder );
 				throw new Refusal( 'busy', 'The site is in maintenance by another tool (WordPress updating itself, perhaps): try again later.' );
+			}
+			try {
+				$problems = Releases::recheck( $store, $rows, $id, $key, Releases::items( $r ) ); // the site may have changed since
+				$why      = $problems ? null : RestorePoint::preflight( $GLOBALS['wpdb']->prefix, $id ); // what a restore point couldn't bring back
+			} catch ( \Throwable $e ) {
+				$lease->release( $holder );
+				throw $e;
+			}
+			if ( null !== $why ) {
+				$problems = array( array( 'why' => "The database: {$why}. A person handles it.", 'code' => 'not_covered' ) );
+			}
+			if ( $problems ) {
+				$store->set( $id, array( 'state' => 'failed', 'code' => 'refused', 'why' => 'Nothing was changed: ' . substr( Releases::summary( $problems ), 0, 800 ), 'refusals' => Out::json( array_slice( $problems, 0, Manifest::MAX_PROBLEMS ) ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'token_hash' => null ), array( 'created' ) );
+				PrivateDir::remove_tree( "{$dir}/in" );
+				$lease->release( $holder );
+				return Releases::report( $store, (array) $store->release( $id ) );
 			}
 			Releases::pushed_whole( $store, $id, $dir, $lease, $holder );
 			do_action( 'mw_update_leased', $id );

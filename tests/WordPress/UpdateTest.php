@@ -993,6 +993,25 @@ final class UpdateTest extends \WP_UnitTestCase {
 		exec( 'rm -rf /tmp/mw-core/same' );
 	}
 
+	public function test_an_update_leaves_another_running_updates_working_tables_alone(): void {
+		global $wpdb;
+		$p     = $wpdb->prefix;
+		$other = \ManagedWord\Plugin\Ids::make( 'upd' );
+		$id    = $this->plugin_update( 2 );
+		$c     = $this->db();
+		$c->query( "CREATE TABLE {$p}mw_restoring_abcdef_0 ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" ); // another update restoring now
+		Lease::wordpress()->take( "{$other}:x", 'update.apply', 300, time() );
+		try {
+			[ $status, $no ] = $this->op( 'update.apply', array( 'release' => $id ) );
+		} finally {
+			Lease::wordpress()->release( "{$other}:x" );
+		}
+		$this->assertSame( array( 409, 'busy' ), array( $status, $no['refused'] ?? null ), wp_json_encode( $no ) );
+		$this->assertSame( 1, $c->query( "SHOW TABLES LIKE '{$p}mw\\_restoring\\_abcdef\\_0'" )->num_rows, 'its working table is still there' );
+		$c->query( "DROP TABLE {$p}mw_restoring_abcdef_0" );
+		$c->close();
+	}
+
 	public function test_what_an_update_may_change_is_checked_when_it_is_made(): void {
 		$item  = array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '1', 'to' => '2' );
 		$files = self::v( 2 );
