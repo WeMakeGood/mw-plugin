@@ -1,0 +1,29 @@
+{
+	"rows": [
+		{
+			"table": "postmeta",
+			"key": "4455",
+			"fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"values": {
+				"meta_id": "4455",
+				"post_id": "812",
+				"meta_key": "_price",
+				"meta_value": "9.00"
+			},
+			"history": {
+				"id": "hist_01JDX9C4M4N6P8Q0R2S4T6V8WX",
+				"first_at": "2026-12-02T15:12:39Z",
+				"at": "2026-12-02T15:12:41Z",
+				"count": 1,
+				"entity": "table:postmeta",
+				"parts": [],
+				"action": "update",
+				"actor_type": "cron",
+				"source": "plugin:acme-sync",
+				"direct": true
+			}
+		}
+	],
+	"files": [],
+	"own": {}
+}

@@ -212,6 +212,29 @@ final class Journal {
 		return 'wordpress';
 	}
 
+	/**
+	 * The plugin, theme or must-use plugin a file belongs to (plugin:<slug>, theme:<slug>, mu-plugin:<name>), managedword
+	 * for this plugin's own, or null for anything else.
+	 */
+	public static function source_of( string $file ): ?string {
+		self::$dirs ??= self::dirs();
+		[ $own, $plugins, $mu, $themes ] = self::$dirs;
+		foreach ( $own as $d ) {
+			if ( str_starts_with( $file, $d ) ) {
+				return 'managedword';
+			}
+		}
+		foreach ( array( 'plugin' => $plugins, 'mu-plugin' => $mu, 'theme' => $themes ) as $kind => $roots ) {
+			foreach ( $roots as $d ) {
+				if ( str_starts_with( $file, $d ) ) {
+					$name = explode( '/', substr( $file, strlen( $d ) ), 2 )[0];
+					return Entity::fit( $kind . ':' . ( 'theme' === $kind ? $name : preg_replace( '/\.php$/', '', $name ) ) );
+				}
+			}
+		}
+		return null;
+	}
+
 	/** @return array{0: string[], 1: string[], 2: string[], 3: string[]} each folder as given and as it really is, with a trailing slash */
 	private static function dirs(): array {
 		$both = static function ( string $d ): array {

@@ -165,22 +165,43 @@ final class History {
 	 * @param ?array<string, ?string> $values
 	 */
 	public static function latest( string $table, string $key, ?array $values, ?Db $db = null ): ?array {
-		$row = Entity::row( $table, $key, $values );
-		if ( null === $row ) {
-			return null;
-		}
 		if ( null === $db ) {
 			return self::read( static fn( Db $db ): ?array => self::latest( $table, $key, $values, $db ) );
 		}
-		$t    = Journal::table();
-		$rows = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( $row[0] ) . ' ORDER BY id DESC LIMIT 50' );
-		foreach ( $rows as $r ) {
-			$parts = json_decode( (string) $r['parts'], true );
-			if ( Entity::matches( $row[1], is_array( $parts ) ? $parts : array(), (int) $r['parts_more'], (string) $r['action'] ) ) {
-				return self::entry( $r );
+		$t   = Journal::table();
+		$row = Entity::row( $table, $key, $values );
+		$own = null;
+		if ( null !== $row ) {
+			$found = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( $row[0] ) . ' AND ' . self::touches( $db, $row[1] ) . ' ORDER BY id DESC LIMIT 1' );
+			$own   = $found[0] ?? null;
+		}
+		if ( in_array( $table, Entity::HOOKED, true ) ) {
+			// A write to the row's table made around WordPress's functions, since: no one knows which rows it touched.
+			$direct = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( "table:{$table}" ) . ' AND id > ' . (int) ( $own['id'] ?? 0 ) . ' ORDER BY id DESC LIMIT 1' );
+			if ( $direct ) {
+				return self::entry( $direct[0] ) + array( 'direct' => true );
 			}
 		}
-		return null;
+		return null === $own ? null : self::entry( $own );
+	}
+
+	/**
+	 * SQL for an entry that touched a row matched as Entity::row() says (Entity::matches(), in SQL): made or removed it,
+	 * or wrote more parts than it kept, or wrote one of its columns (cols), its meta key, or its terms.
+	 */
+	private static function touches( Db $db, ?string $match ): string {
+		if ( null === $match ) {
+			return '1=1';
+		}
+		$any = "(action <> 'update' OR parts_more > 0 OR ";
+		if ( 'columns' === $match ) {
+			return $any . 'cols = 1)';
+		}
+		$needle = (string) wp_json_encode( $match ); // the part as the parts column holds it, quotes and all
+		if ( str_ends_with( $match, ':' ) ) {
+			$needle = substr( $needle, 0, -1 ); // a part's start: terms:
+		}
+		return $any . 'parts LIKE ' . $db->str( '%' . addcslashes( $needle, '\\%_' ) . '%' ) . ')';
 	}
 
 	/* ------------------------------------------------------------------------------------------ releases */

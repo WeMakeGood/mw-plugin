@@ -6,6 +6,8 @@
  *   plugins' own tables, as wholes (Queries, through $wpdb's query filter);
  *   code: a plugin or theme installed, updated, deleted, activated or deactivated, the theme switched, WordPress itself
  *   updated (wordpress), and a file saved in WordPress's file editor (the plugin or theme, with the file as its part).
+ * A write to one of WordPress's own tables made around its functions (a plugin's own SQL through $wpdb, WP-CLI's
+ * search-replace) is recorded as the table (table:postmeta), with its actor and the code that made it (direct()).
  * Left out, as WordPress's own scratch data and bookkeeping only: transients and site transients, the cron and
  * rewrite_rules options, users' sessions (session_tokens), revisions and auto-drafts (with their meta and terms), the
  * post meta in BOOKKEEPING, and the plugin's own tables and options. A post's status changed outside wp_insert_post
@@ -35,7 +37,7 @@ final class Hooks {
 	/** @var ?array{0: string, 1: string, 2: string, 3: ?string} a file being saved in the file editor: entity, part, path, its hash before */
 	private static ?array $editing = null;
 
-	/** @var array<string, array<string, true>> by prefix: full names of the tables hooks record */
+	/** @var array<string, array<string, string>> by prefix: full names of the tables hooks record => short names */
 	private static array $hooked = array();
 
 	public static function register(): void {
@@ -337,24 +339,67 @@ final class Hooks {
 			return $sql;
 		}
 		global $wpdb;
-		$short = Queries::table( $w[1], (string) $wpdb->prefix, self::hooked() );
+		$hooked = self::hooked();
+		if ( isset( $hooked[ $w[1] ] ) ) {
+			// WordPress's own table: its functions' writes are heard by the hooks; one made around them is recorded whole.
+			$source = self::direct();
+			if ( null !== $source ) {
+				Journal::record( 'table:' . $hooked[ $w[1] ], $w[0], array(), $source );
+			}
+			return $sql;
+		}
+		$short = Queries::table( $w[1], (string) $wpdb->prefix, $hooked );
 		if ( null !== $short ) {
 			Journal::record( "table:{$short}", $w[0] );
 		}
 		return $sql;
 	}
 
-	/** @return array<string, true> full names of the tables the hooks record, never recorded as plugins' tables */
+	/**
+	 * Who called $wpdb for a write to one of WordPress's own tables, when it wasn't WordPress's own code (its functions
+	 * write through $wpdb themselves) nor this plugin's: the code that wrote around WordPress's functions, as a source
+	 * (plugin:<slug>, theme:<slug>, mu-plugin:<name>, wp-cli, or unknown). Null for WordPress's own. The caller is found
+	 * from a short backtrace: the file the outermost of $wpdb's own frames was called from.
+	 */
+	public static function direct(): ?string {
+		$file = null;
+		$seen = false;
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 12 ) as $f ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions
+			if ( isset( $f['class'] ) && is_a( (string) $f['class'], 'wpdb', true ) ) {
+				$seen = true;
+				$file = isset( $f['file'] ) ? str_replace( '\\', '/', (string) $f['file'] ) : null;
+			} elseif ( $seen ) {
+				break;
+			}
+		}
+		if ( null === $file ) {
+			return null;
+		}
+		$abs = str_replace( '\\', '/', ABSPATH );
+		if ( str_starts_with( $file, $abs . WPINC . '/' ) || str_starts_with( $file, $abs . 'wp-admin/' ) || dirname( $file ) . '/' === $abs ) {
+			return null; // WordPress's own
+		}
+		$source = Journal::source_of( $file );
+		if ( 'managedword' === $source ) {
+			return null; // this plugin's own (its change mark, its options)
+		}
+		if ( null !== $source ) {
+			return $source;
+		}
+		return str_contains( $file, 'wp-cli' ) ? 'wp-cli' : 'unknown';
+	}
+
+	/** @return array<string, string> full names of WordPress's own tables the hooks record => their names without the prefix */
 	private static function hooked(): array {
 		global $wpdb;
 		$prefix = (string) $wpdb->prefix;
 		if ( ! isset( self::$hooked[ $prefix ] ) ) {
 			$set = array();
 			foreach ( Entity::HOOKED as $t ) {
-				$set[ $prefix . $t ] = true;
+				$set[ $prefix . $t ] = $t;
 			}
-			$set[ $wpdb->users ]    = true;
-			$set[ $wpdb->usermeta ] = true;
+			$set[ $wpdb->users ]    = 'users';
+			$set[ $wpdb->usermeta ] = 'usermeta';
 			self::$hooked[ $prefix ] = $set;
 		}
 		return self::$hooked[ $prefix ];

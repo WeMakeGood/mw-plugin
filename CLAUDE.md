@@ -57,6 +57,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   the entry's count is as read; read again and merged again otherwise). History is read on its own connection too. Values are never recorded. Releases and
   updates write through their own connection, unseen by the hooks: each records its applied changes itself
   (`History::record_release`, with `by_person` from its record); an update rolled back has its entries removed.
+  A write to WordPress's own tables made around its functions (a plugin's own SQL through `$wpdb`, WP-CLI's
+  search-replace: `Hooks::direct()`, from the file that called `$wpdb`) is recorded as the whole table
+  (`table:postmeta`); drift.get gives it, `direct: true`, for any row of that table when it's newer than the row's own
+  latest entry (found in SQL: `cols`, and the parts column matched with LIKE).
   Left out as WordPress's own scratch or bookkeeping: transients, `cron`, `rewrite_rules`, `session_tokens`, revisions,
   auto-drafts and the post meta in `Hooks::BOOKKEEPING`. A status changed outside `wp_insert_post` (`wp_publish_post`,
   a scheduled post publishing) is caught by `transition_post_status`. Counts WordPress derives and writes straight to

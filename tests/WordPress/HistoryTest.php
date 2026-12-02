@@ -340,6 +340,51 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertEmpty( array_filter( $this->entries(), static fn( $x ) => str_starts_with( $x['entity'], 'table:mw_' ) ), "the plugin's own tables never" );
 	}
 
+	/** A plugin of the test's (removed after it) with these functions. */
+	private function plugin( string $php ): void {
+		wp_mkdir_p( WP_CONTENT_DIR . '/plugins/' . self::PLUGIN );
+		$file = WP_CONTENT_DIR . '/plugins/' . self::PLUGIN . '/direct-' . md5( $php ) . '.php'; // one file a set of functions
+		file_put_contents( $file, "<?php\n{$php}\n" );
+		require_once $file;
+	}
+
+	public function test_a_plugins_direct_sql_to_wordpress_tables_is_recorded_as_the_table_and_wordpress_own_writes_are_not(): void {
+		$post = self::factory()->post->create();
+		$meta = (int) add_post_meta( $post, '_price', '12.00' );
+		Journal::flush();
+		$this->plugin( "function mw_test_direct( \$meta ) {\n\tglobal \$wpdb;\n\t\$wpdb->update( \$wpdb->postmeta, array( 'meta_value' => '9.00' ), array( 'meta_id' => \$meta ) );\n}\nfunction mw_test_api( \$post ) {\n\tupdate_post_meta( \$post, '_sku', 'A1' );\n}" );
+		\mw_test_direct( $meta );
+		\mw_test_api( $post );
+		$table = $this->of( 'table:postmeta' );
+		$this->assertCount( 1, $table, wp_json_encode( $this->entries() ) );
+		$this->assertSame( array( 'update', 'plugin:' . self::PLUGIN, 'visitor', 1 ), array( $table[0]['action'], $table[0]['source'], $table[0]['actor_type'], $table[0]['count'] ), 'the direct write only: the API\'s own UPDATE is WordPress\'s' );
+		$this->assertSame( array( 'table:postmeta' ), array_values( array_filter( array_column( $this->entries(), 'entity' ), static fn( $e ) => str_starts_with( $e, 'table:' ) ) ), 'nothing else at table level' );
+	}
+
+	public function test_drift_finds_a_rows_latest_entry_however_many_others_came_after_and_a_direct_write_since(): void {
+		global $wpdb;
+		$this->link();
+		$post              = (int) wp_insert_post( array( 'post_title' => 'Prices', 'post_status' => 'publish' ) );
+		$this->committed[] = $post;
+		wp_set_current_user( $this->editor()->ID );
+		$meta = (int) add_post_meta( $post, '_price', '12.00' );
+		wp_set_current_user( 0 );
+		Journal::flush();
+		$c = $this->db();
+		for ( $i = 1; $i <= 60; $i++ ) { // sixty later entries of the post that never touched _price
+			$c->query( 'INSERT INTO ' . Journal::table() . " (entry, first_at, `at`, kind, entity, parts, cols, action, actor_type, source) VALUES ('" . Ids::make( 'hist' ) . "', NOW(6), NOW(6), 'post', 'post:{$post}', '[\"meta:other_{$i}\"]', 0, 'update', 'cron', 'plugin:x{$i}')" );
+		}
+		$c->close();
+		$rows = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'postmeta', 'key' => (string) $meta ) ) ) )['rows'];
+		$this->assertSame( array( 'person', 'eddie' ), array( $rows[0]['history']['actor_type'] ?? null, $rows[0]['history']['login'] ?? null ), wp_json_encode( $rows[0] ) );
+		$this->assertArrayNotHasKey( 'direct', $rows[0]['history'] );
+		$this->plugin( "function mw_test_direct_2( \$meta ) {\n\tglobal \$wpdb;\n\t\$wpdb->query( \"UPDATE {\$wpdb->postmeta} SET meta_value = '9.00' WHERE meta_id = \" . (int) \$meta );\n}" );
+		\mw_test_direct_2( $meta );
+		Journal::flush();
+		$rows = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'postmeta', 'key' => (string) $meta ) ) ) )['rows'];
+		$this->assertSame( array( 'table:postmeta', true, 'visitor' ), array( $rows[0]['history']['entity'] ?? null, $rows[0]['history']['direct'] ?? null, $rows[0]['history']['actor_type'] ?? null ), 'a direct write to its table since: never a person\'s edit to prefer' );
+	}
+
 	public function test_scratch_data_and_the_plugins_own_options_are_left_out(): void {
 		$user = $this->editor();
 		set_transient( 'mw_test_t', 1 );
