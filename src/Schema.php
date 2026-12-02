@@ -15,7 +15,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 14;
+	const VERSION = 15;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -32,7 +32,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
@@ -156,6 +156,7 @@ final class Schema {
   outcome varchar(20) NULL,
   checks text NULL,
   resolution text NULL,
+  restored_names longtext NULL,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );

@@ -188,6 +188,61 @@ final class RestorePoint {
 	}
 
 	/**
+	 * After a restore that stopped between its swap and the end (its step recorded restored): what the restore had left
+	 * to do, done: each constraint still under its working name on the site's tables given its own name back (one
+	 * missing added), this update's working and old tables cleared, and a table of this install the restore point
+	 * doesn't hold (one the update made) dropped. Idempotent, and run only under the update's lease (as a rollback
+	 * runs). The data isn't touched: the restore point is never loaded twice.
+	 *
+	 * @param array{names?: array<string, array<string, string>>, tables?: string[]} $restored As the swap recorded it.
+	 */
+	public function repair( array $restored ): void {
+		$names = (array) ( $restored['names'] ?? array() );
+		$made  = (array) ( $restored['tables'] ?? array() );
+		$db = Export::connect();
+		try {
+			$q = static function ( string $sql ) use ( $db ): void {
+				if ( false === $db->query( $sql ) ) {
+					throw new Failure( 'database', 'Putting the restored tables\' constraint names back failed: ' . $db->error );
+				}
+			};
+			$q( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
+			$q( 'SET SESSION lock_wait_timeout = ' . self::WAIT );
+			$res     = $db->query( 'SELECT VERSION()' );
+			$version = false === $res ? '' : (string) $res->fetch_row()[0];
+			foreach ( $names as $t => $defs ) {
+				if ( ! $this->ours( $db, (string) $t ) ) {
+					continue;
+				}
+				$res = $db->query( 'SHOW CREATE TABLE ' . Sql::name( (string) $t ) );
+				if ( false === $res ) {
+					continue; // gone since: nothing of it to name
+				}
+				$create = (string) $res->fetch_row()[1];
+				foreach ( (array) $defs as $working => $own_def ) {
+					if ( str_contains( $create, 'CONSTRAINT ' . Sql::name( (string) $working ) . ' ' ) ) {
+						$q( self::drop_constraint( (string) $t, (string) $working, (string) $own_def, $version ) );
+					}
+					$own = preg_match( '/^CONSTRAINT (`(?:[^`]|``)+`) /', (string) $own_def, $m ) ? $m[1] : '';
+					if ( '' !== $own && ! str_contains( $create, "CONSTRAINT {$own} " ) ) {
+						$q( 'ALTER TABLE ' . Sql::name( (string) $t ) . ' ADD ' . $own_def );
+					}
+				}
+			}
+			$this->clear( $db, false ); // this update's working and old tables
+			if ( $made ) {
+				foreach ( array_keys( ( new Export( $db, $this->prefix ) )->tables() ) as $t ) {
+					if ( ! in_array( $t, $made, true ) && $this->ours( $db, $t ) ) {
+						$q( 'DROP TABLE IF EXISTS ' . Sql::name( $t ) ); // made since the restore point: by the update
+					}
+				}
+			}
+		} finally {
+			$db->close();
+		}
+	}
+
+	/**
 	 * How a constraint given a working name is dropped, by what it is and the database it's on: a foreign key by DROP
 	 * FOREIGN KEY; a check by DROP CHECK on MySQL 8.0.16 to 8.0.18 (DROP CONSTRAINT came in 8.0.19), and by DROP
 	 * CONSTRAINT on MariaDB and later MySQL. $version is the server's own (SELECT VERSION()).
@@ -281,7 +336,11 @@ final class RestorePoint {
 		}
 	}
 
-	/** @param ?\Closure $swapped Called the moment the restore point's tables are in place (the RENAME done). */
+	/**
+	 * @param ?\Closure $swapped Called the moment the restore point's tables are in place (the RENAME done), with each
+	 *                           table's constraints' own definitions by their working names, and the tables it made, for
+	 *                           repair().
+	 */
 	private function load( \mysqli $db, ?\Closure $tick, ?\Closure $swapped = null ): array {
 		$q = static function ( string $sql ) use ( $db ): void {
 			if ( false === $db->query( $sql ) ) {
@@ -379,7 +438,7 @@ final class RestorePoint {
 		$q( 'SET SESSION FOREIGN_KEY_CHECKS = 0' );
 		$q( 'RENAME TABLE ' . implode( ', ', $pairs ) ); // every table at once
 		if ( null !== $swapped ) {
-			$swapped(); // the database is the restore point's now
+			$swapped( array( 'names' => array_filter( $keys ), 'tables' => array_keys( $side ) ) ); // the database is the restore point's now
 		}
 		foreach ( $old as $o ) {
 			$q( 'DROP TABLE ' . Sql::name( $o ) );

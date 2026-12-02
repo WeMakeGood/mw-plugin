@@ -315,7 +315,15 @@ final class Run {
 			$n = $this->apply->reverse(); // code folders and files back as they were (PHP's compiled code reset)
 			if ( $swapped ) {
 				if ( 'restored' !== $step ) {
-					$this->point->restore( fn() => $this->tick_rollback(), fn() => $this->set( array( 'step' => 'restored' ), $from ) );
+					$this->point->restore( fn() => $this->tick_rollback(), function ( array $restored ) use ( $from ): void {
+						// Noted the moment the tables are in, with what the restore had left to do, so a rollback after a
+						// stop here finishes that (RestorePoint::repair) and never restores again.
+						$this->set( array( 'step' => 'restored', 'restored_names' => Out::json( $restored ) ), $from );
+						do_action( 'mw_update_restored', $this->id );
+					} );
+				} else {
+					$this->tick_rollback( true );
+					$this->point->repair( (array) json_decode( (string) ( $this->store->release( $this->id )['restored_names'] ?? '' ), true ) );
 				}
 				wp_cache_flush(); // what this process (and any object cache) held is from before the restore
 			}

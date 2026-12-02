@@ -693,6 +693,39 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertStringNotContainsString( 'failed', $got['why'], 'its reason is the rollback\'s' );
 	}
 
+	public function test_constraint_names_are_repaired_after_a_stop_between_the_swap_and_renaming_them_back(): void {
+		global $wpdb;
+		$p = $wpdb->prefix;
+		$c = $this->db();
+		$c->query( "CREATE TABLE {$p}mw_t_parent ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$c->query( "CREATE TABLE {$p}mw_t_child ( id int NOT NULL PRIMARY KEY, parent int NOT NULL, n int NOT NULL, CONSTRAINT {$p}mw_t_fk FOREIGN KEY (parent) REFERENCES {$p}mw_t_parent (id) ON DELETE CASCADE, CONSTRAINT {$p}mw_t_positive CHECK (n > 0) ) ENGINE=InnoDB" );
+		$c->query( "INSERT INTO {$p}mw_t_parent VALUES (1)" );
+		$c->query( "INSERT INTO {$p}mw_t_child VALUES (10, 1, 5)" );
+		$before = $this->tables();
+		$id     = $this->plugin_update( 3 );
+		add_action( 'mw_update_restored', static function (): void {
+			update_option( 'mw_test_after_restore', 'kept' ); // written after the swap
+			throw new Failure( 'lease_lost', 'The test: the rollback\'s process is gone just after the swap.' );
+		} );
+		$this->ok( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_restored' );
+		$create = $c->query( "SHOW CREATE TABLE {$p}mw_t_child" )->fetch_row()[1];
+		$this->assertStringNotContainsString( "CONSTRAINT `{$p}mw_t_fk`", $create, 'stopped with its constraints under working names' );
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
+		$this->assertSame( 'reversed', Recovery::run() );
+		$create = $c->query( "SHOW CREATE TABLE {$p}mw_t_child" )->fetch_row()[1];
+		$this->assertStringContainsString( "CONSTRAINT `{$p}mw_t_fk` FOREIGN KEY", $create, 'the foreign key by its own name again' );
+		$this->assertStringContainsString( "CONSTRAINT `{$p}mw_t_positive` CHECK", $create, 'and the check' );
+		$this->assertSame( array(), $c->query( "SHOW TABLES LIKE '{$p}mw\\_restor%'" )->fetch_all(), 'its old tables cleared' );
+		wp_cache_flush();
+		$this->assertSame( 'kept', get_option( 'mw_test_after_restore' ), 'no second restore' );
+		delete_option( 'mw_test_after_restore' );
+		$this->assertSame( $before, $this->tables(), 'the data as at the restore point' );
+		$c->close();
+		$this->assert_ended( $id );
+	}
+
 	public function test_an_update_restores_its_database_at_most_once(): void {
 		$id = $this->plugin_update( 3 );
 		add_action( 'mw_update_reversed', static function (): void {
