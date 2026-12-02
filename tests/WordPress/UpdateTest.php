@@ -1126,6 +1126,18 @@ final class UpdateTest extends \WP_UnitTestCase {
 		exec( 'rm -rf /tmp/mw-core/same' );
 	}
 
+	public function test_an_update_refused_after_taking_the_lease_gives_it_back(): void {
+		$id = $this->plugin_update( 2 );
+		add_action( 'mw_update_leased', static function (): void {
+			throw new Failure( 'internal', 'The test: something fails before the update starts.' );
+		} );
+		[ $status, $no ] = $this->op( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_leased' );
+		$this->assertSame( array( 409, 'failed' ), array( $status, $no['refused'] ?? null ), wp_json_encode( $no ) );
+		$this->assertNull( Lease::wordpress()->held( time() ), 'the lease is given back' );
+		$this->assertSame( 'applied', $this->ok( 'update.apply', array( 'release' => $id ) )['state'], 'and the update can be applied straight after' );
+	}
+
 	public function test_an_update_leaves_another_running_updates_working_tables_alone(): void {
 		global $wpdb;
 		$p     = $wpdb->prefix;

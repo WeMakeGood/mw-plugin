@@ -120,7 +120,7 @@ final class RestorePoint {
 	}
 
 	/** Why this site's database can't have a restore point that brings it back exactly, or null (see the top). */
-	public static function preflight( string $prefix, string $id ): ?string {
+	public static function preflight( string $prefix, string $id, ?\Closure $tick = null ): ?string {
 		$db = Export::connect();
 		try {
 			$res = $db->query( 'SELECT EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE LIKE \'' . $db->real_escape_string( addcslashes( $prefix, '\\%_' ) ) . '%\' LIMIT 1' );
@@ -139,6 +139,9 @@ final class RestorePoint {
 			foreach ( array_keys( ( new Export( $db, $prefix ) )->tables() ) as $t ) {
 				if ( ! $point->ours( $db, $t ) ) {
 					continue;
+				}
+				if ( null !== $tick ) {
+					$tick();
 				}
 				$res = $db->query( 'SHOW CREATE TABLE ' . Sql::name( $t ) );
 				if ( false === $res ) {
