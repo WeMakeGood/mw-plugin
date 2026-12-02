@@ -5,7 +5,7 @@
  * the files it lists through the stream (stream.php) with the pull's token.
  *
  * Each caller pulls at its own level: Staging at staging, Backups at backup, hosting at move. backup and move take
- * the whole database; staging takes it but for what the caller's leave_out names (tables as structure only, columns
+ * the whole database, and a move also its site's own settings from wp-config.php (config.json, Config); staging takes it but for what the caller's leave_out names (tables as structure only, columns
  * at their stand-in value). Every level takes the files of the site's three roots (Layout: wordpress, content,
  * uploads) but for what leave_out_files names, and hashes the site's own code at the paths own names. The plugin
  * holds no rules of its own about a site's data or files: the caller sends what each pull needs.
@@ -52,8 +52,11 @@ final class Pull {
 
 	const ID_RE = '/^pull_[0-7][0-9A-HJKMNP-TV-Z]{25}$/';
 
-	/** The pull's outputs, in the stream's order for list "pull". */
-	const OUTPUTS = array( 'database.sql.gz', 'fingerprints.json', 'manifest.json', 'files.json' );
+	/** The pull's outputs, in the stream's order for list "pull". config.json is a move pull's only (Config). */
+	const OUTPUTS = array( 'database.sql.gz', 'fingerprints.json', 'manifest.json', 'files.json', 'config.json' );
+
+	/** The outputs only a move pull has. */
+	const MOVE_ONLY = array( 'config.json' );
 
 	/** How long the lease is taken for; the work extends it every TICK seconds. */
 	const LEASE = 300;
@@ -400,8 +403,14 @@ final class Pull {
 				'own'                       => (object) $own,
 			);
 			Out::put( "{$dir}/manifest.json", Out::json( $manifest, JSON_PRETTY_PRINT ) );
+			if ( 'move' === $level ) {
+				Out::put( "{$dir}/config.json", Out::json( Config::read( Config::file() ), JSON_PRETTY_PRINT ) ); // the site's own settings, for its new install
+			}
 			$files = array();
 			foreach ( self::OUTPUTS as $f ) {
+				if ( 'move' !== $level && in_array( $f, self::MOVE_ONLY, true ) ) {
+					continue;
+				}
 				$files[ $f ] = array( 'size' => (int) filesize( "{$dir}/{$f}" ), 'sha256' => Out::sha256( "{$dir}/{$f}", $tick ) );
 			}
 			$keep(); // still the pull's lease, or the outputs may not be one moment's

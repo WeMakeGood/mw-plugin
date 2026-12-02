@@ -86,9 +86,10 @@ final class StreamTest extends \WP_UnitTestCase {
 
 		$r = new StreamReader();
 		$this->read_all( fn( $req ) => $this->answer( $req, $this->token, $status, 65536 ), array( 'pull' => $this->pull, 'list' => 'pull', 'seconds' => 3 ), $r );
-		foreach ( Pull::OUTPUTS as $f ) {
+		foreach ( array_keys( $this->files ) as $f ) {
 			$this->assertSame( $this->files[ $f ]['sha256'], hash( 'sha256', $r->files[ $f ] ), $f );
 		}
+		$this->assertSame( array_diff( Pull::OUTPUTS, Pull::MOVE_ONLY ), array_keys( $this->files ) );
 	}
 
 	public function test_a_wrong_or_missing_token_is_refused(): void {

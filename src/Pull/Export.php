@@ -43,15 +43,16 @@ final class Export {
 
 	/**
 	 * The plugin's own rows that never travel: the lease, used one-use values, a waiting link code, where its private
-	 * folder is, the site's change mark (Changes), and the release applying now (Release\Releases::ACTIVE).
+	 * folder is, the site's change mark (Changes), the release applying now (Release\Releases::ACTIVE), and the site's
+	 * pause with its count of mail dropped (Pause\Pause): a copy is never paused by the pull it's made from.
 	 */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_nonce_.*)$/';
+	const OWN_OPTIONS = '/^(mw_lease|mw_link_code|mw_private_dir|mw_change|mw_release_active|mw_pause|mw_pause_dropped|mw_nonce_.*)$/';
 
 	/**
-	 * The plugin's own tables whose rows never travel (a pull's records, a release's, the site's history, and the
-	 * working tables of an update's restore): each comes as structure only.
+	 * The plugin's own tables whose rows never travel (a pull's records, a release's, the site's history, the mail held
+	 * while it's paused, and the working tables of an update's restore): each comes as structure only.
 	 */
-	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_journal' );
+	const OWN_TABLES = array( 'mw_pulls', 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_journal', 'mw_mail' );
 
 	/** An update's restore at work: the tables it loads beside the site's, and those it swaps out. Never exported. */
 	const RESTORING_RE = '/^mw_restor(ing|ed)_[0-9a-f]+_\d+$/';

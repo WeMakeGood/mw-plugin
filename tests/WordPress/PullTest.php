@@ -143,9 +143,11 @@ final class PullTest extends \WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'token', $again['result'], 'the token is returned once' );
 
 		$dir = Pull::dir( $pull['pull'], false );
-		foreach ( Pull::OUTPUTS as $f ) {
+		foreach ( array_diff( Pull::OUTPUTS, Pull::MOVE_ONLY ) as $f ) {
 			$this->assertSame( hash_file( 'sha256', "{$dir}/{$f}" ), $got['files'][ $f ]['sha256'], $f );
 		}
+		$this->assertArrayNotHasKey( 'config.json', $got['files'], 'only a move pull carries the site\'s settings' );
+		$this->assertFileDoesNotExist( "{$dir}/config.json" );
 		$manifest = json_decode( (string) file_get_contents( "{$dir}/manifest.json" ) );
 		$this->assertTrue( Contracts::get()->check( 'files/manifest', $manifest )['ok'], Contracts::get()->check( 'files/manifest', $manifest )['errors'] );
 		$fp = json_decode( (string) file_get_contents( "{$dir}/fingerprints.json" ) );
