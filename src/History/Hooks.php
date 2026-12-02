@@ -40,6 +40,11 @@ final class Hooks {
 	/** @var array<string, array<string, string>> by prefix: full names of the tables hooks record => short names */
 	private static array $hooked = array();
 
+	/** The first letters of statements that open or end a transaction: START, SET, BEGIN, COMMIT, ROLLBACK. */
+	const TRX_FIRST = array( 'S' => true, 's' => true, 'B' => true, 'b' => true, 'C' => true, 'c' => true, 'R' => true, 'r' => true );
+
+	const TRX_RE = '/^\s*(START\s+TRANSACTION|BEGIN|COMMIT|ROLLBACK|SET\s+(?:SESSION\s+|@@(?:SESSION\.)?)?autocommit\s*=\s*(\w+))\b/i';
+
 	public static function register(): void {
 		Journal::register();
 		// Posts.
@@ -346,6 +351,13 @@ final class Hooks {
 	}
 
 	private static function look( string $sql ): string {
+		$c = ltrim( substr( $sql, 0, 24 ) )[0] ?? '';
+		if ( isset( self::TRX_FIRST[ $c ] ) && preg_match( self::TRX_RE, $sql, $m ) ) {
+			// WordPress's connection opening or ending a transaction: the history never writes on it while one is open.
+			$v = strtoupper( $m[1] );
+			Journal::site_transaction( str_starts_with( $v, 'START' ) || 'BEGIN' === $v || in_array( strtoupper( (string) ( $m[2] ?? '' ) ), array( '0', 'OFF' ), true ) );
+			return $sql;
+		}
 		$w = Queries::parse( $sql );
 		if ( null === $w ) {
 			return $sql;

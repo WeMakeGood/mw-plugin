@@ -260,12 +260,29 @@ final class HistoryTest extends \WP_UnitTestCase {
 
 	public function test_the_history_writes_through_wordpress_own_connection_without_opening_another(): void {
 		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		$wpdb->query( 'SET autocommit = 1' ); // as a request ends: nothing of the site's open on its connection
 		update_option( 'mw_test_through', 1 );
+		$wpdb->query( 'SET SESSION innodb_lock_wait_timeout = 37' );
 		$connections = static fn(): int => (int) $wpdb->dbh->query( "SHOW GLOBAL STATUS LIKE 'Connections'" )->fetch_row()[1];
 		$before      = $connections();
 		Journal::flush();
 		$this->assertSame( $before, $connections(), 'no connection opened to write it' );
-		$this->assertSame( 1, (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . Journal::table() . " WHERE entity = 'option:mw_test_through'" ), 'written on it: the request\'s own transaction sees it' );
+		$this->assertSame( 1, (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . Journal::table() . " WHERE entity = 'option:mw_test_through'" ), 'written on it' );
+		$this->assertSame( '37', (string) $wpdb->get_var( 'SELECT @@innodb_lock_wait_timeout' ), 'its session left as it was' );
+	}
+
+	public function test_a_site_connection_inside_a_transaction_is_never_written_on(): void {
+		global $wpdb; // the test's own transaction is open, as a plugin's could be at the end of a request
+		update_option( 'mw_test_in_trx', 1 );
+		$connections = static fn(): int => (int) $wpdb->dbh->query( "SHOW GLOBAL STATUS LIKE 'Connections'" )->fetch_row()[1];
+		$before      = $connections();
+		Journal::flush();
+		$this->assertSame( $before + 1, $connections(), 'the history\'s own connection, not one with a transaction open on it' );
+		$wpdb->query( 'ROLLBACK' ); // the site's transaction undone: the history's entry stays
+		$c = $this->db();
+		$this->assertSame( '1', (string) $c->query( 'SELECT COUNT(*) FROM ' . Journal::table() . " WHERE entity = 'option:mw_test_in_trx'" )->fetch_row()[0] );
+		$c->close();
 	}
 
 	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {

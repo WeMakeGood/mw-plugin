@@ -399,17 +399,18 @@ final class Journal {
 		} catch ( \Throwable $e ) {
 			self::problem( "The site's history couldn't be written: " . $e->getMessage(), $db );
 		} finally {
-			if ( null !== $db && $own ) {
-				$db->close();
+			if ( null !== $db ) {
+				$own ? $db->close() : self::restore( $db );
 			}
 			self::$writing = false;
 		}
 	}
 
 	/**
-	 * What the entries are written through: WordPress's own connection when $wpdb is WordPress's own class with a live
-	 * mysqli handle, used raw (no session statement, never closed, unseen by its query filter and its query log): it's
-	 * open already, and a request's end has nothing of the site's left to do on it. Otherwise (a db.php drop-in that
+	 * What the entries are written through: WordPress's own connection when it's provably safe (site()), used raw
+	 * (never closed, unseen by its query filter and its query log, its session put back as it was): it's open already,
+	 * and a request's end has nothing of the site's left to do on it. Otherwise (a transaction open on it, a db.php
+	 * drop-in that
 	 * makes $wpdb something else, a handle gone) the history's own connection, made once.
 	 *
 	 * @return array{0: Db, 1: bool} [ the connection, whether it's the history's own (closed after) ]
@@ -419,17 +420,54 @@ final class Journal {
 		return null !== $site ? array( $site, false ) : array( self::db(), true );
 	}
 
-	/** WordPress's own connection, raw, when it can be used: $wpdb exactly wpdb, its handle a live mysqli. */
+	/** Whether WordPress's connection has a transaction open, as its own queries said (START TRANSACTION, BEGIN, autocommit off). */
+	private static bool $site_transaction = false;
+
+	public static function site_transaction( bool $open ): void {
+		self::$site_transaction = $open;
+	}
+
+	/** @var ?array{0: string, 1: string} the site connection's lock waits before the history set its own */
+	private static ?array $waits = null;
+
+	/**
+	 * WordPress's own connection, raw, when it's provably safe to use: $wpdb exactly wpdb; its handle answers (a SELECT,
+	 * not just an ID); autocommit on, and no transaction opened through $wpdb (seen by the query filter: the check that
+	 * needs no privilege, where information_schema.innodb_trx needs PROCESS); its connection utf8mb4. Its lock waits are
+	 * set short for the history's statements, and put back after (restore()). Null otherwise.
+	 */
 	private static function site(): ?Db {
 		global $wpdb;
-		if ( ! is_object( $wpdb ) || 'wpdb' !== get_class( $wpdb ) ) {
+		if ( self::$site_transaction || ! is_object( $wpdb ) || 'wpdb' !== get_class( $wpdb ) || ! ( ( $wpdb->dbh ?? null ) instanceof \mysqli ) ) {
 			return null;
 		}
-		$dbh = $wpdb->dbh ?? null;
 		try {
-			return $dbh instanceof \mysqli && $dbh->thread_id > 0 ? new Db( $dbh ) : null;
+			$r = $wpdb->dbh->query( 'SELECT @@autocommit, @@character_set_connection, @@innodb_lock_wait_timeout, @@lock_wait_timeout' );
+			if ( ! $r instanceof \mysqli_result ) {
+				return null;
+			}
+			[ $auto, $charset, $innodb, $meta ] = $r->fetch_row();
+			$r->free();
+			if ( '1' !== (string) $auto || 'utf8mb4' !== (string) $charset ) {
+				return null;
+			}
+			$db = new Db( $wpdb->dbh );
+			$db->q( 'SET SESSION innodb_lock_wait_timeout = 5, lock_wait_timeout = 5' );
+			self::$waits = array( (string) (int) $innodb, (string) (int) $meta );
+			return $db;
 		} catch ( \Throwable $e ) {
-			return null; // closed
+			return null; // closed, or refusing
+		}
+	}
+
+	/** The site connection's lock waits put back as they were. */
+	private static function restore( Db $db ): void {
+		if ( null !== self::$waits ) {
+			try {
+				$db->q( 'SET SESSION innodb_lock_wait_timeout = ' . self::$waits[0] . ', lock_wait_timeout = ' . self::$waits[1] );
+			} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+			}
+			self::$waits = null;
 		}
 	}
 
