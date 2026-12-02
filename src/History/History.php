@@ -387,14 +387,16 @@ final class History {
 						break;
 					}
 				}
-				$over = 0;
-				while ( $batches < self::BATCHES && ( $excess = self::count( $cap, $db ) - $cap ) > 0 ) {
+				$over   = 0;
+				$excess = self::count( $cap, $db ) - $cap; // counted once a run: each batch removed is taken off it
+				while ( $batches < self::BATCHES && $excess > 0 ) {
 					++$batches;
-					$n = $db->q( 'DELETE FROM `' . Journal::table() . '` ORDER BY id LIMIT ' . min( self::BATCH, $excess ) );
+					$n = $db->q( 'DELETE FROM `' . Journal::table() . '` ORDER BY first_at LIMIT ' . min( self::BATCH, $excess ) ); // the earliest begun first
 					if ( 0 === $n ) {
 						break;
 					}
-					$over += $n;
+					$over   += $n;
+					$excess -= $n;
 				}
 				if ( $over > 0 ) {
 					$removed += $over;
