@@ -1,11 +1,24 @@
 <?php
 /**
  * A move pull's config.json (contracts/files/config): the site's own settings from its wp-config.php, so the new
- * install keeps them, and its salts (signed-in sessions carry on). The file is tokenised, never run: each define()
- * whose name and value are literals is carried with its value as written; one whose value is anything else, or that's
- * defined more than once with different values, is named in not_literal. The install's own settings (the database,
- * ABSPATH, the addresses, the folders' paths, a debug log's path) are left out, and the table prefix is carried on its
- * own, from $table_prefix's literal. Holds no rules about what any other constant means.
+ * install keeps them, and its salts (signed-in sessions carry on). The file is tokenised, never run:
+ * - a define() at the top level whose name and value are literals is carried, its value as written;
+ * - one whose value is anything else (expression), that sits inside an if, a switch, a loop, a function or behind
+ *   a condition (conditional: whether it runs depends on the old host; carried after all only when an unconditional
+ *   define gives it the same value), that's defined again differently (redefined), that has no value (no_value), or
+ *   whose value JSON or PHP can't carry exactly (unrepresentable), is named in not_literal with why;
+ * - what can't be followed without running the file is named in not_followed with its line, never with a path: each
+ *   include or require (included; WordPress's own loader, wp-settings.php, aside), a top-level const, a define()
+ *   called on a class or object (Config::define, as Bedrock's), a define() with named arguments, one whose name isn't
+ *   a literal, and a file PHP can't parse (parse_error, read as far as it goes);
+ * - left out (left_out, by name): the install's own (the database, ABSPATH, the addresses, the folders' paths and
+ *   addresses, a debug log's path), and the old host's own services: its filesystem access (FTP_*, FS_METHOD,
+ *   FS_CHMOD_*, FS_*TIMEOUT), its proxy (WP_PROXY_*), its database's TLS (MYSQL_SSL_*, MYSQL_CLIENT_FLAGS), its object
+ *   cache's connection (WP_REDIS_* but the key prefix, MEMCACHED_SERVERS; WP_CACHE_KEY_SALT is kept), a multisite's
+ *   or the cookies' domain (DOMAIN_CURRENT_SITE, COOKIE_DOMAIN), a host's own (HOSTS), and any constant whose value is
+ *   an absolute path on this server.
+ * The table prefix is carried on its own, from $table_prefix's literal. This is WordPress's own knowledge, so it's here
+ * and not in the Sync Library; it holds no rules about any plugin.
  */
 
 namespace ManagedWord\Plugin\Pull;
@@ -15,13 +28,31 @@ final class Config {
 	/** The largest wp-config.php read. */
 	const MAX = 1048576;
 
-	/** The install's own constants, never carried: the database, ABSPATH, the addresses, the folders' paths. */
-	const INSTALL = '/^(DB_[A-Za-z0-9_]*|ABSPATH|WP_HOME|WP_SITEURL|WP_CONTENT_DIR|WP_CONTENT_URL|WP_PLUGIN_DIR|WP_PLUGIN_URL|PLUGINDIR|WPMU_PLUGIN_DIR|WPMU_PLUGIN_URL|MUPLUGINDIR|UPLOADS|WP_TEMP_DIR|WP_LANG_DIR|LANGDIR)$/';
+	/** The install's own constants: the database, ABSPATH, the addresses, the folders' paths and addresses. */
+	const INSTALL = '/^(DB_[A-Za-z0-9_]*|ABSPATH|WP_HOME|WP_SITEURL|WP_CONTENT_DIR|WP_CONTENT_URL|WP_PLUGIN_DIR|WP_PLUGIN_URL|PLUGINDIR|WPMU_PLUGIN_DIR|WPMU_PLUGIN_URL|MUPLUGINDIR|UPLOADS|WP_TEMP_DIR|WP_LANG_DIR|LANGDIR|DOMAIN_CURRENT_SITE|COOKIE_DOMAIN)$/';
+
+	/** The old host's own services: filesystem access, proxy, the database's TLS, the object cache's connection. */
+	const SERVICES = '/^(FTP_[A-Za-z0-9_]*|FS_METHOD|FS_CHMOD_[A-Za-z0-9_]*|FS_CONNECT_TIMEOUT|FS_TIMEOUT|WP_PROXY_[A-Za-z0-9_]*|MYSQL_SSL_[A-Za-z0-9_]*|MYSQL_CLIENT_FLAGS|WP_REDIS_(?!PREFIX$)[A-Za-z0-9_]*|MEMCACHED_SERVERS)$/';
+
+	/**
+	 * Hosts' own constants: WP Engine (WPE_, PWP_), Pantheon, Kinsta, GoDaddy (GD_, WPAAS_), WordPress.com and its
+	 * Atomic hosting, Pressable, Flywheel, WPMU DEV Hosting, SpinupWP, GridPane, Cloudways, RunCloud.
+	 */
+	const HOSTS = '/^(WPE_|PWP_|PANTHEON_|KINSTA_|KINSTAMU_|GD_|WPAAS_|WPCOM_|WPCOMSH_|ATOMIC_|IS_ATOMIC|IS_PRESSABLE|PRESSABLE_|FLYWHEEL_|WPMUDEV_HOSTING_|SPINUPWP_|GRIDPANE_|CLOUDWAYS_|RUNCLOUD_)/';
 
 	const NAME_RE = '/^[A-Za-z_][A-Za-z0-9_]{0,127}$/';
 
 	/** Tokens passed over between the ones that matter. */
 	const SKIP = array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT );
+
+	/** Tokens that make what follows them in a statement conditional. */
+	const CONDITIONS = array( T_IF, T_ELSEIF, T_ELSE, T_WHILE, T_DO, T_FOR, T_FOREACH, T_SWITCH, T_CASE, T_DEFAULT, T_FN, T_FUNCTION, T_MATCH, T_RETURN, T_COALESCE, T_BOOLEAN_OR, T_BOOLEAN_AND, T_LOGICAL_OR, T_LOGICAL_AND, T_LOGICAL_XOR, T_TRY, T_CATCH );
+
+	/** Control structures that may open an alternative-syntax block (if (…): … endif;). */
+	const ALT_OPEN = array( T_IF, T_WHILE, T_FOR, T_FOREACH, T_SWITCH, T_DECLARE );
+	const ALT_CLOSE = array( T_ENDIF, T_ENDWHILE, T_ENDFOR, T_ENDFOREACH, T_ENDSWITCH, T_ENDDECLARE );
+
+	const INCLUDES = array( T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE );
 
 	/** Where WordPress finds wp-config.php: its own folder, or the one above when that isn't another WordPress's. */
 	public static function file(): ?string {
@@ -35,10 +66,10 @@ final class Config {
 	/**
 	 * config.json's content for a wp-config.php (null: there's none).
 	 *
-	 * @return array{format: string, wp_config: string, table_prefix: ?string, constants: object, not_literal: string[]}
+	 * @return array<string, mixed>
 	 */
 	public static function read( ?string $file ): array {
-		$out = array( 'format' => 'mw-config-1', 'wp_config' => 'missing', 'table_prefix' => null, 'constants' => new \stdClass(), 'not_literal' => array() );
+		$out = array( 'format' => 'mw-config-1', 'wp_config' => 'missing', 'table_prefix' => null, 'constants' => new \stdClass(), 'not_literal' => array(), 'not_followed' => array(), 'left_out' => array() );
 		if ( null === $file ) {
 			return $out;
 		}
@@ -50,116 +81,266 @@ final class Config {
 		return array( 'wp_config' => 'read' ) + self::parse( $bytes ) + $out;
 	}
 
-	/**
-	 * The constants and table prefix a wp-config.php's source defines.
-	 *
-	 * @return array{table_prefix: ?string, constants: object, not_literal: string[]}
-	 */
-	public static function parse( string $source ): array {
-		try {
-			$t = token_get_all( $source, TOKEN_PARSE );
-		} catch ( \ParseError $e ) {
-			$t = token_get_all( $source ); // a file PHP can't parse is still tokenised as far as it goes
+	/** Whether a value is an absolute path on this server (a folder at its top that exists here), or a Windows one. */
+	public static function is_path( string $v ): bool {
+		if ( preg_match( '#^[A-Za-z]:[\\\\/]#', $v ) ) {
+			return true;
 		}
-		$t      = array_values( array_filter( $t, static fn( $x ) => ! is_array( $x ) || ! in_array( $x[0], self::SKIP, true ) ) );
+		if ( ! preg_match( '#^/([^/]+)#', $v, $m ) ) {
+			return false;
+		}
+		return @file_exists( $v ) || @is_dir( '/' . $m[1] ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- open_basedir may forbid the look
+	}
+
+	/**
+	 * What a wp-config.php's source defines, as config.json gives it (but format and wp_config).
+	 *
+	 * @param ?callable $is_path fn( string ): bool, whether a value is an absolute path here (is_path()).
+	 * @return array{table_prefix: ?string, constants: object, not_literal: array, not_followed: array, left_out: string[]}
+	 */
+	public static function parse( string $source, ?callable $is_path = null ): array {
+		$is_path ??= array( self::class, 'is_path' );
+		$not_followed = array();
+		try {
+			$raw = token_get_all( $source, TOKEN_PARSE );
+		} catch ( \ParseError $e ) {
+			$raw            = token_get_all( $source ); // read as far as it goes
+			$not_followed[] = array( 'kind' => 'parse_error', 'line' => max( 1, (int) $e->getLine() ) );
+		}
+		$t    = array(); // [ id or the character, text, line ]
+		$line = 1;
+		foreach ( $raw as $x ) {
+			if ( is_array( $x ) ) {
+				$line = $x[2];
+				if ( ! in_array( $x[0], self::SKIP, true ) ) {
+					$t[] = array( $x[0], $x[1], $x[2] );
+				}
+				$line += substr_count( $x[1], "\n" );
+			} else {
+				$t[] = array( $x, $x, $line );
+			}
+		}
 		$n      = count( $t );
-		$found  = array(); // name => [ value ] or null for not literal
+		$found  = array(); // name => list of [ value or null, why or null, conditional ]
 		$prefix = array();
+		$brace  = 0;
+		$alt    = 0;
+		$cond   = false; // the statement so far has made what follows conditional
 		for ( $i = 0; $i < $n; $i++ ) {
-			$x = $t[ $i ];
-			if ( is_array( $x ) && T_VARIABLE === $x[0] && '$table_prefix' === $x[1] && '=' === ( $t[ $i + 1 ] ?? null ) ) {
+			[ $id, $text, $ln ] = $t[ $i ];
+			if ( ';' === $id || T_OPEN_TAG === $id || T_CLOSE_TAG === $id ) {
+				$cond = false;
+				continue;
+			}
+			if ( '{' === $id || T_CURLY_OPEN === $id || T_DOLLAR_OPEN_CURLY_BRACES === $id ) {
+				++$brace;
+				$cond = false;
+				continue;
+			}
+			if ( '}' === $id ) {
+				$brace = max( 0, $brace - 1 );
+				$cond  = false;
+				continue;
+			}
+			if ( in_array( $id, self::ALT_CLOSE, true ) ) {
+				$alt  = max( 0, $alt - 1 );
+				$cond = false;
+				continue;
+			}
+			if ( in_array( $id, self::ALT_OPEN, true ) && ':' === ( $t[ self::after_parens( $t, $i + 1 ) ][0] ?? null ) ) {
+				++$alt;
+			}
+			if ( in_array( $id, self::CONDITIONS, true ) || '?' === $id ) {
+				$cond = true;
+				continue;
+			}
+			if ( in_array( $id, self::INCLUDES, true ) ) {
+				if ( ! self::loads_wordpress( $t, $i ) ) {
+					$not_followed[] = array( 'kind' => 'included', 'line' => $ln );
+				}
+				continue;
+			}
+			if ( T_CONST === $id && 0 === $brace ) {
+				$name           = $t[ $i + 1 ] ?? null;
+				$not_followed[] = array( 'kind' => 'const', 'line' => $ln ) + ( null !== $name && T_STRING === $name[0] ? array( 'name' => $name[1] ) : array() );
+				continue;
+			}
+			if ( T_VARIABLE === $id && '$table_prefix' === $text && '=' === ( $t[ $i + 1 ][0] ?? null ) ) {
 				$v        = self::literal( $t[ $i + 2 ] ?? null, $t[ $i + 3 ] ?? null );
-				$prefix[] = null !== $v && ';' === ( $t[ $i + ( $v[1] ? 4 : 3 ) ] ?? null ) && is_string( $v[0] ) ? $v[0] : null;
+				$ok       = null !== $v && ';' === ( $t[ $i + ( $v[1] ? 4 : 3 ) ][0] ?? null ) && is_string( $v[0] ) && 0 === $brace && 0 === $alt && ! $cond;
+				$prefix[] = $ok ? $v[0] : null;
 				continue;
 			}
-			if ( ! self::is_define( $t, $i ) ) {
+			if ( ! self::is_define( $t, $i ) || '(' !== ( $t[ $i + 1 ][0] ?? null ) ) {
 				continue;
 			}
-			$name = self::literal( $t[ $i + 2 ] ?? null, null );
-			if ( null === $name || ! is_string( $name[0] ) || ',' !== ( $t[ $i + 3 ] ?? null ) || ! preg_match( self::NAME_RE, $name[0] ) ) {
-				continue; // a name that isn't a literal can't be carried, nor named
+			$before = $t[ $i - 1 ][0] ?? null;
+			$first  = self::literal( $t[ $i + 2 ] ?? null, null );
+			$ends   = in_array( $t[ $i + 3 ][0] ?? null, array( ',', ')' ), true ); // a literal that's the whole of the name, not the start of an expression
+			$named  = $ends && null !== $first && is_string( $first[0] ) && preg_match( self::NAME_RE, $first[0] ) ? array( 'name' => $first[0] ) : array();
+			if ( in_array( $before, array( T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON ), true ) ) {
+				$not_followed[] = array( 'kind' => 'class_define', 'line' => $ln ) + $named;
+				continue;
+			}
+			if ( in_array( $before, array( T_FUNCTION, T_NEW, T_CONST ), true ) ) {
+				continue; // a declaration of something named define, not a call
+			}
+			if ( T_STRING === ( $t[ $i + 2 ][0] ?? null ) && ':' === ( $t[ $i + 3 ][0] ?? null ) ) {
+				$named = array();
+				for ( $j = $i + 2; $j < $n && ')' !== $t[ $j ][0]; $j++ ) {
+					if ( 'constant_name' === $t[ $j ][1] && ':' === ( $t[ $j + 1 ][0] ?? null ) ) {
+						$v     = self::literal( $t[ $j + 2 ] ?? null, null );
+						$named = null !== $v && is_string( $v[0] ) && preg_match( self::NAME_RE, $v[0] ) ? array( 'name' => $v[0] ) : array();
+					}
+				}
+				$not_followed[] = array( 'kind' => 'named_arguments', 'line' => $ln ) + $named;
+				continue;
+			}
+			if ( ! $named ) {
+				$not_followed[] = array( 'kind' => 'name_not_literal', 'line' => $ln );
+				continue;
+			}
+			$conditional = $brace > 0 || $alt > 0 || $cond;
+			$after       = $t[ $i + 3 ][0] ?? null;
+			if ( ')' === $after ) {
+				$found[ $named['name'] ][] = array( null, 'no_value', $conditional );
+				continue;
 			}
 			$v    = self::literal( $t[ $i + 4 ] ?? null, $t[ $i + 5 ] ?? null );
-			$next = null === $v ? null : ( $t[ $i + ( $v[1] ? 6 : 5 ) ] ?? null );
-			$v    = null !== $v && ( ')' === $next || ',' === $next ) ? array( $v[0] ) : null; // followed by anything else: an expression
-			$key  = $name[0];
-			if ( array_key_exists( $key, $found ) && $found[ $key ] !== $v ) {
-				$v = null; // defined more than once, differently: which one holds depends on running it
+			$next = null === $v ? null : ( $t[ $i + ( $v[1] ? 6 : 5 ) ][0] ?? null );
+			if ( null === $v || ( ')' !== $next && ',' !== $next ) ) {
+				$found[ $named['name'] ][] = array( null, 'expression', $conditional );
+				continue;
 			}
-			$found[ $key ] = $v;
+			$found[ $named['name'] ][] = array( $v[0], ( is_string( $v[0] ) && ! preg_match( '//u', $v[0] ) ) || $v[0] instanceof \stdClass ? 'unrepresentable' : null, $conditional );
 		}
 		$constants = new \stdClass();
 		$not       = array();
-		foreach ( $found as $name => $v ) {
-			if ( preg_match( self::INSTALL, $name ) || ( 'WP_DEBUG_LOG' === $name && ( null === $v || is_string( $v[0] ) ) ) ) {
-				continue; // the install's own (a debug log's path, or one that may be)
-			}
-			if ( null === $v || ( is_string( $v[0] ) && ! preg_match( '//u', $v[0] ) ) ) {
-				$not[] = $name; // not a literal, or a string JSON can't carry (not UTF-8)
+		$left      = array();
+		foreach ( $found as $name => $all ) {
+			[ $value, $why ] = self::settle( $all );
+			$path            = null === $why && is_string( $value ) && $is_path( $value );
+			if ( preg_match( self::INSTALL, $name ) || preg_match( self::SERVICES, $name ) || preg_match( self::HOSTS, $name ) || ( 'WP_DEBUG_LOG' === $name && ! is_bool( $value ) ) || $path ) {
+				$left[] = $name;
+			} elseif ( null !== $why ) {
+				$not[] = array( 'name' => $name, 'why' => $why );
 			} else {
-				$constants->{$name} = $v[0];
+				$constants->{$name} = $value;
 			}
 		}
-		$prefix = array_unique( $prefix, SORT_REGULAR );
+		$prefix = array_values( array_unique( $prefix, SORT_REGULAR ) );
 		return array(
 			'table_prefix' => 1 === count( $prefix ) && is_string( $prefix[0] ) && preg_match( '/^[A-Za-z0-9_]{1,64}$/', $prefix[0] ) ? $prefix[0] : null,
 			'constants'    => $constants,
 			'not_literal'  => $not,
+			'not_followed' => $not_followed,
+			'left_out'     => $left,
 		);
 	}
 
-	/** Whether token $i begins a call of PHP's define(): define or \define, followed by (, and not a method or a declaration. */
+	/**
+	 * A name's defines settled: [ the value, null ] when it can be carried, or [ null, why ]. A conditional define is
+	 * carried only beside an unconditional one with the same value; any other disagreement isn't carried.
+	 *
+	 * @param array<int, array{0: mixed, 1: ?string, 2: bool}> $all
+	 * @return array{0: mixed, 1: ?string}
+	 */
+	private static function settle( array $all ): array {
+		foreach ( $all as [ , $why ] ) {
+			if ( null !== $why ) {
+				return array( null, $why );
+			}
+		}
+		$values = array_map( static fn( $d ) => $d[0], $all );
+		$same   = count( array_unique( array_map( static fn( $v ) => serialize( $v ), $values ) ) ) === 1;
+		$any    = (bool) array_filter( $all, static fn( $d ) => ! $d[2] );
+		$cond   = (bool) array_filter( $all, static fn( $d ) => $d[2] );
+		if ( $cond && ! ( $any && $same ) ) {
+			return array( null, 'conditional' );
+		}
+		return $same ? array( $values[0], null ) : array( null, 'redefined' );
+	}
+
+	/** The index of the token after a balanced ( … ) starting at $i (or $i itself when there's none). */
+	private static function after_parens( array $t, int $i ): int {
+		if ( '(' !== ( $t[ $i ][0] ?? null ) ) {
+			return $i;
+		}
+		for ( $depth = 0, $n = count( $t ); $i < $n; $i++ ) {
+			$depth += '(' === $t[ $i ][0] ? 1 : ( ')' === $t[ $i ][0] ? -1 : 0 );
+			if ( 0 === $depth ) {
+				return $i + 1;
+			}
+		}
+		return $i;
+	}
+
+	/** Whether the include at $i loads WordPress itself (its expression's last string ends with wp-settings.php). */
+	private static function loads_wordpress( array $t, int $i ): bool {
+		$last = null;
+		for ( $j = $i + 1, $n = count( $t ); $j < $n && ';' !== $t[ $j ][0]; $j++ ) {
+			if ( T_CONSTANT_ENCAPSED_STRING === $t[ $j ][0] ) {
+				$last = $t[ $j ][1];
+			}
+		}
+		return null !== $last && (bool) preg_match( '#[/\'"]wp-settings\.php[\'"]$#', $last );
+	}
+
+	/** Whether token $i is the name define (or \define), whatever its case. */
 	private static function is_define( array $t, int $i ): bool {
-		$x = $t[ $i ];
-		if ( ! is_array( $x ) || ! ( ( T_STRING === $x[0] && 'define' === strtolower( $x[1] ) ) || ( T_NAME_FULLY_QUALIFIED === $x[0] && '\\define' === strtolower( $x[1] ) ) ) ) {
-			return false;
-		}
-		if ( '(' !== ( $t[ $i + 1 ] ?? null ) ) {
-			return false;
-		}
-		$before = $t[ $i - 1 ] ?? null;
-		return ! ( is_array( $before ) && in_array( $before[0], array( T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW, T_CONST ), true ) );
+		[ $id, $text ] = $t[ $i ];
+		return ( T_STRING === $id && 'define' === strtolower( $text ) ) || ( T_NAME_FULLY_QUALIFIED === $id && '\\define' === strtolower( $text ) );
 	}
 
 	/**
-	 * A literal's value: [ value, whether it took two tokens (a sign and a number) ], or null when it isn't one.
+	 * A literal's value: [ value, whether it took two tokens (a sign and a number) ], or null when it isn't one. A number
+	 * PHP itself can't hold exactly (an integer past 64 bits) is a literal whose value is a stdClass: unrepresentable.
 	 *
-	 * @param mixed $x    The token.
-	 * @param mixed $next The token after it, for a signed number.
+	 * @param ?array $x    The token ([ id or character, text, line ]).
+	 * @param ?array $next The token after it, for a signed number.
 	 * @return ?array{0: mixed, 1: bool}
 	 */
-	private static function literal( $x, $next ): ?array {
-		if ( '-' === $x || '+' === $x ) {
-			$v = self::literal( $next, null );
-			return null !== $v && ( is_int( $v[0] ) || is_float( $v[0] ) ) ? array( '-' === $x ? -$v[0] : $v[0], true ) : null;
-		}
-		if ( ! is_array( $x ) ) {
+	private static function literal( ?array $x, ?array $next ): ?array {
+		if ( null === $x ) {
 			return null;
 		}
-		switch ( $x[0] ) {
-			case T_CONSTANT_ENCAPSED_STRING:
-				$v = self::string( $x[1] );
-				return null === $v ? null : array( $v, false );
-			case T_LNUMBER:
-				$s = strtolower( str_replace( '_', '', $x[1] ) );
-				if ( str_starts_with( $s, '0x' ) ) {
-					return array( (int) hexdec( substr( $s, 2 ) ), false );
-				}
-				if ( str_starts_with( $s, '0b' ) ) {
-					return array( (int) bindec( substr( $s, 2 ) ), false );
-				}
-				if ( str_starts_with( $s, '0o' ) ) {
-					return array( (int) octdec( substr( $s, 2 ) ), false );
-				}
-				return array( strlen( $s ) > 1 && '0' === $s[0] ? (int) octdec( $s ) : (int) $s, false );
-			case T_DNUMBER:
-				$f = (float) str_replace( '_', '', $x[1] );
-				return is_finite( $f ) ? array( $f, false ) : null;
-			case T_STRING:
-			case T_NAME_FULLY_QUALIFIED:
-				$w = strtolower( ltrim( $x[1], '\\' ) );
-				$k = array( 'true' => true, 'false' => false, 'null' => null );
-				return array_key_exists( $w, $k ) ? array( $k[ $w ], false ) : null;
+		[ $id, $text ] = $x;
+		if ( '-' === $id || '+' === $id ) {
+			$v = self::literal( $next, null );
+			if ( null === $v || $v[1] || ! ( is_int( $v[0] ) || is_float( $v[0] ) || $v[0] instanceof \stdClass ) ) {
+				return null;
+			}
+			return array( $v[0] instanceof \stdClass || '+' === $id ? $v[0] : -$v[0], true );
+		}
+		if ( T_CONSTANT_ENCAPSED_STRING === $id ) {
+			$v = self::string( $text );
+			return null === $v ? null : array( $v, false );
+		}
+		if ( T_LNUMBER === $id ) {
+			$s = strtolower( str_replace( '_', '', $text ) );
+			if ( str_starts_with( $s, '0x' ) ) {
+				return array( (int) hexdec( substr( $s, 2 ) ), false );
+			}
+			if ( str_starts_with( $s, '0b' ) ) {
+				return array( (int) bindec( substr( $s, 2 ) ), false );
+			}
+			if ( str_starts_with( $s, '0o' ) ) {
+				return array( (int) octdec( substr( $s, 2 ) ), false );
+			}
+			return array( strlen( $s ) > 1 && '0' === $s[0] ? (int) octdec( $s ) : (int) $s, false );
+		}
+		if ( T_DNUMBER === $id ) {
+			$s = strtolower( str_replace( '_', '', $text ) );
+			if ( preg_match( '/^(0[xbo]|[0-9]+$)/', $s ) ) {
+				return array( new \stdClass(), false ); // an integer too large for PHP: it became an inexact float
+			}
+			$f = (float) $s;
+			return is_finite( $f ) ? array( $f, false ) : array( new \stdClass(), false );
+		}
+		if ( T_STRING === $id || T_NAME_FULLY_QUALIFIED === $id ) {
+			$w = strtolower( ltrim( $text, '\\' ) );
+			$k = array( 'true' => true, 'false' => false, 'null' => null );
+			return array_key_exists( $w, $k ) ? array( $k[ $w ], false ) : null;
 		}
 		return null;
 	}

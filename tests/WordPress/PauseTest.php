@@ -205,12 +205,13 @@ final class PauseTest extends \WP_UnitTestCase {
 		$config = json_decode( $r->files['config.json'] );
 		$this->assertTrue( Contracts::get()->check( 'files/config', $config )['ok'], Contracts::get()->check( 'files/config', $config )['errors'] );
 		$this->assertSame( 'read', $config->wp_config );
-		$this->assertSame( 'direct', $config->constants->FS_METHOD ?? null, 'a literal define is carried' );
+		$this->assertSame( 'local', $config->constants->WP_ENVIRONMENT_TYPE ?? null, 'a literal define is carried' );
+		$this->assertContains( 'FS_METHOD', $config->left_out, "the old host's filesystem access is left out" );
 		foreach ( (array) $config->constants as $name => $v ) {
 			$this->assertDoesNotMatchRegularExpression( '/^(DB_|ABSPATH$|WP_HOME$|WP_SITEURL$)/', $name );
 		}
-		$this->assertContains( 'AUTH_KEY', $config->not_literal, "wp-env's salts come from getenv: named, not carried" );
-		$this->assertNotContains( 'DB_PASSWORD', $config->not_literal );
+		$this->assertContains( 'AUTH_KEY', array_column( (array) json_decode( (string) wp_json_encode( $config->not_literal ), true ), 'name' ), "wp-env's salts come from getenv: named, not carried" );
+		$this->assertContains( 'DB_PASSWORD', $config->left_out );
 		$this->assertStringNotContainsString( ABSPATH, $r->files['config.json'], 'no path' );
 
 		[ $status, $refusal ] = $this->op( 'staging', 'reservation.create', array( 'release' => \ManagedWord\Plugin\Ids::make( 'rel' ), 'counters' => array( 'posts' => 1 ) ) );

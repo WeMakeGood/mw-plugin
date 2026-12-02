@@ -1,0 +1,15 @@
+{
+	"format": "mw-config-1",
+	"wp_config": "read",
+	"table_prefix": "wp_",
+	"constants": {},
+	"not_literal": [],
+	"not_followed": [
+		{
+			"kind": "included",
+			"line": 3,
+			"path": "/home/old/config.php"
+		}
+	],
+	"left_out": []
+}

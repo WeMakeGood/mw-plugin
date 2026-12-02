@@ -8,9 +8,33 @@
 		"WP_POST_REVISIONS": 5,
 		"DISALLOW_FILE_EDIT": true,
 		"WP_DEBUG": false,
-		"WP_CACHE_KEY_SALT": null
+		"WP_CACHE_KEY_SALT": "shop_"
 	},
 	"not_literal": [
-		"WP_ENVIRONMENT_TYPE"
+		{
+			"name": "WP_ENVIRONMENT_TYPE",
+			"why": "expression"
+		},
+		{
+			"name": "FORCE_SSL_ADMIN",
+			"why": "conditional"
+		}
+	],
+	"not_followed": [
+		{
+			"kind": "included",
+			"line": 3
+		},
+		{
+			"kind": "class_define",
+			"line": 9,
+			"name": "NONCE_KEY"
+		}
+	],
+	"left_out": [
+		"DB_NAME",
+		"DB_PASSWORD",
+		"FS_METHOD",
+		"WPE_APIKEY"
 	]
 }

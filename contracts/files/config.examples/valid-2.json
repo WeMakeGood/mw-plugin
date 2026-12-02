@@ -3,5 +3,7 @@
 	"wp_config": "missing",
 	"table_prefix": null,
 	"constants": {},
-	"not_literal": []
+	"not_literal": [],
+	"not_followed": [],
+	"left_out": []
 }
