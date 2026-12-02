@@ -313,6 +313,30 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( 'request_reused', $again['refused'] );
 	}
 
+	public function test_a_restore_never_changes_the_sites_address_so_it_still_answers_signed_requests(): void {
+		global $wpdb;
+		$home    = (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'" );
+		$siteurl = (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'siteurl'" );
+		$wpdb->query( "UPDATE {$wpdb->options} SET option_value = 'http://old-address.example' WHERE option_name IN ('home', 'siteurl')" );
+		try {
+			$backup = $this->backup(); // the backup holds another address (a copy made elsewhere, a domain since changed)
+		} finally {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'home'", $home ) );
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'siteurl'", $siteurl ) );
+			wp_cache_flush();
+		}
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertSame( array( $home, $siteurl ), array( (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'" ), (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'siteurl'" ) ), 'live\'s address is kept' );
+		wp_cache_flush();
+		[ $status, $site ] = $this->call( 'care', 'site.get', array() );
+		$this->assertSame( array( 200, false ), array( $status, $site['result']['home_changed'] ?? null ), wp_json_encode( $site ) );
+		[ $status ] = $this->call( 'backups', 'restore.get', array( 'restore' => $id ) );
+		$this->assertSame( 200, $status, 'signed requests are still taken' );
+	}
+
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
 		$backup = $this->backup();
 		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';

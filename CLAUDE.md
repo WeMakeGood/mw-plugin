@@ -132,7 +132,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   for each file not pushed, the site's own (the same size and SHA-256 needs no push), and refuses a link where the
   backup has a folder; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
   `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
-  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in); a failure up to
+  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in, and live's `home` and `siteurl`: a restore never changes the site's address, so the link still matches); a failure up to
   the swap changes nothing and leaves the restore created with code and why. From the swap: `step` recorded, maintenance
   held on (`Maintenance::forever`: the moved pause's time, untouched by `refresh`, left by `sweep` while ACTIVE names
   it); each root made exactly its list (`Tree`: merged with the live walk, a folder's names at a time; put by

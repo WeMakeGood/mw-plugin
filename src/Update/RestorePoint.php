@@ -28,7 +28,8 @@
  *
  * A restore (Restore\Run) loads a backup's dump the same way (backup(): the pull's database.sql.gz, which holds the
  * plugin's own tables too): each of the plugin's own tables in it (its keys' rows, the others as structure only) is
- * passed over whole, and live's kept, as its own options are.
+ * passed over whole, and live's kept, as its own options are; and live's home and siteurl are kept (a restore never
+ * changes the site's address).
  *
  * Kept only while it can be used: a restore point is valid only until the site takes writes again, so it's removed
  * when the update ends (applied or rolled back). It holds the site's personal data; a backup of the site (Backups takes
@@ -448,6 +449,12 @@ final class RestorePoint {
 		$res->free();
 		if ( $own ) {
 			$q( "INSERT INTO {$loaded} (option_id, option_name, option_value, autoload) SELECT option_id, option_name, option_value, autoload FROM " . Sql::name( $options ) . ' WHERE option_id IN (' . implode( ',', $own ) . ')' );
+		}
+		if ( null !== $this->file ) {
+			// A restore never changes the site's address (a backup made at another one, or before a domain change): live's
+			// home and siteurl are kept, so the link still matches and the site still answers at its address.
+			$q( "DELETE FROM {$loaded} WHERE option_name IN ('home', 'siteurl')" );
+			$q( "INSERT INTO {$loaded} (option_name, option_value, autoload) SELECT option_name, option_value, autoload FROM " . Sql::name( $options ) . " WHERE option_name IN ('home', 'siteurl')" );
 		}
 		$pairs = array();
 		$old   = array();
