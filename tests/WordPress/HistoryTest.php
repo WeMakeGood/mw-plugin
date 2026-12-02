@@ -310,6 +310,16 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertCount( 1, preg_grep( '/^option:mw_test_cake_\?~[0-9a-f]{8}$/', $names ), wp_json_encode( $names ) );
 	}
 
+	public function test_a_problem_is_kept_on_the_historys_own_connection_when_wordpress_cannot_be_used(): void {
+		update_option( 'mw_test_trx_open', 1 ); // the test's transaction is open: WordPress's connection isn't the history's to use
+		Journal::problem( 'The test said so.' );
+		$c   = $this->db();
+		$got = $c->query( "SELECT option_value FROM {$GLOBALS['wpdb']->options} WHERE option_name = '" . Journal::PROBLEM . "'" )->fetch_row()[0] ?? '';
+		$c->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = '" . Journal::PROBLEM . "'" );
+		$c->close();
+		$this->assertStringContainsString( 'The test said so.', (string) $got );
+	}
+
 	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {
 		for ( $i = 1; $i <= Journal::CAP + 25; $i++ ) {
 			update_option( "mw_test_many_{$i}", 1 );

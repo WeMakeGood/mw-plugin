@@ -676,7 +676,8 @@ final class Journal {
 
 	/**
 	 * Why the history couldn't be written, kept once a request for its screen (never a path: the database's words),
-	 * written on the connection the history has, or WordPress's own raw, never printed; never by opening another. $first
+	 * written on the connection the history has, or WordPress's own when it's safe, or the history's own (one attempt),
+	 * never printed. $first
 	 * puts one before any other this request (something given up).
 	 */
 	public static function problem( string $why, ?Db $db = null, bool $first = false ): void {
@@ -686,13 +687,21 @@ final class Journal {
 		self::$problem = true;
 		global $wpdb;
 		$value = serialize( array( 'why' => mb_substr( $why, 0, 500 ), 'at' => gmdate( 'c' ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions -- as WordPress stores an option
+		$site = null;
+		$own  = null;
 		try {
-			$on = $db ?? self::site(); // never a second connection attempt for this
-			if ( null !== $on ) {
-				$on->q( "INSERT INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (" . $on->str( self::PROBLEM ) . ', ' . $on->str( $value ) . ", 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
-			}
+			// The connection at hand; or WordPress's when it's safe; or the history's own, one attempt.
+			$on = $db ?? ( $site = self::site() ) ?? ( $own = self::db() );
+			$on->q( "INSERT INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (" . $on->str( self::PROBLEM ) . ', ' . $on->str( $value ) . ", 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
 		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
 			// the database can't be reached at all: nothing more the history can do
+		} finally {
+			if ( null !== $site ) {
+				self::restore( $site );
+			}
+			if ( null !== $own ) {
+				$own->close();
+			}
 		}
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( self::PROBLEM, 'options' );
