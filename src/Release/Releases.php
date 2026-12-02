@@ -551,6 +551,9 @@ final class Releases {
 		$out = array( 'release' => $id, 'state' => (string) $r['state'], 'kind' => (string) ( $r['kind'] ?? 'release' ), 'created' => gmdate( 'c', (int) strtotime( $r['created'] . ' UTC' ) ) );
 		if ( null !== ( $items = self::items( $r ) ) ) {
 			$out['items'] = $items;
+			if ( 'created' === $r['state'] ) {
+				$out['database_bytes'] = RestorePoint::size( $GLOBALS['wpdb']->prefix ); // so Staging can warn: a rollback needs as much again
+			}
 			if ( null !== ( $r['outcome'] ?? null ) ) {
 				$out['outcome'] = (string) $r['outcome'];
 			}

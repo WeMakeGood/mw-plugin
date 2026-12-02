@@ -1,0 +1,16 @@
+{
+	"release": "upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ",
+	"state": "created",
+	"kind": "update",
+	"created": "2026-12-01T18:00:00+00:00",
+	"items": [
+		{
+			"kind": "plugin",
+			"slug": "redirection",
+			"from": "5.10.0",
+			"to": "5.10.1"
+		}
+	],
+	"database_bytes": 82313216,
+	"changes": []
+}

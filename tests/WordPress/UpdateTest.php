@@ -920,6 +920,33 @@ final class UpdateTest extends \WP_UnitTestCase {
 		}
 	}
 
+	public function test_a_restore_that_fails_part_way_leaves_no_working_table_and_says_why(): void {
+		global $wpdb;
+		$p     = $wpdb->prefix;
+		$dir   = Releases::dir( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ', true );
+		$point = new RestorePoint( $dir, $p );
+		$gz    = new \ManagedWord\Plugin\Pull\Gzip( $point->path(), 'restore.sql.gz' );
+		$gz->write( "SET NAMES utf8mb4;\nDROP TABLE IF EXISTS `{$p}mw_t_restore`;\nCREATE TABLE `{$p}mw_t_restore` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB;\nINSERT INTO `{$p}mw_t_restore` (`id`) VALUES\n('1');\nDROP TABLE IF EXISTS `{$p}mw_t_after`;\nCREATE TABLE `{$p}mw_t_after` (\n  `id` int NOT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB;\nINSERT INTO `{$p}mw_t_after` (`id`) VALUES\n('1','2');\n" );
+		$gz->close();
+		$before = $this->tables();
+		try {
+			$point->restore();
+			$this->fail( 'a restore point that can\'t be loaded was loaded' );
+		} catch ( Failure $e ) {
+			$this->assertStringContainsString( 'Column count', $e->getMessage(), 'the database\'s own reason, kept' );
+		}
+		$c = $this->db();
+		$this->assertSame( array(), $c->query( "SHOW TABLES LIKE '{$p}mw\\_restor%'" )->fetch_all(), 'no working table left' );
+		$c->close();
+		$this->assertSame( $before, $this->tables(), 'and the site\'s tables untouched' );
+		$point->remove();
+	}
+
+	public function test_release_get_says_how_large_the_database_an_update_restores_is(): void {
+		$got = $this->report( $this->plugin_update( 2 ) );
+		$this->assertGreaterThan( 100000, $got['database_bytes'] ?? 0, wp_json_encode( $got ) );
+	}
+
 	public function test_a_database_the_restore_point_cant_bring_back_refuses_the_update_with_nothing_changed(): void {
 		global $wpdb;
 		$p    = $wpdb->prefix;

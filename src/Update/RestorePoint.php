@@ -226,6 +226,34 @@ final class RestorePoint {
 		$db = Export::connect();
 		try {
 			return $this->load( $db, $tick );
+		} catch ( \Throwable $e ) {
+			try {
+				$this->clear( $db, false ); // this restore's working tables, never the site's: its reason is the one that counts
+			} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+			}
+			throw $e;
+		} finally {
+			$db->close();
+		}
+	}
+
+	/**
+	 * How large the database a restore point of this site holds is (every table of this install but the plugin's own:
+	 * data and indexes, as information_schema counts them). A rollback loads it beside the site's tables before the
+	 * swap, so it needs about as much free space again; PHP can't see the database's free space to check it.
+	 */
+	public static function size( string $prefix ): int {
+		$db = Export::connect();
+		try {
+			$point = new self( '', $prefix );
+			$bytes = 0;
+			$res   = $db->query( 'SELECT table_name, COALESCE(data_length, 0) + COALESCE(index_length, 0) FROM information_schema.tables WHERE table_schema = DATABASE()' );
+			foreach ( false === $res ? array() : $res->fetch_all( MYSQLI_NUM ) as [ $t, $n ] ) {
+				if ( $point->ours( $db, (string) $t ) ) {
+					$bytes += (int) $n;
+				}
+			}
+			return $bytes;
 		} finally {
 			$db->close();
 		}
