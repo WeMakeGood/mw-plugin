@@ -98,7 +98,8 @@ final class History {
 		$where = array( '1=1' );
 		foreach ( array( 'entity' => 'entity', 'kind' => 'kind', 'actor_type' => 'actor_type', 'source' => 'source', 'release' => 'release_id', 'login' => 'login' ) as $k => $col ) {
 			if ( isset( $filters[ $k ] ) && '' !== $filters[ $k ] ) {
-				$where[] = "{$col} = " . $db->str( (string) $filters[ $k ] );
+				$v       = (string) $filters[ $k ];
+				$where[] = "{$col} = " . $db->str( in_array( $k, array( 'entity', 'source', 'login' ), true ) ? Journal::storable( $v ) : $v ); // a name as it's stored
 			}
 		}
 		if ( isset( $filters['since'] ) ) {
@@ -173,10 +174,10 @@ final class History {
 			return self::read( static fn( Db $db ): ?array => self::latest( $table, $key, $values, $db ) );
 		}
 		$t   = Journal::table();
-		$row = Entity::row( $table, $key, $values );
+		$row = Entity::row( $table, $key, self::as_wordpress( $values ) );
 		$own = null;
 		if ( null !== $row ) {
-			$found = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( $row[0] ) . ' AND ' . self::touches( $db, $row[1] ) . ' ORDER BY `at` DESC, id DESC LIMIT 1' );
+			$found = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( Journal::storable( $row[0] ) ) . ' AND ' . self::touches( $db, $row[1] ) . ' ORDER BY `at` DESC, id DESC LIMIT 1' );
 			$own   = $found[0] ?? null;
 		}
 		if ( in_array( $table, Entity::HOOKED, true ) ) {
@@ -187,6 +188,16 @@ final class History {
 			}
 		}
 		return null === $own ? null : self::entry( $own );
+	}
+
+	/**
+	 * A row's values as a release or drift.get read them (a utf8mb4 connection), as WordPress holds them.
+	 *
+	 * @param ?array<string, ?string> $values
+	 * @return ?array<string, ?string>
+	 */
+	private static function as_wordpress( ?array $values ): ?array {
+		return null === $values ? null : array_map( static fn( $v ) => is_string( $v ) ? Journal::as_wordpress( $v ) : $v, $values );
 	}
 
 	/**
@@ -314,8 +325,8 @@ final class History {
 		$action = ! empty( $before['absent'] ) ? 'insert' : ( ! empty( $after['absent'] ) ? 'delete' : 'update' );
 		if ( 'row' === $c['kind'] ) {
 			[ $table, $key ] = array_pad( explode( ':', (string) $c['target'], 2 ), 2, '' );
-			$bv              = (array) ( $before['values'] ?? array() );
-			$av              = (array) ( $after['values'] ?? array() );
+			$bv              = (array) self::as_wordpress( (array) ( $before['values'] ?? array() ) );
+			$av              = (array) self::as_wordpress( (array) ( $after['values'] ?? array() ) );
 			$named           = Entity::row( $table, $key, $av ?: $bv ) ?? array( Entity::fit( "table:{$table}" ), null );
 			// A meta row, an option, a term relationship: one part of its object, which is updated, not made.
 			return array( $named[0], null !== $named[1] && 'columns' !== $named[1] ? 'update' : $action, self::row_parts( $table, $named[1], $bv, $av ) );

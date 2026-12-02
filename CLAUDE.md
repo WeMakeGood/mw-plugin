@@ -58,7 +58,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   actors' entries (visitor, cron, queue, rest, cli) are upserted into a fixed ten-minute window (`upsert_key`), one
   statement for a batch, their parts the first writer's; a person's, the agent's and Managed Word's are joined exactly
   to an entry begun within ten minutes (`Entry`), found by one lookup, each join an atomic merge (written only while
-  the entry's count is as read; read again and merged again otherwise). History is read on its own connection too. Values are never recorded. Releases and
+  the entry's count is as read; read again and merged again otherwise). History is read on its own connection too. A name's identity is the string WordPress holds: the history's
+  own connections use WordPress's character set (`Journal::wp_charset()`), values a release or drift.get read on
+  utf8mb4 are turned back into it (`Journal::as_wordpress()`: Windows-1252 bytes on a latin1 install), and every write,
+  lookup, filter and `latest()` passes names through `Journal::storable()`. Values are never recorded. Releases and
   updates write through their own connection, unseen by the hooks: each records its applied changes itself
   (`History::record_release`, with `by_person` from its record, at its applied time, on the history's connection,
   READ COMMITTED, each statement committed as it goes (no long transaction, nothing held that would keep a visitor's

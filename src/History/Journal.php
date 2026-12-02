@@ -481,7 +481,8 @@ final class Journal {
 
 	/**
 	 * The history's own connection (reads, releases, drift; writes when WordPress's can't be used): one attempt, a
-	 * short connect timeout, and one statement for the session (UTC, strict, short lock waits).
+	 * short connect timeout, WordPress's own character set (so a name goes in and comes out as the string WordPress
+	 * holds, on a latin1 install too), and one statement for the session (UTC, strict, short lock waits).
 	 */
 	public static function db(): Db {
 		global $wpdb;
@@ -496,28 +497,54 @@ final class Journal {
 		if ( ! @$c->real_connect( $host, DB_USER, DB_PASSWORD, DB_NAME, $port ? (int) $port : null, $socket ?: null, defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new \ManagedWord\Plugin\Pull\Failure( 'database', "The history's own database connection couldn't be opened: " . mysqli_connect_error() );
 		}
-		$c->set_charset( 'utf8mb4' );
+		$c->set_charset( self::wp_charset() ); // WordPress's own: names pass as the strings WordPress holds
 		$db = new Db( $c );
 		$db->q( "SET SESSION time_zone = '+00:00', sql_mode = '" . Db::MODE . "', innodb_lock_wait_timeout = 5, lock_wait_timeout = 5" );
 		return $db;
 	}
 
-	/** @var ?string the history table's character set, when it isn't utf8mb4 (found once) */
+	/** @var ?string the history table's character set (found once) */
 	private static ?string $charset = null;
 
+	/** @var ?string WordPress's connection's character set (found once) */
+	private static ?string $wp_charset = null;
+
+	/** The character set WordPress's connection uses: its own setting, or the server's default when it sets none. */
+	public static function wp_charset(): string {
+		global $wpdb;
+		if ( null === self::$wp_charset ) {
+			$cs = strtolower( (string) ( $wpdb->charset ?? '' ) );
+			if ( '' === $cs && ( $wpdb->dbh ?? null ) instanceof \mysqli ) {
+				$r  = $wpdb->dbh->query( 'SELECT @@character_set_connection' );
+				$cs = $r instanceof \mysqli_result ? strtolower( (string) ( $r->fetch_row()[0] ?? '' ) ) : '';
+			}
+			self::$wp_charset = '' === $cs ? 'utf8mb4' : $cs;
+		}
+		return self::$wp_charset;
+	}
+
 	/**
-	 * A name as the history's table can store it. On a site whose tables aren't utf8mb4 (latin1, utf8), the characters
-	 * its character set has no room for are replaced by ?, and ~ and the first 8 hex digits of the whole name's SHA-256
-	 * added, so two names that differ only there stay two; a name the table can store is kept as it is. (Parts are kept
-	 * as JSON, which escapes everything but ASCII, so they always fit.)
+	 * A string read from WordPress's tables on a utf8mb4 connection (a release's values, drift.get's), as WordPress
+	 * itself holds it: on a latin1 install, the bytes its latin1 connection gives (MySQL's latin1 is Windows-1252).
+	 */
+	public static function as_wordpress( string $s ): string {
+		return 'latin1' === self::wp_charset() ? (string) mb_convert_encoding( $s, 'Windows-1252', 'UTF-8' ) : $s;
+	}
+
+	/**
+	 * A name as the history's table can store it, through the history's connections (WordPress's character set). A
+	 * name is the string WordPress holds; where the table's character set is utf8mb4, or the same as the connection's
+	 * (a latin1 install: bytes in, the same bytes out), it's kept as it is. Otherwise (a utf8 table, or a latin1 table
+	 * behind a utf8mb4 connection) the characters the table has no room for are replaced by ?, and ~ and the first 8 hex
+	 * digits of the whole name's SHA-256 added, so two names that differ only there stay two. Every write, lookup and
+	 * filter passes names through it. (Parts are JSON, which escapes all but ASCII: they always fit.)
 	 */
 	public static function storable( string $name ): string {
 		global $wpdb;
 		if ( null === self::$charset ) {
-			$cs            = strtolower( (string) ( $wpdb->charset ?? '' ) );
-			self::$charset = 'utf8mb4' === $cs ? 'utf8mb4' : strtolower( (string) $wpdb->get_var( $wpdb->prepare( 'SELECT character_set_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s AND column_name = %s', self::table(), 'entity' ) ) );
+			self::$charset = 'utf8mb4' === strtolower( (string) ( $wpdb->charset ?? '' ) ) ? 'utf8mb4' : strtolower( (string) $wpdb->get_var( $wpdb->prepare( 'SELECT character_set_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s AND column_name = %s', self::table(), 'entity' ) ) );
 		}
-		if ( 'utf8mb4' === self::$charset || '' === self::$charset ) {
+		if ( 'utf8mb4' === self::$charset || '' === self::$charset || self::$charset === self::wp_charset() ) {
 			return $name;
 		}
 		$kept = 'latin1' === self::$charset
@@ -752,9 +779,10 @@ final class Journal {
 
 	/** This request's entries not yet written, dropped (tests; a request whose changes were all rolled back). */
 	public static function forget(): void {
-		self::$buffer  = array();
-		self::$dropped = array();
-		self::$charset = null;
+		self::$buffer     = array();
+		self::$dropped    = array();
+		self::$charset    = null;
+		self::$wp_charset = null;
 	}
 
 	/** The table a thing's writes go to (without the prefix), or '' when it isn't one (code, files, WordPress itself). */

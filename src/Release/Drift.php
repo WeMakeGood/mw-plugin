@@ -20,7 +20,13 @@ use ManagedWord\Plugin\Pull\OwnCode;
 
 final class Drift {
 
+	private ?Db $history = null;
+
 	public function __construct( private Db $db, private Rows $rows ) {}
+
+	public function __destruct() {
+		$this->history?->close();
+	}
 
 	/**
 	 * @param array<string, ?string> $roots Layout::current()
@@ -99,7 +105,9 @@ final class Drift {
 		if ( ! \ManagedWord\Plugin\Schema::current() ) {
 			return array(); // the history's table is behind this code
 		}
-		$e = History::latest( $table, $key, $values, $this->db ); // in the same snapshot as the row
+		// On the history's own connection (WordPress's character set, as the history's names are), opened once a request.
+		$this->history ??= \ManagedWord\Plugin\History\Journal::db();
+		$e               = History::latest( $table, $key, $values, $this->history );
 		return null === $e ? array() : array( 'history' => $e );
 	}
 }

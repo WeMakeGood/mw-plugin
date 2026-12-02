@@ -287,14 +287,16 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$c->close();
 	}
 
-	public function test_on_a_latin1_site_a_name_it_cannot_store_is_recorded_replaced_and_nothing_fails(): void {
+	public function test_on_a_utf8_install_a_name_it_cannot_store_is_recorded_replaced_and_nothing_fails(): void {
 		global $wpdb;
 		$wpdb->query( 'COMMIT' );
 		$t = Journal::table();
 		$c = $this->db();
-		$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET latin1 COLLATE latin1_swedish_ci" );
-		$was           = $wpdb->charset;
-		$wpdb->charset = 'latin1';
+		$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci" ); // an older install: utf8, three bytes at most
+		$was = array( $wpdb->charset, $wpdb->collate );
+		$wpdb->set_charset( $wpdb->dbh, 'utf8', 'utf8_general_ci' );
+		$wpdb->charset = 'utf8';
+		$wpdb->collate = 'utf8_general_ci';
 		try {
 			Journal::reset();
 			update_option( 'mw_test_café', 1 );
@@ -302,20 +304,18 @@ final class HistoryTest extends \WP_UnitTestCase {
 			update_option( 'mw_test_plain', 1 );
 			$names = array_column( $this->entries(), 'entity' );
 		} finally {
-			$wpdb->charset = $was;
+			$wpdb->query( 'COMMIT' );
+			$wpdb->set_charset( $wpdb->dbh, $was[0], $was[1] );
+			[ $wpdb->charset, $wpdb->collate ] = $was;
 			$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci" );
 			$c->close();
 			Journal::reset();
 		}
-		$this->assertContains( 'option:mw_test_café', $names, 'a name latin1 holds is kept' );
+		$this->assertContains( 'option:mw_test_café', $names, 'a name utf8 holds is kept' );
 		$this->assertContains( 'option:mw_test_plain', $names, 'the rest of the batch is written' );
 		$this->assertCount( 1, preg_grep( '/^option:mw_test_cake_\?~[0-9a-f]{8}$/', $names ), wp_json_encode( $names ) );
 	}
 
-	/**
-	 * However a transaction was opened on WordPress's connection, the history never writes into it: its entry survives
-	 * the transaction's rollback.
-	 */
 	public function test_no_open_transaction_on_wordpress_connection_takes_the_historys_writes(): void {
 		global $wpdb;
 		$cases = array(
@@ -388,6 +388,65 @@ final class HistoryTest extends \WP_UnitTestCase {
 		}
 		$this->assertSame( array(), $this->of( 'option:mw_test_behind' ), 'nothing written into tables behind the code' );
 		$this->assertSame( array( 409, 'busy', true ), array( $status, $r['refused'] ?? null, $r['passes'] ?? null ), wp_json_encode( $r ) );
+	}
+
+	public function test_on_a_latin1_install_a_name_is_one_thing_however_it_is_recorded_found_and_filtered(): void {
+		global $wpdb;
+		$this->link();
+		$wpdb->query( 'COMMIT' );
+		$c      = $this->db();
+		$tables = array( $wpdb->options, Journal::table() );
+		foreach ( $tables as $t ) {
+			$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET latin1 COLLATE latin1_swedish_ci" );
+		}
+		$was = array( $wpdb->charset, $wpdb->collate );
+		$wpdb->set_charset( $wpdb->dbh, 'latin1', 'latin1_swedish_ci' ); // a latin1 install: WordPress's connection latin1, its strings bytes
+		$wpdb->charset = 'latin1';
+		$wpdb->collate = 'latin1_swedish_ci';
+		$names = array( 'mw_test_l1_café', 'mw_test_l1_日本' );
+		try {
+			Journal::reset();
+			foreach ( $names as $n ) {
+				update_option( $n, 'by a hook' );
+			}
+			Journal::flush();
+			$wpdb->query( 'COMMIT' );
+			// A release that changed them, its values as a release reads them (its own utf8mb4 connection).
+			$ids  = array_map( static fn( $n ) => (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_id FROM {$wpdb->options} WHERE option_name = %s", $n ) ), $names );
+			$rows = $this->staging( 'drift.get', array( 'rows' => array_map( static fn( $id ) => array( 'table' => 'options', 'key' => (string) $id ), $ids ) ) )['rows'];
+			$id   = Ids::make( 'rel' );
+			$db   = \ManagedWord\Plugin\Release\Db::open();
+			$st   = new \ManagedWord\Plugin\Release\Store( $db, $wpdb->prefix );
+			$db->q( 'INSERT INTO `' . $st->list_table() . "` (release_id, owner_key, state, manifest, manifest_hash, units, created, finished) VALUES ('{$id}', 'key_test', 'applied', '', '" . str_repeat( '0', 64 ) . "', '[]', UTC_TIMESTAMP(), UTC_TIMESTAMP())" );
+			foreach ( $rows as $i => $r ) {
+				$v = (string) wp_json_encode( array( 'fingerprint' => $r['fingerprint'], 'values' => $r['values'] ) );
+				$db->q( 'INSERT INTO `' . $st->changes_table() . "` (release_id, n, kind, target, before_value, after_value, state) VALUES ('{$id}', " . ( $i + 1 ) . ", 'row', 'options:{$r['key']}', " . $db->str( $v ) . ', ' . $db->str( $v ) . ", 'applied')" );
+			}
+			History::record_release( $st, $id, null );
+			$db->q( 'DELETE FROM `' . $st->changes_table() . "` WHERE release_id = '{$id}'" );
+			$db->q( 'DELETE FROM `' . $st->list_table() . "` WHERE release_id = '{$id}'" );
+			$db->close();
+			$found = $this->staging( 'drift.get', array( 'rows' => array_map( static fn( $id ) => array( 'table' => 'options', 'key' => (string) $id ), $ids ) ) )['rows'];
+			$listed = array();
+			foreach ( $names as $n ) {
+				[ , $r ]       = $this->call( 'care', 'history.list', array( 'entity' => "option:{$n}" ) );
+				$listed[ $n ] = array_column( $r['result']['entries'] ?? array(), 'actor_type' );
+				sort( $listed[ $n ] );
+			}
+		} finally {
+			$wpdb->query( 'COMMIT' ); // nothing of the test's holds the tables while they're put back
+			$wpdb->set_charset( $wpdb->dbh, $was[0], $was[1] );
+			[ $wpdb->charset, $wpdb->collate ] = $was;
+			foreach ( $tables as $t ) {
+				$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci" );
+			}
+			$c->close();
+			Journal::reset();
+		}
+		foreach ( $names as $i => $n ) {
+			$this->assertSame( array( 'managedword', 'visitor' ), $listed[ $n ], "{$n}: one thing, by the hook and by the release, filtered by its name" );
+			$this->assertSame( array( "option:{$n}", 'managedword' ), array( $found[ $i ]['history']['entity'] ?? null, $found[ $i ]['history']['actor_type'] ?? null ), "{$n}: drift.get finds it" );
+		}
 	}
 
 	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {
