@@ -317,7 +317,7 @@ final class Run {
 		$fold  = static fn( string $x ): string => $blind ? Tree::fold( $x ) : $x;
 		$fkept = array_map( $fold, $kept );
 		$ffile = array_map( $fold, $files );
-		$i     = $blind ? 'i' : '';
+		$flags = $blind ? 'i' : ''; // a regex's flags: the root ignores case
 		return array(
 			'root'     => $root,
 			'folders'  => $kept,
@@ -326,13 +326,13 @@ final class Run {
 			'blind'    => $blind,
 			'own'      => $own,
 			'not'      => $not,
-			'kept'     => static function ( string $p, bool $dir ) use ( $root, $fkept, $patterns, $ffile, $own, $not, &$apart, $fold, $i ): bool {
+			'kept'     => static function ( string $p, bool $dir ) use ( $root, $fkept, $patterns, $ffile, $own, $not, &$apart, $fold, $flags ): bool {
 				$base  = basename( $p );
 				$parts = explode( '/', $p );
-				foreach ( $parts as $i => $part ) { // a path under a kept folder is kept
-					$at     = implode( '/', array_slice( $parts, 0, $i + 1 ) );
+				foreach ( $parts as $depth => $part ) { // a path under a kept folder is kept
+					$at     = implode( '/', array_slice( $parts, 0, $depth + 1 ) );
 					$folder = $at !== $p || $dir;
-					if ( $folder && ( in_array( $fold( "{$root}/{$at}" ), $fkept, true ) || preg_match( FileList::PRIVATE_RE . $i, $part ) ) ) {
+					if ( $folder && ( in_array( $fold( "{$root}/{$at}" ), $fkept, true ) || preg_match( FileList::PRIVATE_RE . $flags, $part ) ) ) {
 						return true;
 					}
 					if ( null !== FileList::match( $patterns, $at, $folder ) ) {
@@ -351,7 +351,7 @@ final class Run {
 						}
 					}
 				}
-				return (bool) preg_match( Tree::OWN_RE . $i, $base ) || in_array( $fold( "{$root}/{$p}" ), $ffile, true ) || ( preg_match( Tree::MAINTENANCE_TMP . $i, $base ) && in_array( $fold( dirname( "{$root}/{$p}" ) . '/.maintenance' ), $ffile, true ) );
+				return (bool) preg_match( Tree::OWN_RE . $flags, $base ) || in_array( $fold( "{$root}/{$p}" ), $ffile, true ) || ( preg_match( Tree::MAINTENANCE_TMP . $flags, $base ) && in_array( $fold( dirname( "{$root}/{$p}" ) . '/.maintenance' ), $ffile, true ) );
 			},
 		);
 	}

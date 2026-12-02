@@ -568,6 +568,21 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertFileExists( ABSPATH . '.env' );
 	}
 
+	public function test_on_a_case_insensitive_root_ready_passes_over_the_private_folder_and_the_restores_and_maintenances_own_files(): void {
+		$this->assertTrue( \ManagedWord\Plugin\Release\Files::case_blind( ABSPATH ), "wp-env's WordPress folder ignores case" );
+		$backup = $this->backup();
+		$none   = str_repeat( '0', 64 ); // never pushed: the site doesn't hold them either
+		foreach ( array( 'MW-PRIVATE-ABC/x.txt', '.MW-RESTORE-AB12.tmp', '.MW-MAINTENANCE-AB12.tmp' ) as $path ) {
+			$backup['lists']['wordpress'][] = array( $path, 5, $none, '0644' );
+		}
+		usort( $backup['lists']['wordpress'], static fn( $a, $b ) => strcmp( Restorer::key( $a ), Restorer::key( $b ) ) );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ $status, $done ] = $r->apply( $id );
+		$this->assertSame( array( 200, 'restored' ), array( $status, $done['result']['state'] ?? null ), 'kept whatever their case, so nothing is missing: ' . wp_json_encode( $done ) );
+		$this->assertFileDoesNotExist( ABSPATH . '.MW-RESTORE-AB12.tmp' );
+	}
+
 	public function test_a_database_a_restore_couldnt_put_back_exactly_is_refused_before_maintenance_with_nothing_changed(): void {
 		global $wpdb;
 		$backup = $this->backup();
