@@ -99,6 +99,11 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   and release.apply, update.apply and reservation.create
   answer busy with `paused` after taking the lease (the pause writes its option, then reads the lease; they take the
   lease, then read the option). A pause that runs out ends itself on the next request that loads the plugin.
+  `site.pause`'s answer and `site.get` while paused give `running` (WordPress's cron lock, Action Scheduler's actions in
+  progress) and `settle` (the longest a web request can still run: max of `max_execution_time`, Action Scheduler's
+  time limit and `WP_CRON_LOCK_TIMEOUT`; null when PHP sets no limit). Runs started from the command line (a system
+  cron's `wp cron event run`, WP-CLI) are invisible to both, so hosting waits at least `settle`, and at least 300 s,
+  after the pause before the final copy.
   `site.pause {moved: true}`, once the move has succeeded, makes it permanent: the file's time 2038-01-19 (the latest
   every filesystem holds), so WordPress keeps honouring it; only `site.resume` ends it, while the keys still exist. A move
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).

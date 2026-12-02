@@ -2,12 +2,13 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.pause.response/v1",
 	"title": "site.pause.response",
-	"description": "The pause as it stands now: when it ends (until) and began (since), and what it's for (reason, when given). running: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler). A pause made permanent once the site has moved (moved: true) has no until: it lasts until site.resume ends it.",
+	"description": "The pause as it stands now: when it ends (until) and began (since), and what it's for (reason, when given). running: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler). A pause made permanent once the site has moved (moved: true) has no until: it lasts until site.resume ends it. settle: the longest, in seconds, a web request on this site can still be running from before the pause: the largest of PHP's max_execution_time, Action Scheduler's time limit (where it's installed) and WordPress's cron lock (WP_CRON_LOCK_TIMEOUT); null when PHP sets no limit (max_execution_time 0), so a request may run unbounded. Neither running nor settle sees work started from the command line (a system cron's wp cron event run, any WP-CLI command, a host's own scripts): the plugin can't see it. So the caller waits at least settle seconds, and never less than 300, after the pause before the final copy, and longer when settle is null.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
 		"paused",
-		"running"
+		"running",
+		"settle"
 	],
 	"properties": {
 		"paused": {
@@ -69,6 +70,17 @@
 					"minimum": 0
 				}
 			}
+		},
+		"settle": {
+			"oneOf": [
+				{
+					"type": "integer",
+					"minimum": 0
+				},
+				{
+					"type": "null"
+				}
+			]
 		}
 	}
 }

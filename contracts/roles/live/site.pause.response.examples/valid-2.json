@@ -6,5 +6,6 @@
 	"running": {
 		"cron": true,
 		"queue": 3
-	}
+	},
+	"settle": 60
 }

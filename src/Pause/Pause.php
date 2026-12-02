@@ -138,7 +138,25 @@ final class Pause {
 	/** site.get's part: the pause on now, if any, and the work still running. */
 	public static function report(): array {
 		$s = self::state();
-		return null === $s ? array() : array( 'paused' => self::describe( $s ), 'running' => self::running() );
+		return null === $s ? array() : array( 'paused' => self::describe( $s ), 'running' => self::running(), 'settle' => self::settle() );
+	}
+
+	/**
+	 * The longest, in seconds, a web request can still be running from before the pause: the largest of PHP's
+	 * max_execution_time, Action Scheduler's time limit (where it's installed) and WordPress's cron lock; null when PHP
+	 * sets no limit. Work started from the command line (a system cron's wp cron event run, WP-CLI) can't be seen here:
+	 * the caller waits at least this, and never less than 300 seconds, before the final copy.
+	 */
+	public static function settle(): ?int {
+		$php = (int) ini_get( 'max_execution_time' );
+		if ( $php <= 0 ) {
+			return null;
+		}
+		$all = array( $php, defined( 'WP_CRON_LOCK_TIMEOUT' ) ? (int) WP_CRON_LOCK_TIMEOUT : 60 );
+		if ( class_exists( 'ActionScheduler' ) || function_exists( 'as_schedule_single_action' ) ) {
+			$all[] = (int) apply_filters( 'action_scheduler_queue_runner_time_limit', 30 );
+		}
+		return max( 0, ...$all );
 	}
 
 	/**
@@ -267,7 +285,7 @@ final class Pause {
 	/** site.pause's answer: the pause on now, and the work still running. */
 	private static function answer(): array {
 		$s = self::state( true );
-		return ( null === $s ? array() : array( 'paused' => self::describe( $s ) ) ) + array( 'running' => self::running() );
+		return ( null === $s ? array() : array( 'paused' => self::describe( $s ) ) ) + array( 'running' => self::running(), 'settle' => self::settle() );
 	}
 
 	/* ------------------------------------------------------------------------------------------ the work */

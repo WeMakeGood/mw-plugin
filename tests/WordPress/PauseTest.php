@@ -552,6 +552,27 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertSame( $later - Maintenance::LIFE, filemtime( Maintenance::path() ) );
 	}
 
+	/** How long hosting waits for what the plugin can't see: the longest a web request can still run. */
+	public function test_the_pause_says_how_long_to_let_work_from_before_it_settle(): void {
+		$was = ini_get( 'max_execution_time' );
+		try {
+			ini_set( 'max_execution_time', '0' );
+			$this->assertNull( $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) )['settle'], 'no limit: unbounded' );
+			ini_set( 'max_execution_time', '30' );
+			$this->assertSame( 60, $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) )['settle'], "WordPress's cron lock, the longer" );
+			ini_set( 'max_execution_time', '300' );
+			$this->assertSame( 300, $this->ok( 'hosting', 'site.get', array() )['settle'], "PHP's limit, the longer" );
+			add_filter( 'action_scheduler_queue_runner_time_limit', static fn() => 900 );
+			eval( 'function as_schedule_single_action() {}' ); // Action Scheduler, as far as the pause can tell
+			$this->assertSame( 900, $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) )['settle'], "Action Scheduler's, the longest" );
+			$this->ok( 'hosting', 'site.resume', array() );
+			$this->assertArrayNotHasKey( 'settle', $this->ok( 'hosting', 'site.get', array() ), 'only while paused' );
+		} finally {
+			ini_set( 'max_execution_time', (string) $was );
+			remove_all_filters( 'action_scheduler_queue_runner_time_limit' );
+		}
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );
