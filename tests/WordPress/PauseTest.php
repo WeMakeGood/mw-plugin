@@ -51,7 +51,7 @@ final class PauseTest extends \WP_UnitTestCase {
 		foreach ( array( 'mw_journal', 'mw_keys', 'mw_release_list', 'mw_reservations' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
-		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s, %s) OR option_name LIKE %s", Pause::OPTION, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_pause_cron_ran', Releases::ACTIVE, 'mw\\_nonce\\_%' ) );
+		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s, %s, %s) OR option_name LIKE %s", '_transient_doing_cron', Pause::OPTION, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_pause_cron_ran', Releases::ACTIVE, 'mw\\_nonce\\_%' ) );
 		$c->close();
 		wp_clear_scheduled_hook( 'mw_test_pause_cron' );
 		wp_cache_flush();
