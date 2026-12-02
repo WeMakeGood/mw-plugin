@@ -8,7 +8,8 @@
  *   updated (wordpress), and a file saved in WordPress's file editor (the plugin or theme, with the file as its part).
  * Left out, as WordPress's own scratch data and bookkeeping only: transients and site transients, the cron and
  * rewrite_rules options, users' sessions (session_tokens), revisions and auto-drafts (with their meta and terms), the
- * post meta in BOOKKEEPING, and the plugin's own tables and options. Counts WordPress derives and writes straight to its tables
+ * post meta in BOOKKEEPING, and the plugin's own tables and options. A post's status changed outside wp_insert_post
+ * (wp_publish_post) is caught by transition_post_status. Counts WordPress derives and writes straight to its tables
  * (a post's comment_count, a term's count) aren't recorded: they follow from changes that are. Nothing else is filtered: the plugin holds
  * no rules about what any plugin's data means.
  */
@@ -25,9 +26,11 @@ final class Hooks {
 	 */
 	const BOOKKEEPING = array( '_edit_lock', '_edit_last', '_wp_old_slug', '_wp_old_date', '_wp_trash_meta_status', '_wp_trash_meta_time', '_wp_trash_meta_comments_status', '_wp_desired_post_slug', '_encloseme', '_pingme' );
 
-	/** @var array<int, true> posts whose update post_updated has recorded in this request */
+	/** @var array<int, true> posts whose update is recorded in this request (post_updated, or its status alone) */
 	private static array $updated = array();
 
+	/** @var array<int, true> posts wp_insert_post is updating now (pre_post_update): post_updated records them */
+	private static array $updating = array();
 
 	/** @var ?array{0: string, 1: string, 2: string, 3: ?string} a file being saved in the file editor: entity, part, path, its hash before */
 	private static ?array $editing = null;
@@ -47,6 +50,10 @@ final class Hooks {
 				Journal::record( 'post:' . (int) $id, 'delete' );
 			}
 		}, PHP_INT_MAX, 2 );
+		add_action( 'pre_post_update', static function ( $id ): void {
+			self::$updating[ (int) $id ] = true;
+		}, PHP_INT_MAX, 1 );
+		add_action( 'transition_post_status', array( self::class, 'post_status' ), PHP_INT_MAX, 3 );
 		// Meta of every kind of object.
 		foreach ( array( 'post', 'term', 'user', 'comment' ) as $type ) {
 			add_action( "added_{$type}_meta", static fn( $mid, $id, $key ) => self::meta( $type, $id, $key ), PHP_INT_MAX, 3 );
@@ -117,7 +124,7 @@ final class Hooks {
 		return is_object( $post ) && ( 'revision' === ( $post->post_type ?? '' ) || 'auto-draft' === ( $post->post_status ?? '' ) );
 	}
 
-	/** A post made (wp_insert_post), or updated where post_updated didn't fire (wp_publish_post). */
+	/** A post made (wp_insert_post), or updated where neither post_updated nor its status recorded it. */
 	public static function post_saved( $id, $post, $update ): void {
 		$id = (int) $id;
 		if ( ! self::bookkeeping( $post ) ) {
@@ -127,12 +134,13 @@ final class Hooks {
 				Journal::record( "post:{$id}", 'update' );
 			}
 		}
-		unset( self::$updated[ $id ] );
+		unset( self::$updated[ $id ], self::$updating[ $id ] );
 	}
 
 	/** A post updated: the columns that changed. An auto-draft saved for the first time is the post made. */
 	public static function post_updated( $id, $after, $before ): void {
 		$id = (int) $id;
+		unset( self::$updating[ $id ] );
 		if ( ! is_object( $after ) || ! is_object( $before ) || self::bookkeeping( $after ) ) {
 			return;
 		}
@@ -145,6 +153,20 @@ final class Hooks {
 		if ( $parts ) {
 			Journal::record( "post:{$id}", 'update', $parts );
 		}
+	}
+
+	/**
+	 * A post's status changed: recorded here when nothing else records it (wp_publish_post, as WordPress's cron
+	 * publishes a scheduled post; a plugin's own call). In wp_insert_post, post_updated records it with the rest; a new
+	 * post's first status is its making.
+	 */
+	public static function post_status( $new, $old, $post ): void {
+		$id = is_object( $post ) ? (int) $post->ID : 0;
+		if ( $new === $old || 'new' === $old || $id <= 0 || isset( self::$updating[ $id ] ) || self::bookkeeping( $post ) || 'auto-draft' === $old ) {
+			return;
+		}
+		self::$updated[ $id ] = true;
+		Journal::record( "post:{$id}", 'update', array( 'post_status' ) );
 	}
 
 	/** A meta value of an object added, changed or deleted: an update of the object, its part the key. */

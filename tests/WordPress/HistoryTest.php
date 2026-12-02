@@ -135,6 +135,23 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertEmpty( preg_grep( '/^meta:_(edit_lock|edit_last|wp_old_slug|wp_old_date|wp_trash_meta_.*|wp_desired_post_slug|encloseme|pingme)$/', $parts ), wp_json_encode( $parts ) );
 	}
 
+	public function test_a_status_changed_without_the_usual_hooks_is_recorded(): void {
+		$post = self::factory()->post->create( array( 'post_status' => 'future', 'post_date' => gmdate( 'Y-m-d H:i:s', time() + 3600 ) ) );
+		Journal::flush();
+		add_filter( 'wp_doing_cron', '__return_true' ); // as WordPress's cron publishes a scheduled post
+		wp_publish_post( $post );
+		remove_all_filters( 'wp_doing_cron' );
+		$cron = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'cron' === $e['actor_type'] ) );
+		$this->assertCount( 1, $cron, wp_json_encode( $this->of( "post:{$post}" ) ) );
+		$this->assertSame( array( 'update', array( 'post_status' ), 1 ), array( $cron[0]['action'], $cron[0]['parts'], $cron[0]['count'] ) );
+		$editor = $this->editor();
+		wp_set_current_user( $editor->ID );
+		wp_update_post( array( 'ID' => $post, 'post_status' => 'draft' ) );
+		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'person' === $e['actor_type'] ) );
+		$this->assertSame( 1, $mine[0]['count'], 'a status changed in a save is that save, counted once' );
+		$this->assertContains( 'post_status', $mine[0]['parts'] );
+	}
+
 	public function test_an_order_of_many_meta_writes_is_one_entry(): void {
 		$post = self::factory()->post->create();
 		wp_set_current_user( $this->editor()->ID );

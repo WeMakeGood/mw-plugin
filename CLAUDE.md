@@ -52,6 +52,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   request's writes and joins them to entries begun within ten minutes (`Entry`). Values are never recorded. Releases and
   updates write through their own connection, unseen by the hooks: each records its applied changes itself
   (`History::record_release`, with `by_person` from its record); an update rolled back has its entries removed.
+  Left out as WordPress's own scratch or bookkeeping: transients, `cron`, `rewrite_rules`, `session_tokens`, revisions,
+  auto-drafts and the post meta in `Hooks::BOOKKEEPING`. A status changed outside `wp_insert_post` (`wp_publish_post`,
+  a scheduled post publishing) is caught by `transition_post_status`. Counts WordPress derives and writes straight to
+  its own tables (a post's `comment_count`, a term's `count`) aren't recorded: they follow from changes that are.
   `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
   (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin.
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
