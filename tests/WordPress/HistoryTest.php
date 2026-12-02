@@ -487,6 +487,20 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 'history', 'delete', $before - 3 ), array( $left[3]['entity'], $left[3]['action'], $left[3]['count'] ) );
 	}
 
+	public function test_pruning_reads_its_cut_off_by_an_index_and_deletes_by_the_primary_key(): void {
+		global $wpdb;
+		$old = Entry::now( microtime( true ) - 91 * DAY_IN_SECONDS );
+		$wpdb->insert( Journal::table(), array( 'entry' => Ids::make( 'hist' ), 'first_at' => $old, 'at' => $old, 'kind' => 'option', 'entity' => 'option:old', 'parts' => '[]', 'action' => 'update', 'actor_type' => 'cron', 'source' => 'wordpress' ) );
+		$upto = History::prune_upto( gmdate( 'Y-m-d H:i:s', time() - History::KEEP_DAYS * DAY_IN_SECONDS ) );
+		$this->assertSame( (int) $wpdb->insert_id, $upto, 'the newest entry begun before the cut-off' );
+		foreach ( array( History::prune_upto_sql( gmdate( 'Y-m-d H:i:s' ) ), History::prune_sql( $upto ) ) as $sql ) {
+			$plan = $wpdb->get_results( 'EXPLAIN ' . $sql, ARRAY_A );
+			$this->assertNotEmpty( $plan, $sql );
+			$this->assertNotSame( 'ALL', $plan[0]['type'], "never a scan of the whole table: {$sql} " . wp_json_encode( $plan ) );
+			$this->assertNotSame( 'index', $plan[0]['type'], "never a scan of a whole index: {$sql} " . wp_json_encode( $plan ) );
+		}
+	}
+
 	/* ------------------------------------------------------------------------------------------ the admin screen */
 
 	public function test_the_screen_shows_the_history_to_an_administrator_and_exports_it(): void {

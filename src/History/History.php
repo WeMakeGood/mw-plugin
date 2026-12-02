@@ -253,9 +253,10 @@ final class History {
 		$removed = 0;
 		$batches = 0;
 		Journal::flush();
-		while ( $batches < self::BATCHES ) {
+		$upto = self::prune_upto( $cut );
+		while ( $upto > 0 && $batches < self::BATCHES ) {
 			++$batches;
-			$n = $wpdb->query( $wpdb->prepare( "DELETE FROM `{$t}` WHERE `at` < %s ORDER BY id LIMIT %d", $cut, self::BATCH ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			$n = $wpdb->query( self::prune_sql( $upto ) ); // phpcs:ignore WordPress.DB.PreparedSQL
 			if ( false === $n ) {
 				Journal::problem( "The site's history couldn't be pruned: {$wpdb->last_error}" );
 				return $removed;
@@ -289,6 +290,26 @@ final class History {
 			wp_schedule_single_event( $now + HOUR_IN_SECONDS, self::AGAIN );
 		}
 		return $removed;
+	}
+
+	/**
+	 * The newest entry begun before a cut-off (0 when none), read by the first_at index: entries are begun in id order,
+	 * so everything up to it is older. (An entry spans at most ten minutes from its first write, so one begun just
+	 * before the cut-off may have been written to just after it: it goes with the rest.)
+	 */
+	public static function prune_upto( string $cut ): int {
+		global $wpdb;
+		return (int) $wpdb->get_var( self::prune_upto_sql( $cut ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+	}
+
+	public static function prune_upto_sql( string $cut ): string {
+		global $wpdb;
+		return $wpdb->prepare( 'SELECT MAX(id) FROM `' . Journal::table() . '` WHERE first_at < %s', $cut );
+	}
+
+	/** A batch of the oldest entries up to an id, by the primary key: only those rows are held, never the table's tail. */
+	public static function prune_sql( int $upto ): string {
+		return 'DELETE FROM `' . Journal::table() . '` WHERE id <= ' . $upto . ' ORDER BY id LIMIT ' . self::BATCH;
 	}
 
 	/** How many entries there are: from their ids (only the oldest are ever removed), not a count of every row. */
