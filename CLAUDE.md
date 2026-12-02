@@ -117,7 +117,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   hand). The answer's `X-MW-WordPress` says which (`database`, `none`). Signed requests pass the signed route's own
   checks (`Request\Envelope`), with keys, link and one-use values read on the plugin's own connection. Everything a
   restore reads or writes goes through `Env` on `Release\Db`, never `$wpdb` or WordPress's caches; the lease through
-  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is a record of kind `restore` (ID `rst_`)
+  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is Backups' as a whole (any of its keys reads, applies, resumes or resolves it), a record of kind `restore` (ID `rst_`)
   in the release tables, its folder `release-<id>` (cleaned up as a release's: `Releases::DIR_RE`). Its units: 0 the
   manifest (`files/restore-manifest`: prefix, layout, lists' sizes, `leave_alone`), 1 the dump (the pull's
   `database.sql.gz` format), 2 to 4 each walked root's list (`files/restore-list`, a line per entry, in a depth-first

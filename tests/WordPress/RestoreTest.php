@@ -98,11 +98,12 @@ final class RestoreTest extends \WP_UnitTestCase {
 			'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create', 'restore.get', 'restore.apply' ),
 			'hosting' => array( 'site.get', 'site.pause', 'site.resume', 'restore.create' ),
 		);
-		$ids  = array( 'care' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'staging' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'backups' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'hosting' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WT' );
+		$ops['backups2'] = $ops['backups']; // a second key of Backups' (a rotation, another of its workers)
+		$ids  = array( 'care' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'staging' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'backups' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'hosting' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WT', 'backups2' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WS' );
 		$keys = array();
 		foreach ( $ids as $caller => $id ) {
 			$this->callers[ $caller ] = array( 'key' => $id ) + $this->pair();
-			$keys[] = array( 'key' => $id, 'caller' => $caller, 'public' => $this->callers[ $caller ]['public'], 'ops' => $ops[ $caller ] );
+			$keys[] = array( 'key' => $id, 'caller' => 'backups2' === $caller ? 'backups' : $caller, 'public' => $this->callers[ $caller ]['public'], 'ops' => $ops[ $caller ] );
 		}
 		$r = $this->send( 'site.link', array( 'code' => Link::new_code( time() ), 'for' => 'care', 'keys' => $keys ), $ids['care'], $this->callers['care']['secret'] );
 		$this->assertSame( 200, $r->get_status(), (string) wp_json_encode( $r->get_data() ) );
@@ -335,6 +336,14 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 200, false ), array( $status, $site['result']['home_changed'] ?? null ), wp_json_encode( $site ) );
 		[ $status ] = $this->call( 'backups', 'restore.get', array( 'restore' => $id ) );
 		$this->assertSame( 200, $status, 'signed requests are still taken' );
+	}
+
+	public function test_any_of_backups_keys_reads_and_applies_a_restore_another_of_its_keys_made(): void {
+		[ $id ]          = $this->here()->prepare( $this->backup() );
+		[ $status, $got ] = $this->call( 'backups2', 'restore.get', array( 'restore' => $id ) );
+		$this->assertSame( array( 200, 'created' ), array( $status, $got['result']['state'] ?? null ), wp_json_encode( $got ) );
+		[ $status, $done ] = $this->call( 'backups2', 'restore.apply', array( 'restore' => $id ) );
+		$this->assertSame( array( 200, 'restored' ), array( $status, $done['result']['state'] ?? null ), wp_json_encode( $done ) );
 	}
 
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {

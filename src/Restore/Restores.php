@@ -14,7 +14,7 @@
  * kept 90 days and expired after 7 unapplied, as a release is (Releases::cleanup). Its units: 0 the manifest
  * (files/restore-manifest); once that's checked (Lists), 1 the database dump and 2 to 4 the roots' file lists
  * (files/restore-list); once those are checked, each file of a root's list (n 5 to 7, f its line). A restore belongs to
- * the key that made it: any other is answered as for one that isn't there.
+ * Backups as a whole: any of Backups' keys reads, applies and resumes it, whichever made it.
  *
  * Whether the owner wants it is care's and Backups' to settle before restore.apply (a full restore over live only with
  * the owner's approval); putting back one file or record is a release, not a restore. Backups takes a backup of the
@@ -118,11 +118,15 @@ final class Restores {
 		return $dir;
 	}
 
-	/** The restore's record when it's this key's; otherwise, as when there's none, unknown_restore. */
+	/**
+	 * The restore's record; otherwise unknown_restore. Any of Backups' keys reads, applies and resumes a restore another
+	 * of them made (a key rotated, another of its workers): only Backups' keys are ever allowed these operations (Ops),
+	 * so no other caller can reach one. $key is kept for the record (owner_key: the key that made it).
+	 */
 	public static function mine( Store $store, string $id, string $key ): array {
 		$r = preg_match( self::ID_RE, $id ) ? $store->release( $id ) : null;
-		if ( null === $r || 'restore' !== ( $r['kind'] ?? '' ) || ! hash_equals( (string) $r['owner_key'], $key ) ) {
-			throw new Refusal( 'unknown_restore', 'No such restore: it was never made here, was removed, or is another key\'s.' );
+		if ( null === $r || 'restore' !== ( $r['kind'] ?? '' ) ) {
+			throw new Refusal( 'unknown_restore', 'No such restore: it was never made here, or was removed.' );
 		}
 		return $r;
 	}
@@ -162,8 +166,8 @@ final class Restores {
 			}
 			$had = $store->release( $id ); // the same request made it a moment ago
 		}
-		if ( null === $had || 'restore' !== ( $had['kind'] ?? '' ) || ! hash_equals( (string) $had['owner_key'], $key ) ) {
-			throw new Refusal( 'request_reused', 'This restore ID is already another key\'s.' );
+		if ( null === $had || 'restore' !== ( $had['kind'] ?? '' ) ) {
+			throw new Refusal( 'request_reused', 'This ID is already a release\'s.' );
 		}
 		if ( ! hash_equals( (string) $had['manifest_hash'], $hash ) ) {
 			throw new Refusal( 'request_reused', 'This restore ID was already made with another manifest: a new manifest is a new restore.' );
