@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.get.response/v1",
 	"title": "site.get.response",
-	"description": "What the site runs: its address (and whether it changed since linking), WordPress, PHP, this plugin, and every plugin and theme with its version and whether it's active. blocked_by names a release that stopped part-way on this site and hasn't been reversed yet (why says what happened, for example a reversal that failed): no other release is applied until it is, so Staging alerts our team. paused: when the site is paused (site.pause), when the pause ends (until) and began (since), and what it's for (reason, when given). running, while it's paused: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler).",
+	"description": "What the site runs: its address (and whether it changed since linking), WordPress, PHP, this plugin, and every plugin and theme with its version and whether it's active. blocked_by names a release that stopped part-way on this site and hasn't been reversed yet (why says what happened, for example a reversal that failed): no other release is applied until it is, so Staging alerts our team. paused: when the site is paused (site.pause), when the pause ends (until) and began (since), and what it's for (reason, when given). running, while it's paused: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler). A pause made permanent once the site has moved (moved: true) has no until: it lasts until site.resume ends it.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -121,7 +121,6 @@
 			"type": "object",
 			"additionalProperties": false,
 			"required": [
-				"until",
 				"since"
 			],
 			"properties": {
@@ -137,8 +136,29 @@
 					"enum": [
 						"move"
 					]
+				},
+				"moved": {
+					"const": true
 				}
-			}
+			},
+			"oneOf": [
+				{
+					"required": [
+						"until"
+					],
+					"properties": {
+						"until": true
+					}
+				},
+				{
+					"required": [
+						"moved"
+					],
+					"properties": {
+						"moved": true
+					}
+				}
+			]
 		},
 		"running": {
 			"type": "object",

@@ -98,7 +98,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `action-scheduler run` are refused, Action Scheduler runs no batch (mail isn't held: it writes nothing to the copy),
   and release.apply, update.apply and reservation.create
   answer busy with `paused` after taking the lease (the pause writes its option, then reads the lease; they take the
-  lease, then read the option). A pause that runs out ends itself on the next request that loads the plugin. A move
+  lease, then read the option). A pause that runs out ends itself on the next request that loads the plugin.
+  `site.pause {moved: true}`, once the move has succeeded, makes it permanent: the file's time 2038-01-19 (the latest
+  every filesystem holds), so WordPress keeps honouring it; only `site.resume` ends it, while the keys still exist. A move
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
   test process waits out that server's compiled-code revalidation after each swap, and each test's plugin has a folder

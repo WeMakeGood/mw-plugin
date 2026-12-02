@@ -6,8 +6,13 @@
  * hosting only:
  *   site.pause   {until, reason?}: the site paused until now + until seconds (60 to 86400), or a pause on now moved
  *                to end then, longer or shorter (when it began is kept)
- *   site.resume  the pause ended now; a site that isn't paused answers its state
- * Ending a move revokes the old site's keys (key.delete), so there's no operation to complete one.
+ *   site.pause   {moved: true}: once the move has succeeded and the domain points at the new host, the old site
+ *                paused for good: no end (Maintenance::FOREVER), so it stays closed with nothing renewing it, and a
+ *                later site.pause never shortens it; site.get says moved
+ *   site.resume  the pause ended now (a moved site's too, while its keys exist); a site that isn't paused answers
+ *                its state
+ * Hosting renews an ordinary pause while it waits for the domain to switch, then makes it moved and revokes the old
+ * site's keys (key.delete), after which nothing can resume it.
  *
  * The pause is one option, OPTION (JSON: until, since, reason), autoloaded, so every request knows it without a query;
  * what must not race (starting one, ending one) reads and writes it in the database itself. It never travels in a pull.
@@ -63,7 +68,7 @@ final class Pause {
 	const LETS_PAUSE = array( 'pull.create' );
 
 	public static function register( Ops $ops ): void {
-		$ops->add( 'site.pause', array( 'hosting' ), static fn( array $a, array $r ): array => self::pause( (int) $a['until'], isset( $a['reason'] ) ? (string) $a['reason'] : null, isset( $r['by'] ) ? (string) $r['by'] : null ) );
+		$ops->add( 'site.pause', array( 'hosting' ), static fn( array $a, array $r ): array => self::pause( ! empty( $a['moved'] ) ? null : (int) $a['until'], isset( $a['reason'] ) ? (string) $a['reason'] : null, isset( $r['by'] ) ? (string) $r['by'] : null ) );
 		$ops->add( 'site.resume', array( 'hosting' ), static fn( array $a, array $r ): array => self::resume( isset( $r['by'] ) ? (string) $r['by'] : null ) );
 		add_filter( 'pre_get_ready_cron_jobs', static fn( $pre ) => self::paused() ? array() : $pre, PHP_INT_MAX );
 		add_filter( 'action_scheduler_queue_runner_concurrent_batches', static fn( $n ) => self::paused() ? 0 : $n, PHP_INT_MAX );
@@ -73,7 +78,7 @@ final class Pause {
 				\WP_CLI::add_hook( "before_invoke:{$command}", static function () use ( $command ): void {
 					$now = self::state( true );
 					if ( null !== $now ) {
-						\WP_CLI::error( "The site is paused until " . gmdate( 'H:i:s', $now['until'] ) . " UTC, so {$command} doesn't run." );
+						\WP_CLI::error( 'The site is paused ' . self::how_long( $now ) . ", so {$command} doesn't run." );
 					}
 				} );
 			}
@@ -84,10 +89,11 @@ final class Pause {
 	/* ------------------------------------------------------------------------------------------ state */
 
 	/**
-	 * The pause as stored, whether or not it has run out: [ until, since, reason, json (the stored value) ], or null.
-	 * $fresh reads the database itself; otherwise WordPress's autoloaded options, with no query.
+	 * The pause as stored, whether or not it has run out: [ until, since, reason, moved, json (the stored value) ], or
+	 * null. A moved site's pause ends at Maintenance::FOREVER. $fresh reads the database itself; otherwise WordPress's
+	 * autoloaded options, with no query.
 	 *
-	 * @return ?array{until: int, since: int, reason: ?string, json: string}
+	 * @return ?array{until: int, since: int, reason: ?string, moved: bool, json: string}
 	 */
 	public static function stored( bool $fresh = false ): ?array {
 		global $wpdb;
@@ -101,7 +107,7 @@ final class Pause {
 		if ( ! is_array( $v ) || ! is_int( $v['until'] ?? null ) || ! is_int( $v['since'] ?? null ) ) {
 			return null;
 		}
-		return array( 'until' => $v['until'], 'since' => $v['since'], 'reason' => isset( $v['reason'] ) ? (string) $v['reason'] : null, 'json' => (string) $raw );
+		return array( 'until' => $v['until'], 'since' => $v['since'], 'reason' => isset( $v['reason'] ) ? (string) $v['reason'] : null, 'moved' => true === ( $v['moved'] ?? null ), 'json' => (string) $raw );
 	}
 
 	/**
@@ -118,9 +124,14 @@ final class Pause {
 		return null !== self::state( $fresh );
 	}
 
-	/** @return array{until: string, since: string, reason?: string} The pause as the contracts give it. */
+	/** @return array<string, mixed> The pause as the contracts give it: until, or moved for a moved site's; since, reason. */
 	public static function describe( array $s ): array {
-		return array( 'until' => gmdate( 'Y-m-d\TH:i:s\Z', $s['until'] ), 'since' => gmdate( 'Y-m-d\TH:i:s\Z', $s['since'] ) ) + ( null === $s['reason'] ? array() : array( 'reason' => $s['reason'] ) );
+		return ( $s['moved'] ? array( 'moved' => true ) : array( 'until' => gmdate( 'Y-m-d\TH:i:s\Z', $s['until'] ) ) ) + array( 'since' => gmdate( 'Y-m-d\TH:i:s\Z', $s['since'] ) ) + ( null === $s['reason'] ? array() : array( 'reason' => $s['reason'] ) );
+	}
+
+	/** How long the pause lasts, in words. */
+	private static function how_long( array $s ): string {
+		return $s['moved'] ? 'for good (the site has moved)' : 'until ' . gmdate( 'H:i:s', $s['until'] ) . ' UTC';
 	}
 
 	/** site.get's part: the pause on now, if any, and the work still running. */
@@ -167,19 +178,26 @@ final class Pause {
 		if ( null !== $before ) {
 			$before();
 		}
-		throw new Refusal( 'busy', "The site is paused" . ( null === $s['reason'] ? '' : " for a {$s['reason']}" ) . ' until ' . gmdate( 'H:i:s', $s['until'] ) . " UTC, so {$op} waits.", array( 'paused' => self::describe( $s ) ) );
+		throw new Refusal( 'busy', 'The site is paused' . ( null === $s['reason'] ? '' : " for a {$s['reason']}" ) . ' ' . self::how_long( $s ) . ", so {$op} waits.", array( 'paused' => self::describe( $s ) ) );
 	}
 
 	/* ------------------------------------------------------------------------------------------ operations */
 
-	/** site.pause: pauses the site until now + $seconds, or moves the end of the pause on now. */
-	public static function pause( int $seconds, ?string $reason, ?string $by ): array {
+	/**
+	 * site.pause: pauses the site until now + $seconds, or moves the end of the pause on now; with $seconds null (moved),
+	 * pauses it for good, as a site that has moved stays. A moved site's pause is never shortened by another site.pause.
+	 */
+	public static function pause( ?int $seconds, ?string $reason, ?string $by ): array {
 		if ( ! Schema::current() ) {
 			throw new Refusal( 'busy', "The plugin's tables are being brought up to date: try again shortly." );
 		}
-		$seconds = max( self::MIN, min( self::MAX, $seconds ) );
+		$moved   = null === $seconds;
+		$seconds = $moved ? 0 : max( self::MIN, min( self::MAX, $seconds ) );
 		self::end_if_over(); // a pause that ran out and wasn't ended yet ends first, as it would have
 		$was = self::state( true );
+		if ( null !== $was && $was['moved'] ) {
+			return self::answer(); // moved: it stays as it is
+		}
 		if ( null === $was ) {
 			self::lease_free();
 			self::none_stopped();
@@ -189,7 +207,7 @@ final class Pause {
 			throw new Refusal( 'busy', '' === $cur ? 'The site is in maintenance by another tool (WordPress updating itself, perhaps): try again later.' : 'An update is being applied to the site: try again once it has finished.' );
 		}
 		$now  = time();
-		$want = array( 'until' => $now + $seconds, 'since' => null === $was ? $now : $was['since'] ) + ( null !== ( $reason ?? $was['reason'] ?? null ) ? array( 'reason' => $reason ?? $was['reason'] ) : array() );
+		$want = array( 'until' => $moved ? Maintenance::FOREVER : $now + $seconds, 'since' => null === $was ? $now : $was['since'] ) + ( null !== ( $reason ?? $was['reason'] ?? null ) ? array( 'reason' => $reason ?? $was['reason'] ) : array() ) + ( $moved ? array( 'moved' => true ) : array() );
 		$json = (string) wp_json_encode( $want );
 		self::write( $json, null === $was ? null : $was['json'] );
 		do_action( 'mw_pause_written' ); // for tests: the window in which a release or update could take the lease
@@ -218,7 +236,7 @@ final class Pause {
 			}
 			throw $e instanceof Refusal ? $e : new Refusal( 'failed', self::why( $e ) );
 		}
-		self::record( 'pause', self::who( $by ) );
+		self::record( 'pause', self::who( $by ), $moved ? array( 'moved' ) : array() );
 		return self::answer();
 	}
 

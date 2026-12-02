@@ -484,6 +484,39 @@ final class PauseTest extends \WP_UnitTestCase {
 		}
 	}
 
+	/** Once the move has succeeded, the old site stays closed for good, whatever comes after, until site.resume. */
+	public function test_a_moved_sites_pause_has_no_end_survives_every_run_and_only_resume_ends_it(): void {
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 600, 'reason' => 'move' ) );
+		$got = $this->ok( 'hosting', 'site.pause', array( 'moved' => true ), self::BY );
+		$this->assertTrue( $got['paused']['moved'] );
+		$this->assertArrayNotHasKey( 'until', $got['paused'], 'no end' );
+		$this->assertSame( 'move', $got['paused']['reason'] );
+		clearstatcache();
+		$this->assertSame( 2147483647, filemtime( Maintenance::path() ), "the file's time the latest every filesystem holds: WordPress honours it until then" );
+		[ $status, $r ] = $this->op( 'hosting', 'site.pause', array( 'moved' => true, 'until' => 600 ) );
+		$this->assertSame( array( 400, 'malformed' ), array( $status, $r['refused'] ), 'until has no place beside moved' );
+
+		$again = $this->ok( 'hosting', 'site.pause', array( 'until' => 60 ) );
+		$this->assertSame( $got['paused'], $again['paused'], 'a later pause never gives it an end' );
+		Pause::end_if_over();
+		Pause::boot();
+		Maintenance::sweep();
+		clearstatcache();
+		$this->assertSame( 2147483647, filemtime( Maintenance::path() ), 'nothing that runs ends or moves it' );
+		$this->assertSame( 503, $this->http( '/' )[0] );
+		$this->assertSame( $got['paused'], $this->ok( 'hosting', 'site.get', array() )['paused'] );
+		[ $status, $r ] = $this->op( 'staging', 'reservation.create', array( 'release' => \ManagedWord\Plugin\Ids::make( 'rel' ), 'counters' => array( 'posts' => 1 ) ) );
+		$this->assertSame( array( 409, true ), array( $status, $r['paused']['moved'] ?? null ) );
+
+		$entries = $this->site_entries();
+		$this->assertSame( 'pause', end( $entries )['action'] );
+		$this->assertContains( 'moved', end( $entries )['parts'], 'the history says it moved' );
+
+		$this->assertSame( array( 'resumed' => true ), $this->ok( 'hosting', 'site.resume', array() ), 'resume still ends it while the keys exist' );
+		$this->assertFileDoesNotExist( Maintenance::path() );
+		$this->assertSame( 200, $this->http( '/' )[0] );
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );

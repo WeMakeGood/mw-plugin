@@ -66,6 +66,13 @@ final class Maintenance {
 	/** Seconds after the file's time that WordPress still honours a .maintenance (wp_is_maintenance_mode()). */
 	const LIFE = 600;
 
+	/**
+	 * A moved site's pause (Pause\Pause, moved): its end, so that the file's time is 2038-01-19T03:14:07Z, the latest
+	 * every filesystem holds. WordPress honours a .maintenance whose time is still ahead, so it stays in force with
+	 * nothing renewing it, until site.resume removes it.
+	 */
+	const FOREVER = 2147483647 + self::LIFE;
+
 	/** What a pause's .maintenance names, in place of an update. */
 	const PAUSE = 'pause';
 

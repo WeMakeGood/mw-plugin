@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.pause.response/v1",
 	"title": "site.pause.response",
-	"description": "The pause as it stands now: when it ends (until) and began (since), and what it's for (reason, when given). running: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler).",
+	"description": "The pause as it stands now: when it ends (until) and began (since), and what it's for (reason, when given). running: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler). A pause made permanent once the site has moved (moved: true) has no until: it lasts until site.resume ends it.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -14,7 +14,6 @@
 			"type": "object",
 			"additionalProperties": false,
 			"required": [
-				"until",
 				"since"
 			],
 			"properties": {
@@ -30,8 +29,29 @@
 					"enum": [
 						"move"
 					]
+				},
+				"moved": {
+					"const": true
 				}
-			}
+			},
+			"oneOf": [
+				{
+					"required": [
+						"until"
+					],
+					"properties": {
+						"until": true
+					}
+				},
+				{
+					"required": [
+						"moved"
+					],
+					"properties": {
+						"moved": true
+					}
+				}
+			]
 		},
 		"running": {
 			"type": "object",
