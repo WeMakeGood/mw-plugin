@@ -17,7 +17,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 16;
+	const VERSION = 17;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -219,7 +219,7 @@ final class Schema {
   parts_more int unsigned NOT NULL DEFAULT 0,
   count int unsigned NOT NULL DEFAULT 1,
   action varchar(12) NOT NULL,
-  actor_type varchar(8) NOT NULL,
+  actor_type varchar(12) NOT NULL,
   actor varchar(64) NOT NULL DEFAULT '',
   login varchar(60) NOT NULL DEFAULT '',
   source varchar(191) NOT NULL DEFAULT '',

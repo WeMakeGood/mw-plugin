@@ -352,6 +352,7 @@
 					"enum": [
 						"person",
 						"agent",
+						"managedword",
 						"cron",
 						"queue",
 						"rest",
@@ -361,7 +362,7 @@
 				},
 				"actor": {
 					"type": "string",
-					"pattern": "^(person_[0-7][0-9A-HJKMNP-TV-Z]{25}|user:[1-9][0-9]{0,19})$"
+					"pattern": "^((person|run)_[0-7][0-9A-HJKMNP-TV-Z]{25}|user:[1-9][0-9]{0,19})$"
 				},
 				"login": {
 					"type": "string",

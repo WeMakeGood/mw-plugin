@@ -24,6 +24,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 	use Signing;
 
 	const PERSON = 'person_01JDX4A9R2T6Y8B3N5C7D1E0FG';
+	const RUN    = 'run_01JDX9C4M4N6P8Q0R2S4T6V8WX';
 	const PLUGIN = 'mw-test-tables';
 
 	/** @var int[] posts the test committed */
@@ -270,6 +271,27 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$drift = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
 		$this->assertSame( $e[0]['id'], $drift['history']['id'] ?? null, "drift.get gives the row's latest entry: the release's" );
 		$this->assertSame( $id, $this->entries( array( 'release' => $id ) )[0]['release'] );
+	}
+
+	public function test_a_release_by_an_agent_run_is_the_agents_and_one_by_no_one_is_managed_words(): void {
+		global $wpdb;
+		$this->link();
+		$who = array();
+		foreach ( array( 'run' => self::RUN, 'none' => null ) as $k => $by ) {
+			$post              = (int) wp_insert_post( array( 'post_title' => "Hours {$k}", 'post_status' => 'publish' ) );
+			$this->committed[] = $post;
+			$wpdb->query( 'COMMIT' );
+			$row = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
+			$id  = Ids::make( 'rel' );
+			$this->release( $id, array( 'rows' => array( array( 'n' => 1, 'table' => 'posts', 'key' => (string) $post, 'op' => 'update', 'expect' => $row['fingerprint'], 'values' => array( 'post_title' => "Hours {$k}, changed" ) ) ) ) );
+			$wpdb->query( 'COMMIT' );
+			$r = $this->send( 'release.apply', array( 'release' => $id ), $this->callers['staging']['key'], $this->callers['staging']['secret'], null, null, null, $by );
+			$this->assertSame( 200, $r->get_status(), (string) wp_json_encode( $r->get_data() ) );
+			$e         = $this->entries( array( 'release' => $id ) );
+			$who[ $k ] = array( $e[0]['actor_type'] ?? null, $e[0]['actor'] ?? null );
+		}
+		$this->assertSame( array( 'run' => array( 'agent', self::RUN ), 'none' => array( 'managedword', null ) ), $who );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/history.list.response', array( 'entries' => $this->entries() ) )['ok'] );
 	}
 
 	/** Calls an operation as Staging; returns its result, checked against its contract. */

@@ -19,7 +19,8 @@ final class Screen {
 
 	const WHO = array(
 		'person'  => 'Someone signed in, or a person at Managed Word',
-		'agent'   => "Managed Word's agent",
+		'agent'       => "Managed Word's agent",
+		'managedword' => 'Managed Word, automatically',
 		'cron'    => 'Scheduled task',
 		'queue'   => 'Background job',
 		'cli'     => 'WP-CLI',
@@ -160,6 +161,9 @@ final class Screen {
 		$actor = (string) ( $e['actor'] ?? '' );
 		if ( str_starts_with( $actor, 'person_' ) ) {
 			return "Managed Word ({$actor})";
+		}
+		if ( str_starts_with( $actor, 'run_' ) ) {
+			return "Managed Word's agent ({$actor})";
 		}
 		$label = 'person' === $e['actor_type'] ? '' : ( self::WHO[ $e['actor_type'] ] ?? $e['actor_type'] );
 		if ( str_starts_with( $actor, 'user:' ) ) {

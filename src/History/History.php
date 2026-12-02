@@ -174,11 +174,11 @@ final class History {
 
 	/**
 	 * A release or update applied: each change it made recorded, a page of changes at a time, with its ID, the person
-	 * behind it (or the agent), and the plugin as its source. A row as the object it belongs to (Entity::row), with the
+	 * behind it (Entry::ours), and the plugin as its source. A row as the object it belongs to (Entity::row), with the
 	 * columns that changed; a file or code folder as Entity names it. Changes not left applied aren't recorded.
 	 */
 	public static function record_release( Store $store, string $id, ?string $by ): void {
-		$who  = array( null === $by || '' === $by ? 'agent' : 'person', (string) $by, '', $id );
+		$who  = array_merge( Entry::ours( $by ), array( '', $id ) );
 		$from = 0;
 		do {
 			$page = $store->changes( $id, $from, self::CHANGES );

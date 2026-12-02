@@ -25,7 +25,21 @@ final class Entry {
 	const OWN = array( 'activate', 'deactivate' );
 
 	/** Who: the kinds of actor. */
-	const ACTORS = array( 'person', 'agent', 'cron', 'queue', 'rest', 'cli', 'visitor' );
+	const ACTORS = array( 'person', 'agent', 'managedword', 'cron', 'queue', 'rest', 'cli', 'visitor' );
+
+	/**
+	 * Who's behind a change made through Managed Word, from its request's by: a person (person_…), the agent (run_…,
+	 * the ID of its run), or no one (a scheduled update): [ actor_type, actor ].
+	 *
+	 * @return array{0: string, 1: string}
+	 */
+	public static function ours( ?string $by ): array {
+		$by = (string) $by;
+		if ( '' === $by ) {
+			return array( 'managedword', '' );
+		}
+		return array( str_starts_with( $by, 'run_' ) ? 'agent' : 'person', $by );
+	}
 
 	/** The action of two writes merged, $was first. */
 	public static function action( string $was, string $next ): string {

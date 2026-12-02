@@ -41,6 +41,7 @@
 			"enum": [
 				"person",
 				"agent",
+				"managedword",
 				"cron",
 				"queue",
 				"rest",

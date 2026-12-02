@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/request/v1",
 	"title": "request",
-	"description": "A signed request to the plugin: the operation, its arguments, the site it's for (absent only in site.link), when it was made (Unix seconds), a one-use value, and the person behind it if there is one. Signed by the key named in X-MW-Key.",
+	"description": "A signed request to the plugin: the operation, its arguments, the site it's for (absent only in site.link), when it was made (Unix seconds), a one-use value, and who is behind it, if anyone: a person (their person ID) or Managed Word's agent (the ID of its run). Signed by the key named in X-MW-Key.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -51,7 +51,7 @@
 		},
 		"by": {
 			"type": "string",
-			"pattern": "^person_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+			"pattern": "^(person|run)_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
 		}
 	}
 }

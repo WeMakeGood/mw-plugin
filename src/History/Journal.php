@@ -7,8 +7,9 @@
  *
  * Who (actor()), checked in this order:
  * - a change made through Managed Word: during a signed request (Request\Router), a release or an update applying, or
- *   an update's own requests (its pass through maintenance): the person sent with the request (person, their person
- *   ID), or Managed Word's agent when none was (agent); with the release's or update's ID;
+ *   an update's own requests (its pass through maintenance): who the request's by names (Entry::ours: a person, their
+ *   person ID; the agent, its run's ID), or managedword when it names no one (a scheduled update); with the release's
+ *   or update's ID;
  * - queue: Action Scheduler running an action; cron: WordPress's scheduled tasks; cli: WP-CLI;
  * - person: someone signed in to the site (their user ID and login, never their email);
  * - rest: the REST API or XML-RPC with no one signed in; visitor: anyone else.
@@ -81,8 +82,8 @@ final class Journal {
 	/* ------------------------------------------------------------------------------------------ who */
 
 	/**
-	 * From here on, until done(), changes are made through Managed Word: by the person sent with the request (or its
-	 * agent), in a release or update when one is named.
+	 * From here on, until done(), changes are made through Managed Word: by whoever the request's by names (or no one),
+	 * in a release or update when one is named.
 	 */
 	public static function through( ?string $by, ?string $release = null ): void {
 		self::flush(); // what came before is someone else's
@@ -108,8 +109,8 @@ final class Journal {
 	public static function actor(): array {
 		$ours = self::$context ?? self::update();
 		if ( null !== $ours ) {
-			$by = (string) ( $ours['by'] ?? '' );
-			return array( '' === $by ? 'agent' : 'person', $by, '', (string) ( $ours['release'] ?? '' ) );
+			[ $type, $actor ] = Entry::ours( $ours['by'] ?? null );
+			return array( $type, $actor, '', (string) ( $ours['release'] ?? '' ) );
 		}
 		[ $id, $login ] = self::user();
 		$user           = $id > 0 ? array( "user:{$id}", $login ) : array( '', '' );

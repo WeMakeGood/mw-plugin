@@ -32,6 +32,13 @@ final class HistoryTest extends TestCase {
 		$this->assertSame( 'deactivate', Entry::action( 'activate', 'deactivate' ) );
 	}
 
+	public function test_who_is_behind_a_change_made_through_managed_word(): void {
+		$this->assertSame( array( 'person', 'person_01JDX4A9R2T6Y8B3N5C7D1E0FG' ), Entry::ours( 'person_01JDX4A9R2T6Y8B3N5C7D1E0FG' ) );
+		$this->assertSame( array( 'agent', 'run_01JDX9C4M4N6P8Q0R2S4T6V8WX' ), Entry::ours( 'run_01JDX9C4M4N6P8Q0R2S4T6V8WX' ) );
+		$this->assertSame( array( 'managedword', '' ), Entry::ours( null ), 'a scheduled update: no one, and never the agent' );
+		$this->assertContains( 'managedword', Entry::ACTORS );
+	}
+
 	public function test_parts_are_kept_to_fifty_names_then_counted(): void {
 		$names = array_map( static fn( $i ) => "meta:field_{$i}", range( 1, 60 ) );
 		[ $parts, $more ] = Entry::parts( array(), 0, $names );
