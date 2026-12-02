@@ -53,6 +53,9 @@ final class Journal {
 
 	private static bool $registered = false;
 
+	/** Whether flush has registered itself once more, for writes made by later shutdown functions. */
+	private static bool $again = false;
+
 	/** @var ?array{by: ?string, release: ?string} a change made through Managed Word, while one is */
 	private static ?array $context = null;
 
@@ -336,6 +339,11 @@ final class Journal {
 				self::$profile['flush'] += hrtime( true ) - $t0;
 			}
 			return;
+		}
+		if ( self::$registered && ! self::$again ) {
+			// Once more at the very end: what shutdown functions registered after the first record write is caught too.
+			self::$again = true;
+			register_shutdown_function( array( self::class, 'flush' ) );
 		}
 		self::$writing = true;
 		$db            = null;

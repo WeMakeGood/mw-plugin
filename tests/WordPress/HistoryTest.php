@@ -350,6 +350,22 @@ final class HistoryTest extends \WP_UnitTestCase {
 
 	/* ------------------------------------------------------------------------------------------ what's recorded, and what isn't */
 
+	public function test_a_write_by_a_later_shutdown_function_is_caught(): void {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		exec( 'wp plugin is-active managedword 2>/dev/null', $o, $active );
+		if ( 0 !== $active ) {
+			exec( 'wp plugin activate managedword 2>&1' );
+		}
+		exec( 'wp eval ' . escapeshellarg( 'update_option( "mw_test_first", 1 ); register_shutdown_function( static function () { update_option( "mw_test_at_shutdown", 1 ); } );' ) . ' 2>&1', $out, $code );
+		if ( 0 !== $active ) {
+			exec( 'wp plugin deactivate managedword 2>&1' );
+		}
+		$this->assertSame( 0, $code, implode( "\n", $out ) );
+		$this->assertCount( 1, $this->of( 'option:mw_test_first' ) );
+		$this->assertCount( 1, $this->of( 'option:mw_test_at_shutdown' ), 'written by a shutdown function registered after the history\'s first' );
+	}
+
 	public function test_a_plugins_own_table_is_recorded_as_a_whole_with_the_plugin_as_its_code(): void {
 		global $wpdb;
 		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
