@@ -215,8 +215,9 @@ final class History {
 	 * plugin as its source, and the time it was applied. A row as the object it belongs to (Entity::row), with the
 	 * columns that changed; a file or code folder as Entity names it; changes not left applied aren't recorded. Changes
 	 * to one thing are one entry: gathered in memory (at most GATHER things at once, then written, only their IDs kept, and
-	 * a thing changed again after merged into its entry), all in one transaction on the history's own connection, many
-	 * rows to a statement, after removing any of its entries a stopped recording left; then the release is marked recorded (history_recorded). A recording that
+	 * a thing changed again after merged into its entry), on the history's own connection, READ COMMITTED, each
+	 * statement committed as it goes (many rows to a statement), after removing any of its entries a stopped recording
+	 * left; then the release is marked recorded (history_recorded). A recording that
 	 * stops is done again whole by recover().
 	 */
 	public static function record_release( Store $store, string $id, ?string $by ): void {
@@ -231,6 +232,10 @@ final class History {
 		[ $type, $actor ] = Entry::ours( $by );
 		$t                = Journal::table();
 		$db               = Journal::db();
+		// Each statement its own, reading only what's committed: no long transaction, and no range held that would keep
+		// a visitor's write waiting (the history's own records of the recording cover a stop part-way: history_recorded,
+		// and the redo, which removes what a stopped recording left and records it all again).
+		$db->q( 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED' );
 		$map              = array(); // entity => what its changes wrote, not yet written
 		$written          = array(); // entity => its entry's ID, once written (a few bytes each, however large the release)
 		$late             = array(); // entity => what it wrote after its entry was written
@@ -251,9 +256,8 @@ final class History {
 			$map = array();
 		};
 		try {
-			$db->begin();
-			do_action( 'mw_history_recording', $id ); // (tests: a recording that fails)
 			$db->q( "DELETE FROM `{$t}` WHERE release_id = " . $db->str( $id ) . " AND source = 'plugin:managedword'" ); // what a stopped recording left
+			do_action( 'mw_history_recording', $id ); // (tests: a recording that fails, or a visitor's write meanwhile)
 			$from = 0;
 			do {
 				$page = $store->changes( $id, $from, self::CHANGES );
@@ -284,9 +288,7 @@ final class History {
 				$merged = Entry::merge( array( 'first_at' => $at, 'at' => $at, 'count' => (int) $was['count'], 'parts' => is_array( $parts ) ? $parts : array(), 'more' => (int) $was['parts_more'], 'action' => (string) $was['action'] ), $e );
 				$db->q( "UPDATE `{$t}` SET count = " . (int) $merged['count'] . ', parts = ' . $db->str( (string) wp_json_encode( $merged['parts'] ) ) . ', cols = ' . Journal::cols( $merged['parts'] ) . ', parts_more = ' . (int) $merged['more'] . ', action = ' . $db->str( $merged['action'] ) . ' WHERE entry = ' . $db->str( $written[ $entity ] ) );
 			}
-			$db->commit();
 		} catch ( \Throwable $e ) {
-			$db->rollback();
 			if ( $tries >= self::TRIES ) {
 				self::gave_up( $db, $id, $e );
 			}

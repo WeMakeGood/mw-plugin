@@ -60,8 +60,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   to an entry begun within ten minutes (`Entry`), found by one lookup, each join an atomic merge (written only while
   the entry's count is as read; read again and merged again otherwise). History is read on its own connection too. Values are never recorded. Releases and
   updates write through their own connection, unseen by the hooks: each records its applied changes itself
-  (`History::record_release`, with `by_person` from its record, at its applied time, in one transaction on the
-  history's connection, then `history_recorded` on its record; the daily cron's `History::recover` records again whole
+  (`History::record_release`, with `by_person` from its record, at its applied time, on the history's connection,
+  READ COMMITTED, each statement committed as it goes (no long transaction, nothing held that would keep a visitor's
+  write waiting), then `history_recorded` on its record; the daily cron's `History::recover` records again whole
   any applied release whose recording stopped, three
   tries in all, then gives it up and says so: an entry `history`, part `not_recorded`, and the history's problem); an update rolled back has its entries removed.
   A write to WordPress's own tables made around its functions (a plugin's own SQL through `$wpdb`, WP-CLI's

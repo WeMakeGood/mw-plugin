@@ -611,6 +611,31 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$c->close();
 	}
 
+	public function test_a_visitors_write_during_a_release_recording_is_never_kept_waiting(): void {
+		$id    = Ids::make( 'rel' ); // the first release on an empty history
+		$db    = \ManagedWord\Plugin\Release\Db::open();
+		$store = new \ManagedWord\Plugin\Release\Store( $db, $GLOBALS['wpdb']->prefix );
+		$db->q( 'INSERT INTO `' . $store->list_table() . "` (release_id, owner_key, state, manifest, manifest_hash, units, created, finished) VALUES ('{$id}', 'key_test', 'applied', '', '" . str_repeat( '0', 64 ) . "', '[]', UTC_TIMESTAMP(), UTC_TIMESTAMP())" );
+		$db->q( 'INSERT INTO `' . $store->changes_table() . "` (release_id, n, kind, target, before_value, after_value, state) VALUES ('{$id}', 1, 'row', 'options:999999', '{\"fingerprint\":\"" . str_repeat( 'a', 32 ) . "\",\"values\":{\"option_name\":\"mw_test_rel\"}}', '{\"fingerprint\":\"" . str_repeat( 'b', 32 ) . "\",\"values\":{\"option_name\":\"mw_test_rel\"}}', 'applied')" );
+		$took = null;
+		add_action( 'mw_history_recording', static function () use ( &$took ): void {
+			update_option( 'mw_test_visitor_meanwhile', 1 ); // a visitor's request ending while the recording goes on
+			$t = microtime( true );
+			Journal::flush();
+			$took = microtime( true ) - $t;
+		} );
+		try {
+			History::record_release( $store, $id, null );
+		} finally {
+			$db->q( 'DELETE FROM `' . $store->changes_table() . "` WHERE release_id = '{$id}'" );
+			$db->q( 'DELETE FROM `' . $store->list_table() . "` WHERE release_id = '{$id}'" );
+			$db->close();
+		}
+		$this->assertLessThan( 2.0, $took, 'not kept waiting by the recording' );
+		$this->assertCount( 1, $this->of( 'option:mw_test_visitor_meanwhile' ) );
+		$this->assertCount( 1, $this->of( 'option:mw_test_rel' ) );
+	}
+
 	public function test_a_release_by_an_agent_run_is_the_agents_and_one_by_no_one_is_managed_words(): void {
 		global $wpdb;
 		$this->link();
