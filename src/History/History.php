@@ -377,10 +377,9 @@ final class History {
 		$batches = 0;
 		try {
 			self::read( static function ( Db $db ) use ( $cut, $cap, &$removed, &$batches ): void {
-				$upto = (int) $db->one( self::prune_upto_sql( $cut ) );
-				while ( $upto > 0 && $batches < self::BATCHES ) {
+				while ( $batches < self::BATCHES ) {
 					++$batches;
-					$n        = $db->q( self::prune_sql( $upto ) );
+					$n        = $db->q( self::prune_sql( $cut ) );
 					$removed += $n;
 					if ( $n < self::BATCH ) {
 						break;
@@ -414,21 +413,12 @@ final class History {
 	}
 
 	/**
-	 * The newest entry begun before a cut-off, read by the first_at index: entries are begun in id order, so everything
-	 * up to it is older. (An entry spans at most ten minutes from its first write, so one begun just before the cut-off
-	 * may have been written to just after it: it goes with the rest.)
+	 * A batch of the entries begun before a cut-off, by the first_at index (never by id: a recording redone, or a request
+	 * written late, makes old entries with new ids). An entry spans at most ten minutes from its first write, so one
+	 * begun just before the cut-off may have been written to just after it: it goes with the rest.
 	 */
-	public static function prune_upto_sql( string $cut ): string {
-		return 'SELECT MAX(id) FROM `' . Journal::table() . "` WHERE first_at < '" . preg_replace( '/[^0-9: .-]/', '', $cut ) . "'";
-	}
-
-	public static function prune_upto( string $cut ): int {
-		return (int) self::read( static fn( Db $db ) => $db->one( self::prune_upto_sql( $cut ) ) );
-	}
-
-	/** A batch of the oldest entries up to an id, by the primary key: only those rows are held, never the table's tail. */
-	public static function prune_sql( int $upto ): string {
-		return 'DELETE FROM `' . Journal::table() . '` WHERE id <= ' . $upto . ' ORDER BY id LIMIT ' . self::BATCH;
+	public static function prune_sql( string $cut ): string {
+		return 'DELETE FROM `' . Journal::table() . "` WHERE first_at < '" . preg_replace( '/[^0-9: .-]/', '', $cut ) . "' ORDER BY first_at LIMIT " . self::BATCH;
 	}
 
 	/**

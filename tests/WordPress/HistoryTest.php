@@ -686,14 +686,29 @@ final class HistoryTest extends \WP_UnitTestCase {
 		}
 	}
 
-	public function test_pruning_reads_its_cut_off_by_an_index_and_deletes_by_the_primary_key(): void {
+	public function test_pruning_goes_by_when_entries_began_never_by_their_ids(): void {
+		update_option( 'mw_test_recent', 1 ); // recent, with a lower id than what follows
+		Journal::flush();
+		// A release applied 91 days ago, recorded only now (a recording redone): old entries with the newest ids.
+		$id    = Ids::make( 'rel' );
+		$db    = \ManagedWord\Plugin\Release\Db::open();
+		$store = new \ManagedWord\Plugin\Release\Store( $db, $GLOBALS['wpdb']->prefix );
+		$old   = gmdate( 'Y-m-d H:i:s', time() - 91 * DAY_IN_SECONDS );
+		$db->q( 'INSERT INTO `' . $store->list_table() . "` (release_id, owner_key, state, manifest, manifest_hash, units, created, finished) VALUES ('{$id}', 'key_test', 'applied', '', '" . str_repeat( '0', 64 ) . "', '[]', '{$old}', '{$old}')" );
+		$db->q( 'INSERT INTO `' . $store->changes_table() . "` (release_id, n, kind, target, before_value, after_value, state) VALUES ('{$id}', 1, 'row', 'options:999999', '{\"fingerprint\":\"" . str_repeat( 'a', 32 ) . "\",\"values\":{\"option_name\":\"mw_test_old\"}}', '{\"fingerprint\":\"" . str_repeat( 'b', 32 ) . "\",\"values\":{\"option_name\":\"mw_test_old\"}}', 'applied')" );
+		History::record_release( $store, $id, null );
+		$db->q( 'DELETE FROM `' . $store->changes_table() . "` WHERE release_id = '{$id}'" );
+		$db->q( 'DELETE FROM `' . $store->list_table() . "` WHERE release_id = '{$id}'" );
+		$db->close();
+		$this->assertSame( 1, History::prune() );
+		$left = array_column( $this->entries(), 'entity' );
+		$this->assertContains( 'option:mw_test_recent', $left, 'what was written recently stays, whatever its id' );
+		$this->assertNotContains( 'option:mw_test_old', $left );
+	}
+
+	public function test_pruning_reads_by_the_first_at_index(): void {
 		global $wpdb;
-		$old = Entry::now( microtime( true ) - 91 * DAY_IN_SECONDS );
-		$wpdb->insert( Journal::table(), array( 'entry' => Ids::make( 'hist' ), 'first_at' => $old, 'at' => $old, 'kind' => 'option', 'entity' => 'option:old', 'parts' => '[]', 'action' => 'update', 'actor_type' => 'cron', 'source' => 'wordpress' ) );
-		$wpdb->query( 'COMMIT' );
-		$upto = History::prune_upto( gmdate( 'Y-m-d H:i:s', time() - History::KEEP_DAYS * DAY_IN_SECONDS ) );
-		$this->assertSame( (int) $wpdb->insert_id, $upto, 'the newest entry begun before the cut-off' );
-		foreach ( array( History::prune_upto_sql( gmdate( 'Y-m-d H:i:s' ) ), History::prune_sql( $upto ) ) as $sql ) {
+		foreach ( array( History::prune_sql( gmdate( 'Y-m-d H:i:s' ) ) ) as $sql ) {
 			$plan = $wpdb->get_results( 'EXPLAIN ' . $sql, ARRAY_A );
 			$this->assertNotEmpty( $plan, $sql );
 			$this->assertNotSame( 'ALL', $plan[0]['type'], "never a scan of the whole table: {$sql} " . wp_json_encode( $plan ) );
