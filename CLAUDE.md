@@ -137,7 +137,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   backup has a folder, and runs the update's `RestorePoint::preflight` (no trigger, trial creates) and `fits` (the dump's
   longest statement within `max_allowed_packet`), all before maintenance; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
   `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
-  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in, and live's `home` and `siteurl`: a restore never changes the site's address, so the link still matches); a failure up to
+  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in, and live's `home` and `siteurl` written into the backup's own rows, their `option_id`s kept: a restore never changes the site's address, so the link still matches); a failure up to
   the swap changes nothing and leaves the restore created with code and why. The lease is renewed (forced) immediately before the marker and the RENAME, and the loader ticks every 20 statements
   and every 2 s of wall time. Just before the RENAME, `mw_restore_swapped` (the restore's ID and what the swap leaves to repair) is written into
   the loaded options table, so the swap and its record are one act: a crash between them is read from live's options on

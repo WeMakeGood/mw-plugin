@@ -481,8 +481,11 @@ final class RestorePoint {
 		if ( null !== $this->file ) {
 			// A restore never changes the site's address (a backup made at another one, or before a domain change): live's
 			// home and siteurl are kept, so the link still matches and the site still answers at its address.
-			$q( "DELETE FROM {$loaded} WHERE option_name IN ('home', 'siteurl')" );
-			$q( "INSERT INTO {$loaded} (option_name, option_value, autoload) SELECT option_name, option_value, autoload FROM " . Sql::name( $options ) . " WHERE option_name IN ('home', 'siteurl')" );
+			// In the backup's own rows, updated in place (their option_id stays the backup's, so whatever is keyed by it,
+			// a pull's fingerprints among them, stays stable); a row only when the backup has none.
+			$live = Sql::name( $options );
+			$q( "UPDATE {$loaded} AS b JOIN {$live} AS l ON l.option_name = b.option_name SET b.option_value = l.option_value WHERE b.option_name IN ('home', 'siteurl')" );
+			$q( "INSERT INTO {$loaded} (option_name, option_value, autoload) SELECT l.option_name, l.option_value, l.autoload FROM {$live} AS l WHERE l.option_name IN ('home', 'siteurl') AND l.option_name NOT IN (SELECT option_name FROM (SELECT option_name FROM {$loaded} WHERE option_name IN ('home', 'siteurl')) AS had)" );
 		}
 		$pairs = array();
 		$old   = array();

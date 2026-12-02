@@ -319,6 +319,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$home    = (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'" );
 		$siteurl = (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'siteurl'" );
 		$wpdb->query( "UPDATE {$wpdb->options} SET option_value = 'http://old-address.example' WHERE option_name IN ('home', 'siteurl')" );
+		$ids = $wpdb->get_results( "SELECT option_name, option_id FROM {$wpdb->options} WHERE option_name IN ('home', 'siteurl') ORDER BY option_name", ARRAY_A );
 		try {
 			$backup = $this->backup(); // the backup holds another address (a copy made elsewhere, a domain since changed)
 		} finally {
@@ -331,6 +332,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		[ , $done ] = $r->apply( $id );
 		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
 		$this->assertSame( array( $home, $siteurl ), array( (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'" ), (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'siteurl'" ) ), 'live\'s address is kept' );
+		$this->assertSame( $ids, $wpdb->get_results( "SELECT option_name, option_id FROM {$wpdb->options} WHERE option_name IN ('home', 'siteurl') ORDER BY option_name", ARRAY_A ), 'in the backup\'s own rows: their IDs are the backup\'s' );
 		wp_cache_flush();
 		[ $status, $site ] = $this->call( 'care', 'site.get', array() );
 		$this->assertSame( array( 200, false ), array( $status, $site['result']['home_changed'] ?? null ), wp_json_encode( $site ) );
