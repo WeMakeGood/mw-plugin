@@ -445,6 +445,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->committed[] = $post;
 		$this->link();
 		$wpdb->query( 'COMMIT' );
+		Journal::flush(); // the post was made in an earlier request
 		$row  = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
 		$id   = Ids::make( 'rel' );
 		$this->release( $id, array( 'rows' => array( array( 'n' => 1, 'table' => 'posts', 'key' => (string) $post, 'op' => 'update', 'expect' => $row['fingerprint'], 'values' => array( 'post_title' => 'Our winter hours' ) ) ) ) );
@@ -458,6 +459,43 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$drift = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
 		$this->assertSame( $e[0]['id'], $drift['history']['id'] ?? null, "drift.get gives the row's latest entry: the release's" );
 		$this->assertSame( $id, $this->entries( array( 'release' => $id ) )[0]['release'] );
+	}
+
+	public function test_a_release_is_recorded_once_at_its_applied_time_and_again_whole_after_a_crash(): void {
+		global $wpdb;
+		$this->link();
+		$posts = array();
+		$rows  = array();
+		foreach ( array( 1, 2, 3 ) as $n ) {
+			$posts[ $n ]       = (int) wp_insert_post( array( 'post_title' => "Hours {$n}", 'post_status' => 'publish' ) );
+			$this->committed[] = $posts[ $n ];
+		}
+		$wpdb->query( 'COMMIT' );
+		foreach ( $posts as $n => $post ) {
+			$row    = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
+			$rows[] = array( 'n' => $n, 'table' => 'posts', 'key' => (string) $post, 'op' => 'update', 'expect' => $row['fingerprint'], 'values' => array( 'post_title' => "Hours {$n}, changed" ) );
+		}
+		$id = Ids::make( 'rel' );
+		$this->release( $id, array( 'rows' => $rows ) );
+		$wpdb->query( 'COMMIT' );
+		$r = $this->send( 'release.apply', array( 'release' => $id ), $this->callers['staging']['key'], $this->callers['staging']['secret'], null, null, null, self::PERSON );
+		$this->assertSame( 200, $r->get_status() );
+		$c        = $this->db();
+		$record   = $c->query( "SELECT finished, history_recorded FROM {$wpdb->prefix}mw_release_list WHERE release_id = '{$id}'" )->fetch_assoc();
+		$entries  = $this->entries( array( 'release' => $id ) );
+		$this->assertNotNull( $record['history_recorded'] ?? null, 'the release says its history is recorded' );
+		$this->assertCount( 3, $entries );
+		$this->assertSame( array( Entry::iso( (string) $record['finished'] ) ), array_values( array_unique( array_column( $entries, 'first_at' ) ) ), 'each at the time the release was applied' );
+		// A crash part-way through recording: one entry written, and the release not marked.
+		$c->query( 'DELETE FROM ' . Journal::table() . " WHERE release_id = '{$id}' AND entity <> 'post:{$posts[1]}'" );
+		$c->query( "UPDATE {$wpdb->prefix}mw_release_list SET history_recorded = NULL WHERE release_id = '{$id}'" );
+		$c->close();
+		History::recover();
+		$again = $this->entries( array( 'release' => $id ) );
+		$this->assertSame( array_column( $entries, 'entity' ), array_column( $again, 'entity' ), 'recorded again whole, nothing twice' );
+		$c = $this->db();
+		$this->assertNotNull( $c->query( "SELECT history_recorded FROM {$wpdb->prefix}mw_release_list WHERE release_id = '{$id}'" )->fetch_row()[0] );
+		$c->close();
 	}
 
 	public function test_a_release_by_an_agent_run_is_the_agents_and_one_by_no_one_is_managed_words(): void {
@@ -488,6 +526,9 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$got = json_decode( (string) end( $out ), true );
 		$this->assertSame( array( 63360, 1320, 63360 ), array( $got['changes'] ?? null, $got['entries'] ?? null, $got['writes_counted'] ?? null ) );
 		$this->assertLessThan( 128, $got['peak_mb'] );
+		$out = array();
+		exec( 'php -d memory_limit=128M "$(command -v wp)" eval-file ' . escapeshellarg( dirname( __DIR__ ) . '/Measure/history-release.php' ) . ' 24000 1 8000 2>&1', $out, $code );
+		$this->assertSame( 0, $code, 'things changed again after their entries were written (more than are held at once) are merged into them: ' . implode( "\n", $out ) );
 	}
 
 	/** Calls an operation as Staging; returns its result, checked against its contract. */

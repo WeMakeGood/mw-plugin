@@ -3,7 +3,7 @@
  * Recording a large release in the site's history, within a site's memory: run under PHP's limit of a small host,
  *   php -d memory_limit=128M "$(command -v wp)" eval-file tests/Measure/history-release.php [changes] [per post]
  * It writes a release's change records straight into the plugin's tables (postmeta rows over posts, 48 to a post unless told how many, with
- * values as a release keeps them), records them as History::record_release does once a release is applied, and prints
+ * values as a release keeps them; or, given a third argument, round that many posts again and again), records them as History::record_release does once a release is applied, and prints
  * JSON: the changes, the entries made, the seconds it took, and PHP's peak memory against its limit. Everything it
  * wrote is removed after. Exits non-zero if the entries aren't all there.
  */
@@ -25,11 +25,13 @@ $store   = new Store( $db, $wpdb->prefix );
 $table   = $store->changes_table();
 $value   = str_repeat( 'v', 200 );
 $posts   = intdiv( $changes + $per - 1, $per );
+$cycle   = (int) ( $args[2] ?? 0 ); // when given: the changes go round this many posts, again and again
 try {
+	$db->q( 'INSERT INTO `' . $store->list_table() . '` (release_id, owner_key, state, manifest, manifest_hash, units, created, finished) VALUES (' . $db->str( $id ) . ", 'key_measure', 'applied', '', '" . str_repeat( '0', 64 ) . "', '[]', UTC_TIMESTAMP(), UTC_TIMESTAMP())" );
 	$rows = array();
 	for ( $n = 1; $n <= $changes; $n++ ) {
-		$post   = 1000000 + intdiv( $n - 1, $per );
-		$key    = 'field_' . ( ( $n - 1 ) % $per );
+		$post   = 1000000 + ( $cycle > 0 ? ( $n - 1 ) % $cycle : intdiv( $n - 1, $per ) );
+		$key    = 'field_' . ( $cycle > 0 ? intdiv( $n - 1, $cycle ) % 50 : ( $n - 1 ) % $per );
 		$vals   = array( 'meta_id' => (string) ( 5000000 + $n ), 'post_id' => (string) $post, 'meta_key' => $key );
 		$before = wp_json_encode( array( 'fingerprint' => str_repeat( 'a', 32 ), 'values' => $vals + array( 'meta_value' => "old {$value}" ) ) );
 		$after  = wp_json_encode( array( 'fingerprint' => str_repeat( 'b', 32 ), 'values' => $vals + array( 'meta_value' => "new {$value}" ) ) );
@@ -52,9 +54,11 @@ try {
 	$secs    = microtime( true ) - $t;
 	$entries = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM `' . Journal::table() . '` WHERE release_id = %s', $id ) );
 	$counted = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT SUM(count) FROM `' . Journal::table() . '` WHERE release_id = %s', $id ) );
+	$posts   = $cycle > 0 ? min( $cycle, $changes ) : $posts;
 	$out     = array( 'changes' => $changes, 'posts' => $posts, 'entries' => $entries, 'writes_counted' => $counted, 'seconds' => round( $secs, 1 ), 'memory_at_start_mb' => round( $base / 1048576, 1 ), 'peak_mb' => round( memory_get_peak_usage() / 1048576, 1 ), 'memory_limit' => ini_get( 'memory_limit' ) );
 } finally {
 	$db->q( "DELETE FROM `{$table}` WHERE release_id = " . $db->str( $id ) );
+	$db->q( 'DELETE FROM `' . $store->list_table() . '` WHERE release_id = ' . $db->str( $id ) );
 	$db->close();
 	$wpdb->query( $wpdb->prepare( 'DELETE FROM `' . Journal::table() . '` WHERE release_id = %s', $id ) );
 }

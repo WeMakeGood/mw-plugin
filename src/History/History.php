@@ -43,6 +43,9 @@ final class History {
 	/** Changes of a release read at a time when it's recorded. */
 	const CHANGES = 50;
 
+	/** Things a release changed held in memory at once while it's recorded; then written, and only their IDs kept. */
+	const GATHER = 5000;
+
 	/** The columns an entry is read with. */
 	const COLUMNS = 'id, entry, first_at, `at`, count, entity, parts, parts_more, action, actor_type, actor, login, source, release_id';
 
@@ -51,6 +54,7 @@ final class History {
 		Hooks::register();
 		Screen::register();
 		add_action( self::CRON, array( self::class, 'prune' ) );
+		add_action( self::CRON, array( self::class, 'recover' ) );
 		add_action( self::AGAIN, array( self::class, 'prune' ) );
 		add_action( 'init', static function (): void {
 			if ( ! wp_next_scheduled( self::CRON ) ) {
@@ -207,49 +211,133 @@ final class History {
 	/* ------------------------------------------------------------------------------------------ releases */
 
 	/**
-	 * A release or update applied: each change it made recorded, a page of changes at a time, with its ID, the person
-	 * behind it (Entry::ours), and the plugin as its source. A row as the object it belongs to (Entity::row), with the
-	 * columns that changed; a file or code folder as Entity names it. Changes not left applied aren't recorded.
+	 * A release or update applied: each change it made recorded, with its ID, the person behind it (Entry::ours), the
+	 * plugin as its source, and the time it was applied. A row as the object it belongs to (Entity::row), with the
+	 * columns that changed; a file or code folder as Entity names it; changes not left applied aren't recorded. Changes
+	 * to one thing are one entry: gathered in memory (at most GATHER things at once, then written, only their IDs kept, and
+	 * a thing changed again after merged into its entry), all in one transaction on the history's own connection, many
+	 * rows to a statement, after removing any of its entries a stopped recording left; then the release is marked recorded (history_recorded). A recording that
+	 * stops is done again whole by recover().
 	 */
 	public static function record_release( Store $store, string $id, ?string $by ): void {
-		$who  = array_merge( Entry::ours( $by ), array( '', $id ) );
-		$from = 0;
-		do {
-			$page = $store->changes( $id, $from, self::CHANGES );
-			foreach ( $page as $n => $c ) {
-				$from = $n + 1;
-				if ( Journal::held() >= Journal::CAP - 1 ) {
-					Journal::flush(); // a release's own changes are never dropped: written as they fill a request's share
-				}
-				if ( 'applied' !== $c['state'] ) {
-					continue;
-				}
-				$before = is_array( $c['before'] ) ? $c['before'] : array();
-				$after  = is_array( $c['after'] ) ? $c['after'] : array();
-				$action = ! empty( $before['absent'] ) ? 'insert' : ( ! empty( $after['absent'] ) ? 'delete' : 'update' );
-				if ( 'row' === $c['kind'] ) {
-					[ $table, $key ] = array_pad( explode( ':', (string) $c['target'], 2 ), 2, '' );
-					$bv              = (array) ( $before['values'] ?? array() );
-					$av              = (array) ( $after['values'] ?? array() );
-					$named           = Entity::row( $table, $key, $av ?: $bv );
-					if ( null === $named ) {
-						$named = array( Entity::fit( "table:{$table}" ), null );
-					}
-					$parts = self::row_parts( $table, $named[1], $bv, $av );
-					// A meta row, an option, a term relationship: one part of its object, which is updated, not made.
-					$act = null !== $named[1] && 'columns' !== $named[1] ? 'update' : $action;
-					Journal::record( $named[0], $act, $parts, 'plugin:managedword', $who );
-				} elseif ( 'file' === $c['kind'] ) {
-					[ $entity, $part ] = Entity::file( (string) $c['target'] );
-					$code              = ! str_starts_with( $entity, 'file:' );
-					Journal::record( $entity, $code ? 'update' : ( ! empty( $before['folder'] ) ? 'delete' : $action ), null === $part ? array() : array( $part ), 'plugin:managedword', $who );
-				} else {
-					[ $entity, $part ] = Entity::code( (string) $c['target'] );
-					Journal::record( $entity, null === $part ? $action : 'update', null === $part ? array() : array( $part ), 'plugin:managedword', $who );
+		$r = $store->release( $id );
+		if ( null === $r ) {
+			return;
+		}
+		$at               = null === $r['finished'] ? Entry::now() : substr( (string) $r['finished'], 0, 19 ) . '.000000';
+		[ $type, $actor ] = Entry::ours( $by );
+		$t                = Journal::table();
+		$db               = Journal::db();
+		$map              = array(); // entity => what its changes wrote, not yet written
+		$written          = array(); // entity => its entry's ID, once written (a few bytes each, however large the release)
+		$late             = array(); // entity => what it wrote after its entry was written
+		$write            = function () use ( &$map, &$written, $db, $at, $type, $actor, $id ): void {
+			$rows = array();
+			foreach ( $map as $entity => $e ) {
+				$entry              = \ManagedWord\Plugin\Ids::make( 'hist', (int) floor( Entry::seconds( $at ) * 1000 ) );
+				$written[ $entity ] = $entry;
+				$rows[]             = '(' . implode( ',', array( $db->str( $entry ), $db->str( $at ), $db->str( $at ), $db->str( Entity::kind( (string) $entity ) ), $db->str( (string) $entity ), $db->str( (string) wp_json_encode( $e['parts'] ) ), (string) Journal::cols( $e['parts'] ), (string) (int) $e['more'], (string) (int) $e['count'], $db->str( (string) $e['action'] ), $db->str( $type ), $db->str( $actor ), "'plugin:managedword'", $db->str( $id ) ) ) . ')';
+				if ( count( $rows ) >= Journal::ROWS ) {
+					self::insert( $db, $rows );
+					$rows = array();
 				}
 			}
-		} while ( count( $page ) === self::CHANGES );
-		Journal::flush();
+			if ( $rows ) {
+				self::insert( $db, $rows );
+			}
+			$map = array();
+		};
+		try {
+			$db->begin();
+			$db->q( "DELETE FROM `{$t}` WHERE release_id = " . $db->str( $id ) . " AND source = 'plugin:managedword'" ); // what a stopped recording left
+			$from = 0;
+			do {
+				$page = $store->changes( $id, $from, self::CHANGES );
+				foreach ( $page as $n => $c ) {
+					$from = $n + 1;
+					$what = 'applied' === $c['state'] ? self::change( $c ) : null;
+					if ( null === $what ) {
+						continue;
+					}
+					[ $entity, $action, $parts ] = $what;
+					$e                           = array( 'first_at' => $at, 'at' => $at, 'count' => 1, 'more' => 0, 'action' => $action );
+					[ $e['parts'], $e['more'] ]  = Entry::parts( array(), 0, $parts );
+					if ( isset( $written[ $entity ] ) ) {
+						$late[ $entity ] = isset( $late[ $entity ] ) ? Entry::merge( $late[ $entity ], $e ) : $e;
+					} else {
+						$map[ $entity ] = isset( $map[ $entity ] ) ? Entry::merge( $map[ $entity ], $e ) : $e;
+						if ( count( $map ) >= self::GATHER ) {
+							$write();
+						}
+					}
+				}
+			} while ( count( $page ) === self::CHANGES );
+			$write();
+			foreach ( $late as $entity => $e ) { // a thing changed again after its entry was written: merged into it
+				$was    = $db->all( "SELECT count, parts, parts_more, action FROM `{$t}` WHERE entry = " . $db->str( $written[ $entity ] ) )[0];
+				$parts  = json_decode( (string) $was['parts'], true );
+				$merged = Entry::merge( array( 'first_at' => $at, 'at' => $at, 'count' => (int) $was['count'], 'parts' => is_array( $parts ) ? $parts : array(), 'more' => (int) $was['parts_more'], 'action' => (string) $was['action'] ), $e );
+				$db->q( "UPDATE `{$t}` SET count = " . (int) $merged['count'] . ', parts = ' . $db->str( (string) wp_json_encode( $merged['parts'] ) ) . ', cols = ' . Journal::cols( $merged['parts'] ) . ', parts_more = ' . (int) $merged['more'] . ', action = ' . $db->str( $merged['action'] ) . ' WHERE entry = ' . $db->str( $written[ $entity ] ) );
+			}
+			$db->commit();
+		} catch ( \Throwable $e ) {
+			$db->rollback();
+			throw $e;
+		} finally {
+			$db->close();
+		}
+		$store->set( $id, array( 'history_recorded' => gmdate( 'Y-m-d H:i:s' ) ) );
+	}
+
+	private static function insert( Db $db, array $rows ): void {
+		$db->q( 'INSERT INTO `' . Journal::table() . '` (entry, first_at, `at`, kind, entity, parts, cols, parts_more, count, action, actor_type, actor, source, release_id) VALUES ' . implode( ',', $rows ) );
+	}
+
+	/**
+	 * One applied change of a release as the history names it: [ entity, action, parts ], or null.
+	 *
+	 * @return ?array{0: string, 1: string, 2: string[]}
+	 */
+	private static function change( array $c ): ?array {
+		$before = is_array( $c['before'] ) ? $c['before'] : array();
+		$after  = is_array( $c['after'] ) ? $c['after'] : array();
+		$action = ! empty( $before['absent'] ) ? 'insert' : ( ! empty( $after['absent'] ) ? 'delete' : 'update' );
+		if ( 'row' === $c['kind'] ) {
+			[ $table, $key ] = array_pad( explode( ':', (string) $c['target'], 2 ), 2, '' );
+			$bv              = (array) ( $before['values'] ?? array() );
+			$av              = (array) ( $after['values'] ?? array() );
+			$named           = Entity::row( $table, $key, $av ?: $bv ) ?? array( Entity::fit( "table:{$table}" ), null );
+			// A meta row, an option, a term relationship: one part of its object, which is updated, not made.
+			return array( $named[0], null !== $named[1] && 'columns' !== $named[1] ? 'update' : $action, self::row_parts( $table, $named[1], $bv, $av ) );
+		}
+		if ( 'file' === $c['kind'] ) {
+			[ $entity, $part ] = Entity::file( (string) $c['target'] );
+			$code              = ! str_starts_with( $entity, 'file:' );
+			return array( $entity, $code ? 'update' : ( ! empty( $before['folder'] ) ? 'delete' : $action ), null === $part ? array() : array( $part ) );
+		}
+		[ $entity, $part ] = Entity::code( (string) $c['target'] );
+		return array( $entity, null === $part ? $action : 'update', null === $part ? array() : array( $part ) );
+	}
+
+	/** Releases applied whose recording stopped (a process that died part-way): recorded again whole, a few a run. */
+	public static function recover(): int {
+		$done = 0;
+		try {
+			$db    = \ManagedWord\Plugin\Release\Db::open();
+			$store = new Store( $db, $GLOBALS['wpdb']->prefix );
+			try {
+				$cut = gmdate( 'Y-m-d H:i:s', time() - self::KEEP_DAYS * DAY_IN_SECONDS );
+				foreach ( $db->all( 'SELECT release_id, by_person FROM `' . $store->list_table() . "` WHERE state = 'applied' AND history_recorded IS NULL AND finished >= " . $db->str( $cut ) . ' ORDER BY finished LIMIT 5' ) as $r ) {
+					self::record_release( $store, (string) $r['release_id'], null === $r['by_person'] ? null : (string) $r['by_person'] );
+					++$done;
+				}
+			} finally {
+				$db->close();
+			}
+		} catch ( \Throwable $e ) {
+			Journal::problem( "A release's changes couldn't be recorded in the site's history: " . $e->getMessage() );
+		}
+		return $done;
 	}
 
 	/** What a release's row change wrote: the columns of an object's row that differ, or its part of the object. */

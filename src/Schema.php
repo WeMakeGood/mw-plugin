@@ -9,7 +9,8 @@
  *   row per change; and the IDs set aside for them (Release\Store). InnoDB, always: a release's plan and its rows are
  *   written in one transaction. An update is a release of kind update: its items and checks, how far it got (step),
  *   its pass's SHA-256 while it's in maintenance, its outcome and its checks' answers are kept on its row; and the
- *   person behind a release or an update (by_person, from the request that applied it);
+ *   person behind a release or an update (by_person, from the request that applied it) and when its changes were
+ *   recorded in the site's history (history_recorded);
  * - {prefix}mw_journal: the site's history (History\Journal), one row per entry.
  */
 
@@ -17,7 +18,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 19;
+	const VERSION = 20;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -34,7 +35,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person', 'history_recorded' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
@@ -164,6 +165,7 @@ final class Schema {
   resolution text NULL,
   restored_names longtext NULL,
   by_person varchar(40) NULL,
+  history_recorded datetime NULL,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );
