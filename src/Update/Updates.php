@@ -109,6 +109,8 @@ final class Updates {
 	 */
 	public static function recover( string $id, Db $db, Store $store, array $r, Lease $lease, string $holder ): string {
 		global $wpdb;
+		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- a restore takes as long as it takes
+		ignore_user_abort( true ); // the visitor whose request it runs in may leave: the rollback doesn't stop part-way
 		return ( new Run( $id, $db, $store, new Rows( $db, $wpdb->prefix ), $r, $lease, $holder ) )->recover();
 	}
 }
