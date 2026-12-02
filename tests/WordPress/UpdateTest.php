@@ -1002,6 +1002,30 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$point->remove();
 	}
 
+	public function test_a_restore_that_loses_its_lease_leaves_its_tables_to_whoever_holds_it_now(): void {
+		global $wpdb;
+		$p     = $wpdb->prefix;
+		$dir   = Releases::dir( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ', true );
+		$point = new RestorePoint( $dir, $p );
+		$point->take( 'upd_01JDX8E6K7M2Q8R4T6V0W2X4YZ' );
+		try {
+			$point->restore( static function (): void {
+				throw new Failure( 'lease_lost', 'The test: another process holds the lease now.' );
+			} );
+			$this->fail( 'the restore went on without its lease' );
+		} catch ( Failure $e ) {
+			$this->assertSame( 'lease_lost', $e->kind );
+		}
+		$c    = $this->db();
+		$left = $c->query( "SHOW TABLES LIKE '{$p}mw\\_restoring\\_%'" )->fetch_all();
+		$this->assertNotEmpty( $left, 'touched no more: the working tables are for whoever holds the lease now' );
+		foreach ( $left as [ $t ] ) {
+			$c->query( "DROP TABLE `{$t}`" );
+		}
+		$c->close();
+		$point->remove();
+	}
+
 	public function test_release_get_says_how_large_the_database_an_update_restores_is(): void {
 		$got = $this->report( $this->plugin_update( 2 ) );
 		$this->assertGreaterThan( 100000, $got['database_bytes'] ?? 0, wp_json_encode( $got ) );

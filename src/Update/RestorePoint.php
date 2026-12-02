@@ -228,9 +228,11 @@ final class RestorePoint {
 		try {
 			return $this->load( $db, $tick, $swapped );
 		} catch ( \Throwable $e ) {
-			try {
-				$this->clear( $db, false ); // this restore's working tables, never the site's: its reason is the one that counts
-			} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+			if ( 'lease_lost' !== Failure::code( $e ) ) { // only while it still holds the lease: otherwise they're whoever holds it now's
+				try {
+					$this->clear( $db, false ); // this restore's working tables, never the site's: its reason is the one that counts
+				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+				}
 			}
 			throw $e;
 		} finally {
