@@ -1,0 +1,10 @@
+{
+	"refused": "busy",
+	"why": "The site is paused for a move until 16:30:00 UTC.",
+	"passes": true,
+	"paused": {
+		"until": "2026-12-02T16:30:00Z",
+		"since": "2026-12-02T16:00:00Z",
+		"reason": "move"
+	}
+}

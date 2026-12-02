@@ -1,0 +1,69 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/files/config/v1",
+	"title": "config",
+	"description": "config.json, a move pull's settings from the site's wp-config.php (a staging or backup pull never carries it), so the new install keeps the site's own settings and its salts (signed-in sessions carry on). Read by tokenising the file, never by running it: each define() whose name and value are literals (a string, a number, true, false or null) is carried in constants, its value as written; one whose value is anything else (a function's result, a variable, an expression), or that's defined more than once with different values, is named in not_literal, without a value. Left out, as the install's own rather than the site's: the database's settings (DB_*), ABSPATH, the site's addresses (WP_HOME, WP_SITEURL), the folders' paths and addresses (WP_CONTENT_DIR, WP_CONTENT_URL, WP_PLUGIN_DIR, WP_PLUGIN_URL, PLUGINDIR, WPMU_PLUGIN_DIR, WPMU_PLUGIN_URL, MUPLUGINDIR, UPLOADS, WP_TEMP_DIR, WP_LANG_DIR, LANGDIR) and a debug log's path (WP_DEBUG_LOG set to a string; set to true or false it's carried). table_prefix is $table_prefix when it's assigned a literal string, null otherwise. wp_config says whether the file was read: read, missing (no wp-config.php in WordPress's folder or the one above it), or unreadable (it couldn't be read, or is larger than 1 MiB); constants and not_literal are empty unless it was read. No path appears in it.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"format",
+		"wp_config",
+		"table_prefix",
+		"constants",
+		"not_literal"
+	],
+	"properties": {
+		"format": {
+			"const": "mw-config-1"
+		},
+		"wp_config": {
+			"enum": [
+				"read",
+				"missing",
+				"unreadable"
+			]
+		},
+		"table_prefix": {
+			"oneOf": [
+				{
+					"type": "string",
+					"pattern": "^[A-Za-z0-9_]{1,64}$"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"constants": {
+			"type": "object",
+			"propertyNames": {
+				"type": "string",
+				"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+			},
+			"additionalProperties": {
+				"oneOf": [
+					{
+						"type": "string"
+					},
+					{
+						"type": "number"
+					},
+					{
+						"type": "boolean"
+					},
+					{
+						"type": "null"
+					}
+				]
+			}
+		},
+		"not_literal": {
+			"type": "array",
+			"uniqueItems": true,
+			"items": {
+				"type": "string",
+				"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+			}
+		}
+	}
+}

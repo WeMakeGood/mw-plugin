@@ -1,0 +1,46 @@
+{
+	"entries": [
+		{
+			"id": "hist_01JDX9C4M4N6P8Q0R2S4T6V8WX",
+			"first_at": "2026-12-02T15:12:39.004511Z",
+			"at": "2026-12-02T15:12:41.204511Z",
+			"count": 34,
+			"entity": "post:812",
+			"parts": [
+				"post_title",
+				"post_modified",
+				"meta:_price",
+				"terms:product_cat"
+			],
+			"action": "update",
+			"actor_type": "person",
+			"actor": "user:5",
+			"login": "maria",
+			"source": "plugin:woocommerce"
+		},
+		{
+			"id": "hist_01JDXB0000000000000000000A",
+			"first_at": "2026-12-02T16:00:00.000000Z",
+			"at": "2026-12-02T16:00:00.000000Z",
+			"count": 1,
+			"entity": "site",
+			"parts": [],
+			"action": "pause",
+			"actor_type": "managedword",
+			"source": "plugin:managedword"
+		},
+		{
+			"id": "hist_01JDXB0000000000000000000B",
+			"first_at": "2026-12-02T16:20:00.000000Z",
+			"at": "2026-12-02T16:20:00.000000Z",
+			"count": 1,
+			"entity": "site",
+			"parts": [
+				"mail_held"
+			],
+			"action": "resume",
+			"actor_type": "managedword",
+			"source": "plugin:managedword"
+		}
+	]
+}

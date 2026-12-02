@@ -1,0 +1,16 @@
+{
+	"format": "mw-config-1",
+	"wp_config": "read",
+	"table_prefix": "wp_",
+	"constants": {
+		"AUTH_KEY": "put your unique phrase here",
+		"WP_MEMORY_LIMIT": "256M",
+		"WP_POST_REVISIONS": 5,
+		"DISALLOW_FILE_EDIT": true,
+		"WP_DEBUG": false,
+		"WP_CACHE_KEY_SALT": null
+	},
+	"not_literal": [
+		"WP_ENVIRONMENT_TYPE"
+	]
+}

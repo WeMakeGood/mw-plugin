@@ -1,0 +1,11 @@
+{
+	"format": "mw-config-1",
+	"wp_config": "read",
+	"table_prefix": "wp_",
+	"constants": {
+		"MAILS": [
+			"a"
+		]
+	},
+	"not_literal": []
+}

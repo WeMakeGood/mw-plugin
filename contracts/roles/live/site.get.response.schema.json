@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.get.response/v1",
 	"title": "site.get.response",
-	"description": "What the site runs: its address (and whether it changed since linking), WordPress, PHP, this plugin, and every plugin and theme with its version and whether it's active. blocked_by names a release that stopped part-way on this site and hasn't been reversed yet (why says what happened, for example a reversal that failed): no other release is applied until it is, so Staging alerts our team.",
+	"description": "What the site runs: its address (and whether it changed since linking), WordPress, PHP, this plugin, and every plugin and theme with its version and whether it's active. blocked_by names a release that stopped part-way on this site and hasn't been reversed yet (why says what happened, for example a reversal that failed): no other release is applied until it is, so Staging alerts our team. paused: when the site is paused (site.pause), when the pause ends (until) and began (since), and what it's for (reason, when given).",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -114,6 +114,29 @@
 				"why": {
 					"type": "string",
 					"maxLength": 1000
+				}
+			}
+		},
+		"paused": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"until",
+				"since"
+			],
+			"properties": {
+				"until": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"since": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"reason": {
+					"enum": [
+						"move"
+					]
 				}
 			}
 		}

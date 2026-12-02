@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/history.list.request/v1",
 	"title": "history.list.request",
-	"description": "Reads the site's history: what changed on it, when, and who or what changed it, kept 90 days. Every filter is optional, and they combine. since: entries whose latest write is at or after this time; until: entries whose first write is before this time. entity: one thing exactly (post:812, option:blogname, table:wc_orders, plugin:akismet, wordpress); kind: every thing of one kind (the entity's part before its first colon: post, user, term, comment, link, option, table, plugin, theme, mu-plugin, code, file, wordpress, history). actor_type, source (the code that made the change: plugin:<slug>, theme:<slug>, mu-plugin:<name>, wordpress) and release (a release's or an update's ID) match exactly. order: newest (the default) or oldest first, by when each entry was begun; after: the next of the page before, to read the page after it. limit: at most this many entries a page (100 when not given, at most 500).",
+	"description": "Reads the site's history: what changed on it, when, and who or what changed it, kept 90 days. Every filter is optional, and they combine. since: entries whose latest write is at or after this time; until: entries whose first write is before this time. entity: one thing exactly (post:812, option:blogname, table:wc_orders, plugin:akismet, wordpress); kind: every thing of one kind (the entity's part before its first colon: post, user, term, comment, link, option, table, plugin, theme, mu-plugin, code, file, wordpress, history, site). actor_type, source (the code that made the change: plugin:<slug>, theme:<slug>, mu-plugin:<name>, wordpress) and release (a release's or an update's ID) match exactly. order: newest (the default) or oldest first, by when each entry was begun; after: the next of the page before, to read the page after it. limit: at most this many entries a page (100 when not given, at most 500).",
 	"type": "object",
 	"additionalProperties": false,
 	"properties": {
@@ -34,7 +34,8 @@
 				"code",
 				"file",
 				"wordpress",
-				"history"
+				"history",
+				"site"
 			]
 		},
 		"actor_type": {

@@ -1,0 +1,55 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.pause.response/v1",
+	"title": "site.pause.response",
+	"description": "The pause as it stands now. paused: when it ends (until) and began (since), and what it's for (reason, when given); absent when the site isn't paused. mail: the site's messages held while paused and not yet sent (held), and those dropped because the hold was full (dropped: at most 500 messages and 25 MiB are held, and a message over 2 MiB isn't; the count is kept until the next pause begins).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"paused",
+		"mail"
+	],
+	"properties": {
+		"paused": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"until",
+				"since"
+			],
+			"properties": {
+				"until": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"since": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"reason": {
+					"enum": [
+						"move"
+					]
+				}
+			}
+		},
+		"mail": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"held",
+				"dropped"
+			],
+			"properties": {
+				"held": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"dropped": {
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		}
+	}
+}

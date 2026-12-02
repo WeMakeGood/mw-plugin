@@ -1,0 +1,23 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.pause.request/v1",
+	"title": "site.pause.request",
+	"description": "Pauses the site for a move's final copy (hosting only): visitors get a 503 with Retry-After through the same maintenance gate an update uses, which lets through only the plugin's signed route and its stream (stream.php and the fallback route), so the destination's final pull and site.get still work. until: how long the pause lasts, in seconds from now (60 to 86400); it ends itself then if site.resume hasn't ended it first, and never lasts longer. reason: what the pause is for (move). Pausing a paused site sets its end to now plus until (longer or shorter) and keeps when it began. While paused, scheduled tasks and background jobs don't run, the site's mail is held and sent when the pause ends, and release.apply, update.apply and reservation.create are refused as busy with the pause named; pulls run. Refused as busy while a release, an update or a restore holds the site, or while an update's or another tool's maintenance is on.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"until"
+	],
+	"properties": {
+		"until": {
+			"type": "integer",
+			"minimum": 60,
+			"maximum": 86400
+		},
+		"reason": {
+			"enum": [
+				"move"
+			]
+		}
+	}
+}

@@ -1,0 +1,35 @@
+{
+	"pull": "pull_01JDX9F3K7M2Q8R4T6V0W2X4YZ",
+	"level": "staging",
+	"state": "ready",
+	"token": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+	"files": {
+		"database.sql.gz": {
+			"size": 3512044,
+			"sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+		},
+		"fingerprints.json": {
+			"size": 820311,
+			"sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		},
+		"manifest.json": {
+			"size": 4120,
+			"sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+		},
+		"files.json": {
+			"size": 912004,
+			"sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+		},
+		"config.json": {
+			"size": 2210,
+			"sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+		}
+	},
+	"not_consistent": [
+		"wp_yoast_cache"
+	],
+	"stream": {
+		"direct": "https://alderstreetciviclab.org/wp-content/plugins/managedword/stream.php",
+		"fallback": "https://alderstreetciviclab.org/?rest_route=/managedword/v1/stream"
+	}
+}

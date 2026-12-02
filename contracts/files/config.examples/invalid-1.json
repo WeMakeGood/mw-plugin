@@ -1,0 +1,9 @@
+{
+	"format": "mw-config-1",
+	"wp_config": "read",
+	"table_prefix": "wp_",
+	"constants": {
+		"AUTH KEY": "x"
+	},
+	"not_literal": []
+}

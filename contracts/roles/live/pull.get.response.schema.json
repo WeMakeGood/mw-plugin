@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/pull.get.response/v1",
 	"title": "pull.get.response",
-	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull) the tables outside the snapshot (not InnoDB), and where the stream answers: stream.php itself (direct), and the fallback REST route with ?rest_route= (fallback), which works without pretty permalinks. A caller takes these addresses from here, never guessing where the plugin lives. They share the scheme of the site's stored addresses (home and siteurl, https on any site served over TLS), never the scheme of the request that asked, so behind a proxy that ends TLS they're still https and the token never travels in clear. A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again. A failed pull carries code beside why, and passes: site_changed (an operation changed the site while it ran: make a new pull), lease_lost (it lost the site's lease), stopped (it stopped before it finished: a host's time limit, a crash) and read_cut_off (a table's read was cut off part-way) pass with time; write_failed (an output couldn't be written: the disk full, a folder gone or unwritable), database (the database refused a query or a connection) and internal (anything else) don't, and need someone to look.",
+	"description": "A pull's state. Running; failed, with why; or ready, with its outputs (each one's size and SHA-256, read through the stream as list pull: a move pull's also config.json, the site's own settings from wp-config.php, which a staging or backup pull never has) the tables outside the snapshot (not InnoDB), and where the stream answers: stream.php itself (direct), and the fallback REST route with ?rest_route= (fallback), which works without pretty permalinks. A caller takes these addresses from here, never guessing where the plugin lives. They share the scheme of the site's stored addresses (home and siteurl, https on any site served over TLS), never the scheme of the request that asked, so behind a proxy that ends TLS they're still https and the token never travels in clear. A stream token (64 hex) comes with the first answer that finds the pull ready, and with an answer to renew_token; the site keeps only its SHA-256, and a new one replaces the old. Of two answers at once, only one carries a token; the other carries none and may ask again. A failed pull carries code beside why, and passes: site_changed (an operation changed the site while it ran: make a new pull), lease_lost (it lost the site's lease), stopped (it stopped before it finished: a host's time limit, a crash) and read_cut_off (a table's read was cut off part-way) pass with time; write_failed (an output couldn't be written: the disk full, a folder gone or unwritable), database (the database refused a query or a connection) and internal (anything else) don't, and need someone to look.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -98,6 +98,24 @@
 					}
 				},
 				"files.json": {
+					"type": "object",
+					"additionalProperties": false,
+					"required": [
+						"size",
+						"sha256"
+					],
+					"properties": {
+						"size": {
+							"type": "integer",
+							"minimum": 0
+						},
+						"sha256": {
+							"type": "string",
+							"pattern": "^[0-9a-f]{64}$"
+						}
+					}
+				},
+				"config.json": {
 					"type": "object",
 					"additionalProperties": false,
 					"required": [
@@ -262,6 +280,48 @@
 							}
 						}
 					]
+				}
+			}
+		},
+		{
+			"if": {
+				"required": [
+					"level",
+					"files"
+				],
+				"properties": {
+					"level": {
+						"const": "move"
+					},
+					"files": true
+				}
+			},
+			"then": {
+				"properties": {
+					"files": {
+						"type": "object",
+						"required": [
+							"config.json"
+						],
+						"properties": {
+							"config.json": true
+						}
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"files": {
+						"type": "object",
+						"not": {
+							"required": [
+								"config.json"
+							],
+							"properties": {
+								"config.json": true
+							}
+						}
+					}
 				}
 			}
 		}
