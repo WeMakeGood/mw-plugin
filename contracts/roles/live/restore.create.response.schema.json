@@ -19,7 +19,8 @@
 				"created",
 				"applying",
 				"restored",
-				"failed"
+				"failed",
+				"abandoned"
 			]
 		},
 		"token": {

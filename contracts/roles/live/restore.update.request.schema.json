@@ -1,0 +1,28 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/restore.update.request/v1",
+	"title": "restore.update.request",
+	"description": "Ends a restore that stopped part-way (state applying, no process of its own running it), Backups only, once a person has decided not to take it up again: resolution abandoned, and a note saying why. Its maintenance is ended, it's no longer named (blocked_by), and it's recorded abandoned with the note and the step it had stopped at. The site may be part-restored (its database the backup's, some roots' files not): that's the person's to deal with. Refused as restore_state for a restore in any other state, and as busy while it's running.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"restore",
+		"resolution"
+	],
+	"properties": {
+		"restore": {
+			"type": "string",
+			"pattern": "^rst_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"resolution": {
+			"enum": [
+				"abandoned"
+			]
+		},
+		"note": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 2000
+		}
+	}
+}

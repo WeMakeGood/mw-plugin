@@ -2,10 +2,11 @@
 /**
  * Restores (the agreed design: Design/System.md, Managed Word Plugin: "restore (Backups only), through an endpoint that
  * runs without WordPress, so a site that won't start can be recovered"; Backups "pushes a restore through the plugin
- * when asked"). Three operations, for Backups only:
+ * when asked"). Four operations, for Backups only:
  *   restore.create  a restore from its manifest's summary, kept, with a token to push its units (as a release's)
  *   restore.get     its state, how far its push and its apply got, how it ended
  *   restore.apply   applies it (Run), under the site's lease; sent again, takes up one that stopped part-way
+ *   restore.update  ends one stopped part-way that a person has decided not to take up again (abandoned)
  * Answered by restore.php (Endpoint), which runs under SHORTINIT, or with nothing of WordPress when even that can't
  * load; and by the signed route where WordPress runs whole. Its units are pushed to restore.php only.
  *
@@ -71,6 +72,7 @@ final class Restores {
 		$backups = array( 'backups' );
 		$ops->add( 'restore.create', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::create( $e, $a, (string) $r['key'] ), $own ) );
 		$ops->add( 'restore.get', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::get( $e, (string) $a['restore'], (string) $r['key'], (int) ( $a['units_from'] ?? 0 ) ), $own ) );
+		$ops->add( 'restore.update', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::resolve( $e, $a, (string) $r['key'] ), $own ) );
 		$ops->add( 'restore.apply', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::apply( $e, (string) $a['restore'], (string) $r['key'], isset( $r['by'] ) ? (string) $r['by'] : null ), $own ) );
 	}
 
@@ -201,10 +203,44 @@ final class Restores {
 		if ( $r['state'] !== $was['state'] || in_array( $r['state'], array( 'restored', 'failed' ), true ) ) {
 			return self::report( $env, $store, $r, null ); // its manifest or lists refused just now, or it ended already
 		}
+		if ( ! in_array( $r['state'], array( 'created', 'applying' ), true ) ) {
+			throw new Refusal( 'restore_state', "The restore is {$r['state']}: only one made, or stopped part-way, is applied." );
+		}
 		if ( 'created' === $r['state'] && null === $r['checked'] ) {
 			throw new Refusal( 'push_incomplete', "The restore's manifest and its roots' file lists (units 0, and 2 to 4) haven't all been pushed whole and checked yet: restore.get says how far each got." );
 		}
 		( new Run( $env, $store, $id, $by ) )->apply();
+		return self::report( $env, $store, (array) $store->release( $id ), null );
+	}
+
+	/**
+	 * restore.update: a restore stopped part-way ended, once a person has decided not to take it up again (resolution
+	 * abandoned): recorded with the note and the step it had stopped at, its maintenance ended, no longer named, what
+	 * was pushed for it removed, and the change mark moved on. The site may be part-restored: that's the person's call.
+	 * Under the site's lease, briefly (busy while the restore's own process runs).
+	 */
+	public static function resolve( Env $env, array $args, string $key ): array {
+		$store = $env->store();
+		$id    = (string) $args['restore'];
+		$r     = self::mine( $store, $id, $key );
+		if ( 'applying' !== $r['state'] ) {
+			throw new Refusal( 'restore_state', "Only a restore stopped part-way is ended: this one is {$r['state']}." );
+		}
+		$lease  = $env->lease();
+		$holder = Lease::holder( $id );
+		$lease->take( $holder, 'restore.update', 60, time() ); // busy while its own process runs
+		try {
+			$resolution = array( 'resolution' => (string) $args['resolution'] ) + ( isset( $args['note'] ) ? array( 'note' => (string) $args['note'] ) : array() ) + array( 'at' => gmdate( 'c' ) ) + ( in_array( (string) $r['step'], Run::STEPS, true ) ? array( 'step' => (string) $r['step'] ) : array() );
+			if ( ! $store->set( $id, array( 'state' => 'abandoned', 'resolution' => Out::json( $resolution ), 'finished' => gmdate( 'Y-m-d H:i:s' ), 'holder' => null, 'pass_hash' => null, 'token_hash' => null ), array( 'applying' ) ) ) {
+				throw new Refusal( 'restore_state', 'The restore changed meanwhile.' );
+			}
+			\ManagedWord\Plugin\Update\Maintenance::remove( $id );
+			$env->delete_option( self::ACTIVE, $id );
+			$env->set_option( \ManagedWord\Plugin\Changes::OPTION, bin2hex( random_bytes( 8 ) ) );
+			\ManagedWord\Plugin\Pull\PrivateDir::remove_tree( self::dir( $env, $id, false ) . '/in' );
+		} finally {
+			$lease->release( $holder );
+		}
 		return self::report( $env, $store, (array) $store->release( $id ), null );
 	}
 
@@ -236,6 +272,10 @@ final class Restores {
 		}
 		if ( null !== $r['outcome'] ) {
 			$out['outcome'] = (string) $r['outcome'];
+		}
+		$resolution = json_decode( (string) ( $r['resolution'] ?? '' ), true );
+		if ( is_array( $resolution ) ) {
+			$out['resolution'] = $resolution;
 		}
 		foreach ( (array) json_decode( (string) ( $r['checks'] ?? '' ), true ) as $k => $v ) {
 			if ( 'checks' === $k ) {

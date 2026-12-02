@@ -95,7 +95,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$ops = array(
 			'care'    => array( 'site.link', 'site.get', 'history.list', 'restore.create', 'restore.get', 'restore.apply' ),
 			'staging' => array( 'site.get', 'pull.create', 'release.create', 'release.get', 'release.apply', 'update.apply', 'reservation.create', 'restore.create', 'restore.get', 'restore.apply' ),
-			'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create', 'restore.get', 'restore.apply' ),
+			'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create', 'restore.get', 'restore.apply', 'restore.update' ),
 			'hosting' => array( 'site.get', 'site.pause', 'site.resume', 'restore.create' ),
 		);
 		$ops['backups2'] = $ops['backups']; // a second key of Backups' (a rotation, another of its workers)
@@ -421,6 +421,37 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertNull( $wpdb->get_var( "SHOW TABLES LIKE '{$working}'" ) );
 		$this->assertSame( $blog, get_option( 'blogname' ) );
 		$this->assertNull( Lease::wordpress()->held( time() ) );
+	}
+
+	public function test_a_stopped_restore_is_ended_by_restore_update_abandoned_with_its_note_and_the_step_it_stopped_at(): void {
+		$backup = $this->backup();
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ $status, $no ] = $this->call( 'backups', 'restore.update', array( 'restore' => $id, 'resolution' => 'abandoned' ) );
+		$this->assertSame( array( 409, 'restore_state' ), array( $status, $no['refused'] ?? null ), 'only a stopped restore is ended: ' . wp_json_encode( $no ) );
+		$stop = static function ( string $rst, string $role ): void {
+			throw new \RuntimeException( 'Stopped after the swap, for the test.' );
+		};
+		add_action( 'mw_restore_root', $stop, 10, 2 );
+		$r->apply( $id );
+		remove_action( 'mw_restore_root', $stop, 10 );
+		$this->assertSame( $id, Maintenance::current() );
+		[ $status, $done ] = $this->call( 'backups', 'restore.update', array( 'restore' => $id, 'resolution' => 'abandoned', 'note' => 'The backup was broken: restored by hand.' ) );
+		$this->assertSame( 200, $status, wp_json_encode( $done ) );
+		$done = $done['result'];
+		$this->assertSame( array( 'abandoned', 'abandoned', 'The backup was broken: restored by hand.', 'files:wordpress' ), array( $done['state'], $done['resolution']['resolution'] ?? null, $done['resolution']['note'] ?? null, $done['resolution']['step'] ?? null ), wp_json_encode( $done ) );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/restore.update.response', $done )['ok'] );
+		$this->assertArrayNotHasKey( 'blocked_by', $done );
+		$this->assertNull( Maintenance::current(), 'maintenance is off' );
+		wp_cache_flush();
+		$this->assertNull( get_option( Restores::ACTIVE, null ) );
+		[ , $site ] = $this->call( 'care', 'site.get', array() );
+		$this->assertArrayNotHasKey( 'blocked_by', $site['result'] );
+		[ $status ] = $this->call( 'hosting', 'site.pause', array( 'until' => 60 ) );
+		$this->assertSame( 200, $status, 'nothing is held any more' );
+		$this->call( 'hosting', 'site.resume', array() );
+		[ $status, $no ] = $r->apply( $id );
+		$this->assertSame( array( 409, 'restore_state' ), array( $status, $no['refused'] ?? null ), wp_json_encode( $no ) );
 	}
 
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {

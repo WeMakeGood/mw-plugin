@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/restore.get.response/v1",
 	"title": "restore.get.response",
-	"description": "A restore as it stands. state: created (made; its manifest, database and lists are pushed and checked, then its files; applied by restore.apply), applying (being applied now, or stopped part-way: step says how far it got, and code and why what stopped it; sending restore.apply again takes it up from there), restored (the site is the backup's: its database and files, the plugin's own records, keys, link, history and folder kept as they were), failed (its manifest or lists couldn't be taken, or it was never applied within 7 days: nothing was changed; code says why, refusals names each problem). A failure before the database is swapped in changes nothing, and leaves the restore created, with code and why saying what failed (passes: whether trying again unchanged can succeed). After the swap there's no going back: a stop leaves it applying, the site in maintenance until it finishes, and blocked_by names it, so nothing else changes the site meanwhile. step: maintenance (the site put in maintenance), database (the dump loading beside the site's tables), swapped (the database is the backup's), files:<root> (that root's files made exactly its list), checking (the site's home page and wp-login.php asked for). outcome, once restored: restored, or checks_failed when the site doesn't answer without an error after it (the backup itself may be broken): checks gives each check's HTTP status (0: no answer) and failed_check the first that failed. manifest: whether unit 0 is all there (complete) and checked. push, while created or applying (a stopped restore may need a file pushed): every unit with how much of it has arrived (have) and whether it's complete (all there and its SHA-256 checked), a page at a time (next: units_from for the rest); complete once every unit has (a file the site already holds exactly needn't be pushed; restore.apply checks). blocked_by: a release, update or restore that stopped part-way on this site. progress, while applying: how far the files of the root being made got (the last line of its list made, recorded in batches); a restore taken up again passes over everything up to it without reading it again. A failure on the same entry as the last one is counted in why.",
+	"description": "A restore as it stands. state: created (made; its manifest, database and lists are pushed and checked, then its files; applied by restore.apply), applying (being applied now, or stopped part-way: step says how far it got, and code and why what stopped it; sending restore.apply again takes it up from there), restored (the site is the backup's: its database and files, the plugin's own records, keys, link, history and folder kept as they were), failed (its manifest or lists couldn't be taken, or it was never applied within 7 days: nothing was changed; code says why, refusals names each problem). A failure before the database is swapped in changes nothing, and leaves the restore created, with code and why saying what failed (passes: whether trying again unchanged can succeed). After the swap there's no going back: a stop leaves it applying, the site in maintenance until it finishes, and blocked_by names it, so nothing else changes the site meanwhile. step: maintenance (the site put in maintenance), database (the dump loading beside the site's tables), swapped (the database is the backup's), files:<root> (that root's files made exactly its list), checking (the site's home page and wp-login.php asked for). outcome, once restored: restored, or checks_failed when the site doesn't answer without an error after it (the backup itself may be broken): checks gives each check's HTTP status (0: no answer) and failed_check the first that failed. manifest: whether unit 0 is all there (complete) and checked. push, while created or applying (a stopped restore may need a file pushed): every unit with how much of it has arrived (have) and whether it's complete (all there and its SHA-256 checked), a page at a time (next: units_from for the rest); complete once every unit has (a file the site already holds exactly needn't be pushed; restore.apply checks). blocked_by: a release, update or restore that stopped part-way on this site. progress, while applying: how far the files of the root being made got (the last line of its list made, recorded in batches); a restore taken up again passes over everything up to it without reading it again. A failure on the same entry as the last one is counted in why. abandoned: a restore stopped part-way that Backups ended with restore.update (resolution: abandoned, the note, when, and the step it had stopped at): the site may be part-restored, and a person deals with it; its maintenance is off and nothing names it any more.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -21,7 +21,8 @@
 				"created",
 				"applying",
 				"restored",
-				"failed"
+				"failed",
+				"abandoned"
 			]
 		},
 		"created": {
@@ -226,6 +227,40 @@
 				"line": {
 					"type": "integer",
 					"minimum": 0
+				}
+			}
+		},
+		"resolution": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"resolution",
+				"at"
+			],
+			"properties": {
+				"resolution": {
+					"enum": [
+						"abandoned"
+					]
+				},
+				"note": {
+					"type": "string",
+					"maxLength": 2000
+				},
+				"at": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"step": {
+					"enum": [
+						"maintenance",
+						"database",
+						"swapped",
+						"files:wordpress",
+						"files:content",
+						"files:uploads",
+						"checking"
+					]
 				}
 			}
 		}

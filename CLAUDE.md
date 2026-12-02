@@ -107,7 +107,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `site.pause {moved: true}`, once the move has succeeded, makes it permanent: the file's time 2038-01-19 (the latest
   every filesystem holds), so WordPress keeps honouring it; only `site.resume` ends it, while the keys still exist. A move
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).
-- Restores (`src/Restore/`): `restore.create`, `restore.get`, `restore.apply`, Backups only (no other caller's key can
+- Restores (`src/Restore/`): `restore.create`, `restore.get`, `restore.apply`, `restore.update` (a stopped restore
+  ended, `abandoned`, with a note and the step it stopped at; maintenance off, no longer named), Backups only (no other caller's key can
   ever be allowed them), answered by `restore.php` beside `stream.php` and by the signed route where WordPress runs
   whole. `restore.php` refuses a request without well-formed headers before WordPress is touched, then loads WordPress
   only under `SHORTINIT` (with `MW_PLUGIN_STREAM`); when even that fails (an error thrown, a fatal error, or WordPress

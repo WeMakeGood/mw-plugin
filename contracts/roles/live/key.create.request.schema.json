@@ -63,7 +63,8 @@
 								"site.resume",
 								"restore.create",
 								"restore.get",
-								"restore.apply"
+								"restore.apply",
+								"restore.update"
 							]
 						}
 					}
