@@ -215,9 +215,9 @@ final class Store {
 		return 1 === $this->db->q( 'UPDATE `' . $this->list_table() . "` SET " . implode( ', ', $set ) . " WHERE {$where}" );
 	}
 
-	/** Adds one to a release's counter column; returns it now. */
-	public function bump( string $id, string $column ): int {
-		$this->db->q( 'UPDATE `' . $this->list_table() . "` SET `{$column}` = `{$column}` + 1 WHERE release_id = " . $this->db->str( $id ) );
+	/** Adds to a release's counter column (one, or $by); returns it now. */
+	public function bump( string $id, string $column, int $by = 1 ): int {
+		$this->db->q( 'UPDATE `' . $this->list_table() . "` SET `{$column}` = GREATEST(0, CAST(`{$column}` AS SIGNED) + ({$by})) WHERE release_id = " . $this->db->str( $id ) );
 		return (int) $this->db->one( "SELECT `{$column}` FROM `" . $this->list_table() . '` WHERE release_id = ' . $this->db->str( $id ) );
 	}
 

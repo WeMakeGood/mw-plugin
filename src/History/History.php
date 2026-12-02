@@ -228,10 +228,10 @@ final class History {
 		// When it was applied: the end of the second it finished in (its record keeps whole seconds), so it comes after
 		// anything written before it.
 		$at               = null === $r['finished'] ? Entry::now() : substr( (string) $r['finished'], 0, 19 ) . '.999999';
-		$tries            = $store->bump( $id, 'history_tries' );
 		[ $type, $actor ] = Entry::ours( $by );
 		$t                = Journal::table();
 		$db               = Journal::db();
+		$tries            = $store->bump( $id, 'history_tries' ); // a try is counted once its connection is open
 		// Each statement its own, reading only what's committed: no long transaction, and no range held that would keep
 		// a visitor's write waiting (the history's own records of the recording cover a stop part-way: history_recorded,
 		// and the redo, which removes what a stopped recording left and records it all again).
@@ -290,7 +290,7 @@ final class History {
 			}
 		} catch ( \Throwable $e ) {
 			if ( $tries >= self::TRIES ) {
-				self::gave_up( $db, $id, $e );
+				self::gave_up( $store, $id, $e );
 			}
 			throw $e;
 		} finally {
@@ -336,8 +336,14 @@ final class History {
 	 * A release whose recording failed TRIES times: given up (recover() leaves it), and said, in the history (an entry
 	 * history, part not_recorded, with its ID) and as the history's problem.
 	 */
-	private static function gave_up( Db $db, string $id, \Throwable $e ): void {
+	private static function gave_up( Store $store, string $id, \Throwable $e ): void {
 		$now = Entry::now();
+		try {
+			$db = Journal::db(); // a fresh attempt: the connection that failed may be what failed
+		} catch ( \Throwable $none ) {
+			$store->bump( $id, 'history_tries', -1 ); // it couldn't be said: the try isn't counted, and recover() tries again
+			return;
+		}
 		try {
 			$db->q( 'INSERT INTO `' . Journal::table() . '` (entry, first_at, `at`, kind, entity, parts, cols, action, actor_type, source, release_id) VALUES ('
 				. $db->str( \ManagedWord\Plugin\Ids::make( 'hist' ) ) . ', ' . $db->str( $now ) . ', ' . $db->str( $now ) . ", 'history', 'history', '[\"not_recorded\"]', 0, 'update', 'managedword', 'plugin:managedword', " . $db->str( $id ) . ')' );
@@ -345,6 +351,7 @@ final class History {
 			// the problem below still says it
 		}
 		Journal::problem( "The changes of {$id} couldn't be recorded in the site's history after " . self::TRIES . ' tries, so it was given up: ' . $e->getMessage(), $db, true );
+		$db->close();
 	}
 
 	/** Releases applied whose recording stopped (a process that died part-way): recorded again whole, a few a run. */
