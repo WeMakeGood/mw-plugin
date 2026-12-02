@@ -27,6 +27,9 @@ final class Entry {
 	/** Who: the kinds of actor. */
 	const ACTORS = array( 'person', 'agent', 'managedword', 'cron', 'queue', 'rest', 'cli', 'visitor' );
 
+	/** Whose writes are joined exactly (a person's, the agent's, Managed Word's): the rest are upserted by window. */
+	const EXACT = array( 'person', 'agent', 'managedword' );
+
 	/**
 	 * Who's behind a change made through Managed Word, from its request's by: a person (person_…), the agent (run_…,
 	 * the ID of its run), or no one (a scheduled update): [ actor_type, actor ].

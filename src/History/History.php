@@ -17,6 +17,7 @@
 namespace ManagedWord\Plugin\History;
 
 use ManagedWord\Plugin\Ops;
+use ManagedWord\Plugin\Release\Db;
 use ManagedWord\Plugin\Release\Store;
 
 final class History {
@@ -68,49 +69,57 @@ final class History {
 	 * @return array{0: array<int, array<string,mixed>>, 1: ?int} [ rows, the row to read after for the next page ]
 	 */
 	public static function rows( array $filters, bool $newest, int $after, int $limit ): array {
-		global $wpdb;
-		Journal::flush(); // what this request wrote is read too
+		return self::read( static fn( Db $db ): array => self::rows_on( $db, $filters, $newest, $after, $limit ) );
+	}
+
+	/** Runs $fn on the history's own connection (it reads what's committed now, whatever the site's connection holds). */
+	public static function read( callable $fn ) {
+		try {
+			$db = Journal::db();
+		} catch ( \Throwable $e ) {
+			throw new \ManagedWord\Plugin\Refusal( 'failed', "The site's history couldn't be read: " . $e->getMessage() );
+		}
+		try {
+			return $fn( $db );
+		} catch ( \ManagedWord\Plugin\Pull\Failure $e ) {
+			throw new \ManagedWord\Plugin\Refusal( 'failed', "The site's history couldn't be read: " . $e->getMessage() );
+		} finally {
+			$db->close();
+		}
+	}
+
+	/** rows(), on a connection given. */
+	public static function rows_on( Db $db, array $filters, bool $newest, int $after, int $limit ): array {
 		$t     = Journal::table();
 		$where = array( '1=1' );
-		$args  = array();
 		foreach ( array( 'entity' => 'entity', 'kind' => 'kind', 'actor_type' => 'actor_type', 'source' => 'source', 'release' => 'release_id', 'login' => 'login' ) as $k => $col ) {
 			if ( isset( $filters[ $k ] ) && '' !== $filters[ $k ] ) {
-				$where[] = "{$col} = %s";
-				$args[]  = (string) $filters[ $k ];
+				$where[] = "{$col} = " . $db->str( (string) $filters[ $k ] );
 			}
 		}
 		if ( isset( $filters['since'] ) ) {
 			// An entry's writes span at most the window from its first, and entries are begun in id order: so only ids
 			// from the first entry begun a window before since (and a little more, for clocks) can match.
-			$from = $wpdb->get_var( $wpdb->prepare( "SELECT MIN(id) FROM `{$t}` WHERE first_at >= %s", Entry::now( Entry::seconds( $filters['since'] ) - 2 * Entry::WINDOW ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			$from = $db->one( "SELECT MIN(id) FROM `{$t}` WHERE first_at >= " . $db->str( Entry::now( Entry::seconds( $filters['since'] ) - 2 * Entry::WINDOW ) ) );
 			if ( null === $from ) {
 				return array( array(), null );
 			}
-			$where[] = 'id >= %d AND `at` >= %s';
-			$args[]  = (int) $from;
-			$args[]  = $filters['since'];
+			$where[] = 'id >= ' . (int) $from . ' AND `at` >= ' . $db->str( $filters['since'] );
 		}
 		if ( isset( $filters['until'] ) ) {
-			$to = $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM `{$t}` WHERE first_at < %s", Entry::now( Entry::seconds( $filters['until'] ) + 2 * Entry::WINDOW ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			$to = $db->one( "SELECT MAX(id) FROM `{$t}` WHERE first_at < " . $db->str( Entry::now( Entry::seconds( $filters['until'] ) + 2 * Entry::WINDOW ) ) );
 			if ( null === $to ) {
 				return array( array(), null );
 			}
-			$where[] = 'id <= %d AND first_at < %s';
-			$args[]  = (int) $to;
-			$args[]  = $filters['until'];
+			$where[] = 'id <= ' . (int) $to . ' AND first_at < ' . $db->str( $filters['until'] );
 		}
 		if ( $after > 0 ) {
-			$where[] = $newest ? 'id < %d' : 'id > %d';
-			$args[]  = $after;
+			$where[] = $newest ? "id < {$after}" : "id > {$after}";
 		}
 		$limit = max( 1, min( self::MAX_PAGE, $limit ) );
-		$sql   = 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE " . implode( ' AND ', $where ) . ' ORDER BY id ' . ( $newest ? 'DESC' : 'ASC' ) . ' LIMIT ' . ( $limit + 1 );
-		$rows  = (array) $wpdb->get_results( $args ? $wpdb->prepare( $sql, $args ) : $sql, ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-		if ( '' !== $wpdb->last_error ) {
-			throw new \ManagedWord\Plugin\Refusal( 'failed', "The site's history couldn't be read: " . $wpdb->last_error );
-		}
-		$more = count( $rows ) > $limit;
-		$rows = array_slice( $rows, 0, $limit );
+		$rows  = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE " . implode( ' AND ', $where ) . ' ORDER BY id ' . ( $newest ? 'DESC' : 'ASC' ) . ' LIMIT ' . ( $limit + 1 ) );
+		$more  = count( $rows ) > $limit;
+		$rows  = array_slice( $rows, 0, $limit );
 		return array( $rows, $more && $rows ? (int) end( $rows )['id'] : null );
 	}
 
@@ -155,15 +164,16 @@ final class History {
 	 *
 	 * @param ?array<string, ?string> $values
 	 */
-	public static function latest( string $table, string $key, ?array $values ): ?array {
-		global $wpdb;
+	public static function latest( string $table, string $key, ?array $values, ?Db $db = null ): ?array {
 		$row = Entity::row( $table, $key, $values );
 		if ( null === $row ) {
 			return null;
 		}
-		Journal::flush();
+		if ( null === $db ) {
+			return self::read( static fn( Db $db ): ?array => self::latest( $table, $key, $values, $db ) );
+		}
 		$t    = Journal::table();
-		$rows = (array) $wpdb->get_results( $wpdb->prepare( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = %s ORDER BY id DESC LIMIT 50", $row[0] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+		$rows = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( $row[0] ) . ' ORDER BY id DESC LIMIT 50' );
 		foreach ( $rows as $r ) {
 			$parts = json_decode( (string) $r['parts'], true );
 			if ( Entity::matches( $row[1], is_array( $parts ) ? $parts : array(), (int) $r['parts_more'], (string) $r['action'] ) ) {
@@ -187,6 +197,9 @@ final class History {
 			$page = $store->changes( $id, $from, self::CHANGES );
 			foreach ( $page as $n => $c ) {
 				$from = $n + 1;
+				if ( Journal::held() >= Journal::CAP - 1 ) {
+					Journal::flush(); // a release's own changes are never dropped: written as they fill a request's share
+				}
 				if ( 'applied' !== $c['state'] ) {
 					continue;
 				}
@@ -234,11 +247,11 @@ final class History {
 
 	/** An update rolled back: what it changed is undone, so its entries go (the site is as it was before it). */
 	public static function forget_release( string $id ): void {
-		global $wpdb;
 		Journal::flush();
-		$wpdb->query( $wpdb->prepare( 'DELETE FROM `' . Journal::table() . '` WHERE release_id = %s', $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL
-		if ( '' !== $wpdb->last_error ) {
-			Journal::problem( "An update's entries couldn't be removed from the site's history after it was rolled back: {$wpdb->last_error}" );
+		try {
+			self::read( static fn( Db $db ): int => $db->q( 'DELETE FROM `' . Journal::table() . '` WHERE release_id = ' . $db->str( $id ) ) );
+		} catch ( \Throwable $e ) {
+			Journal::problem( "An update's entries couldn't be removed from the site's history after it was rolled back: " . $e->getMessage() );
 		}
 	}
 
@@ -249,41 +262,37 @@ final class History {
 	 * BATCHES batches; when more remain, runs again an hour later. Returns how many it removed.
 	 */
 	public static function prune( ?int $now = null, int $cap = self::CAP ): int {
-		global $wpdb;
 		$now     = $now ?? time();
-		$t       = Journal::table();
 		$cut     = gmdate( 'Y-m-d H:i:s', $now - self::KEEP_DAYS * DAY_IN_SECONDS );
 		$removed = 0;
 		$batches = 0;
-		Journal::flush();
-		$upto = self::prune_upto( $cut );
-		while ( $upto > 0 && $batches < self::BATCHES ) {
-			++$batches;
-			$n = $wpdb->query( self::prune_sql( $upto ) ); // phpcs:ignore WordPress.DB.PreparedSQL
-			if ( false === $n ) {
-				Journal::problem( "The site's history couldn't be pruned: {$wpdb->last_error}" );
-				return $removed;
-			}
-			$removed += (int) $n;
-			if ( (int) $n < self::BATCH ) {
-				break;
-			}
-		}
-		$over = 0;
-		while ( $batches < self::BATCHES && ( $excess = self::count( $cap ) - $cap ) > 0 ) {
-			++$batches;
-			$n = $wpdb->query( $wpdb->prepare( "DELETE FROM `{$t}` ORDER BY id LIMIT %d", min( self::BATCH, $excess ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL
-			if ( false === $n || 0 === (int) $n ) {
-				if ( false === $n ) {
-					Journal::problem( "The site's history couldn't be pruned: {$wpdb->last_error}" );
+		try {
+			self::read( static function ( Db $db ) use ( $cut, $cap, &$removed, &$batches ): void {
+				$upto = (int) $db->one( self::prune_upto_sql( $cut ) );
+				while ( $upto > 0 && $batches < self::BATCHES ) {
+					++$batches;
+					$n        = $db->q( self::prune_sql( $upto ) );
+					$removed += $n;
+					if ( $n < self::BATCH ) {
+						break;
+					}
 				}
-				break;
-			}
-			$over += (int) $n;
-		}
-		if ( $over > 0 ) {
-			$removed += $over;
-			self::record_over( $over );
+				$over = 0;
+				while ( $batches < self::BATCHES && ( $excess = self::count( $cap, $db ) - $cap ) > 0 ) {
+					++$batches;
+					$n = $db->q( 'DELETE FROM `' . Journal::table() . '` ORDER BY id LIMIT ' . min( self::BATCH, $excess ) );
+					if ( 0 === $n ) {
+						break;
+					}
+					$over += $n;
+				}
+				if ( $over > 0 ) {
+					$removed += $over;
+					self::record_over( $db, $over );
+				}
+			} );
+		} catch ( \Throwable $e ) {
+			Journal::problem( "The site's history couldn't be pruned: " . $e->getMessage() );
 		}
 		$problem = get_option( Journal::PROBLEM );
 		if ( is_array( $problem ) && strtotime( (string) ( $problem['at'] ?? '' ) ) < $now - 7 * DAY_IN_SECONDS ) {
@@ -296,18 +305,16 @@ final class History {
 	}
 
 	/**
-	 * The newest entry begun before a cut-off (0 when none), read by the first_at index: entries are begun in id order,
-	 * so everything up to it is older. (An entry spans at most ten minutes from its first write, so one begun just
-	 * before the cut-off may have been written to just after it: it goes with the rest.)
+	 * The newest entry begun before a cut-off, read by the first_at index: entries are begun in id order, so everything
+	 * up to it is older. (An entry spans at most ten minutes from its first write, so one begun just before the cut-off
+	 * may have been written to just after it: it goes with the rest.)
 	 */
-	public static function prune_upto( string $cut ): int {
-		global $wpdb;
-		return (int) $wpdb->get_var( self::prune_upto_sql( $cut ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+	public static function prune_upto_sql( string $cut ): string {
+		return 'SELECT MAX(id) FROM `' . Journal::table() . "` WHERE first_at < '" . preg_replace( '/[^0-9: .-]/', '', $cut ) . "'";
 	}
 
-	public static function prune_upto_sql( string $cut ): string {
-		global $wpdb;
-		return $wpdb->prepare( 'SELECT MAX(id) FROM `' . Journal::table() . '` WHERE first_at < %s', $cut );
+	public static function prune_upto( string $cut ): int {
+		return (int) self::read( static fn( Db $db ) => $db->one( self::prune_upto_sql( $cut ) ) );
 	}
 
 	/** A batch of the oldest entries up to an id, by the primary key: only those rows are held, never the table's tail. */
@@ -320,37 +327,21 @@ final class History {
 	 * statistics, read for nothing, but perhaps hours old), counted exactly when the table is small (cheap then) or
 	 * the estimate is within half of the cap, in the daily prune.
 	 */
-	public static function count( int $cap = self::CAP ): int {
-		global $wpdb;
-		$estimate = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT table_rows FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', Journal::table() ) );
+	public static function count( int $cap = self::CAP, ?Db $db = null ): int {
+		if ( null === $db ) {
+			return (int) self::read( static fn( Db $db ): int => self::count( $cap, $db ) );
+		}
+		$estimate = (int) $db->one( 'SELECT table_rows FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ' . $db->str( Journal::table() ) );
 		if ( $estimate >= self::EXACT_BELOW && $estimate * 2 < $cap ) {
 			return $estimate;
 		}
-		return (int) $wpdb->get_var( 'SELECT COUNT(*) FROM `' . Journal::table() . '`' ); // phpcs:ignore WordPress.DB.PreparedSQL
+		return (int) $db->one( 'SELECT COUNT(*) FROM `' . Journal::table() . '`' );
 	}
 
 	/** The plugin removing its own oldest entries past the cap: an entry of its own (history), its count how many. */
-	private static function record_over( int $n ): void {
-		global $wpdb;
-		$now  = Entry::now();
-		$done = $wpdb->insert( Journal::table(), array(
-			'entry'      => \ManagedWord\Plugin\Ids::make( 'hist' ),
-			'first_at'   => $now,
-			'at'         => $now,
-			'kind'       => 'history',
-			'entity'     => 'history',
-			'parts'      => '[]',
-			'parts_more' => 0,
-			'count'      => $n,
-			'action'     => 'delete',
-			'actor_type' => 'cron',
-			'actor'      => '',
-			'login'      => '',
-			'source'     => 'plugin:managedword',
-			'release_id' => '',
-		) );
-		if ( false === $done ) {
-			Journal::problem( "The site's history couldn't record its pruning: {$wpdb->last_error}" );
-		}
+	private static function record_over( Db $db, int $n ): void {
+		$now = Entry::now();
+		$db->q( 'INSERT INTO `' . Journal::table() . '` (entry, first_at, `at`, kind, entity, parts, parts_more, count, action, actor_type, actor, login, source, release_id) VALUES ('
+			. $db->str( \ManagedWord\Plugin\Ids::make( 'hist' ) ) . ', ' . $db->str( $now ) . ', ' . $db->str( $now ) . ", 'history', 'history', '[]', 0, {$n}, 'delete', 'cron', '', '', 'plugin:managedword', '')" );
 	}
 }

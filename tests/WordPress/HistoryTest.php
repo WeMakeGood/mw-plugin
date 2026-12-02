@@ -81,6 +81,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 
 	/** Every entry, oldest first, as history.list gives them. */
 	private function entries( array $filters = array() ): array {
+		Journal::flush(); // what this request wrote, written as its end would
 		[ $rows ] = History::rows( $filters, false, 0, 500 );
 		return array_map( array( History::class, 'entry' ), $rows );
 	}
@@ -205,7 +206,9 @@ final class HistoryTest extends \WP_UnitTestCase {
 		Journal::flush();
 		$this->assertCount( 1, $this->of( 'option:mw_test_joined' ) );
 		$this->assertSame( 2, $this->of( 'option:mw_test_joined' )[0]['count'] );
-		$wpdb->query( $wpdb->prepare( 'UPDATE ' . Journal::table() . ' SET first_at = %s WHERE entity = %s', Entry::now( microtime( true ) - Entry::WINDOW - 1 ), 'option:mw_test_joined' ) );
+		$c = $this->db(); // as the entry would be had it begun ten minutes ago
+		$c->query( 'UPDATE ' . Journal::table() . " SET first_at = '" . Entry::now( microtime( true ) - Entry::WINDOW - 1 ) . "' WHERE entity = 'option:mw_test_joined'" );
+		$c->close();
 		update_option( 'mw_test_joined', 'c' );
 		$this->assertCount( 2, $this->of( 'option:mw_test_joined' ), 'past ten minutes from its first write: a new entry' );
 	}
@@ -224,14 +227,13 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$t    = Journal::table();
 		$done = false;
 		// Between this request reading the entry and writing it, a third request joins it with a part of its own.
-		add_filter( 'query', function ( $sql ) use ( $t, &$done ) {
-			if ( ! $done && is_string( $sql ) && str_starts_with( $sql, "UPDATE `{$t}`" ) ) {
+		add_action( 'mw_history_joining', function ( $id ) use ( $t, &$done ) {
+			if ( ! $done ) {
 				$done = true;
 				$c    = $this->db();
-				$c->query( "UPDATE `{$t}` SET count = count + 1, parts = JSON_ARRAY_APPEND(parts, '$', 'meta:weight') WHERE entity LIKE 'post:%' AND actor_type = 'person' ORDER BY id DESC LIMIT 1" );
+				$c->query( "UPDATE `{$t}` SET count = count + 1, parts = JSON_ARRAY_APPEND(parts, '$', 'meta:weight') WHERE id = " . (int) $id );
 				$c->close();
 			}
-			return $sql;
 		} );
 		Journal::flush();
 		$this->assertTrue( $done );
@@ -239,6 +241,41 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertCount( 1, $mine );
 		$this->assertSame( array( 'meta:colour', 'meta:weight', 'meta:size' ), $mine[0]['parts'], 'no request lost a part' );
 		$this->assertSame( 3, $mine[0]['count'] );
+	}
+
+	public function test_the_history_is_written_on_its_own_connection_and_only_when_asked(): void {
+		global $wpdb;
+		for ( $i = 1; $i <= 150; $i++ ) {
+			update_option( "mw_test_held_{$i}", 1 );
+		}
+		$this->assertSame( 0, (int) $this->db()->query( 'SELECT COUNT(*) FROM `' . Journal::table() . "` WHERE entity LIKE 'option:mw\\_test\\_held\\_%'" )->fetch_row()[0], 'nothing written in the middle of the request' );
+		$before = $wpdb->num_queries;
+		Journal::flush();
+		$this->assertSame( $before, $wpdb->num_queries, "not one query on the site's connection" );
+		$this->assertCount( 150, array_filter( $this->entries(), static fn( $e ) => str_starts_with( $e['entity'], 'option:mw_test_held_' ) ) );
+	}
+
+	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {
+		for ( $i = 1; $i <= Journal::CAP + 25; $i++ ) {
+			update_option( "mw_test_many_{$i}", 1 );
+		}
+		$this->assertSame( Journal::CAP, Journal::held() );
+		$dropped = $this->entries( array( 'entity' => 'history' ) );
+		$this->assertSame( array( array( 'dropped' ), 25 ), array( $dropped[0]['parts'] ?? null, $dropped[0]['count'] ?? null ), wp_json_encode( $dropped ) );
+	}
+
+	public function test_automatic_writes_are_upserted_into_their_window_with_their_first_parts(): void {
+		wp_set_current_user( $this->editor()->ID );
+		$post = self::factory()->post->create(); // an editor's
+		wp_set_current_user( 0 );
+		Journal::flush();
+		update_post_meta( $post, 'colour', 'blue' ); // a visitor's request
+		Journal::flush();
+		Journal::reset(); // another visitor's
+		update_post_meta( $post, 'size', 'large' );
+		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'visitor' === $e['actor_type'] && 'update' === $e['action'] ) );
+		$this->assertCount( 1, $mine, wp_json_encode( $this->of( "post:{$post}" ) ) );
+		$this->assertSame( array( array( 'meta:colour' ), 2 ), array( $mine[0]['parts'], $mine[0]['count'] ), 'joined by one statement: counted, its parts the first writer\'s' );
 	}
 
 	public function test_scheduled_tasks_and_a_queue_running_a_job_are_recorded_as_such(): void {
@@ -507,6 +544,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 		foreach ( array( 'option:old_a', 'option:old_b' ) as $entity ) {
 			$wpdb->insert( Journal::table(), array( 'entry' => Ids::make( 'hist' ), 'first_at' => $old, 'at' => $old, 'kind' => 'option', 'entity' => $entity, 'parts' => '[]', 'action' => 'update', 'actor_type' => 'cron', 'source' => 'wordpress' ) );
 		}
+		$wpdb->query( 'COMMIT' );
 		for ( $i = 1; $i <= 5; $i++ ) {
 			update_option( "mw_test_keep_{$i}", 1 );
 		}
@@ -528,10 +566,12 @@ final class HistoryTest extends \WP_UnitTestCase {
 			update_option( "mw_test_gap_{$i}", 1 );
 		}
 		Journal::flush();
-		$wpdb->query( "DELETE FROM `{$t}` WHERE entity IN ('option:mw_test_gap_2', 'option:mw_test_gap_3', 'option:mw_test_gap_4', 'option:mw_test_gap_5')" ); // ids with gaps between them
-		$have = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$t}`" );
+		$c = $this->db();
+		$c->query( "DELETE FROM `{$t}` WHERE entity IN ('option:mw_test_gap_2', 'option:mw_test_gap_3', 'option:mw_test_gap_4', 'option:mw_test_gap_5')" ); // ids with gaps between them
+		$have = (int) $c->query( "SELECT COUNT(*) FROM `{$t}`" )->fetch_row()[0];
+		$c->close();
 		$this->assertSame( 0, History::prune( null, $have ), 'as many entries as the cap: nothing goes, however far apart their ids' );
-		$this->assertSame( $have, (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$t}`" ) );
+		$this->assertSame( $have, History::count( $have ) );
 	}
 
 	public function test_the_screens_filters_have_indexes(): void {
@@ -564,6 +604,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 		global $wpdb;
 		$old = Entry::now( microtime( true ) - 91 * DAY_IN_SECONDS );
 		$wpdb->insert( Journal::table(), array( 'entry' => Ids::make( 'hist' ), 'first_at' => $old, 'at' => $old, 'kind' => 'option', 'entity' => 'option:old', 'parts' => '[]', 'action' => 'update', 'actor_type' => 'cron', 'source' => 'wordpress' ) );
+		$wpdb->query( 'COMMIT' );
 		$upto = History::prune_upto( gmdate( 'Y-m-d H:i:s', time() - History::KEEP_DAYS * DAY_IN_SECONDS ) );
 		$this->assertSame( (int) $wpdb->insert_id, $upto, 'the newest entry begun before the cut-off' );
 		foreach ( array( History::prune_upto_sql( gmdate( 'Y-m-d H:i:s' ) ), History::prune_sql( $upto ) ) as $sql ) {

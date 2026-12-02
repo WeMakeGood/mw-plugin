@@ -86,17 +86,17 @@ final class Drift {
 		}
 		$now = $this->rows->read( $t, $key, false );
 		if ( null === $now ) {
-			return $base + array( 'absent' => true ) + self::history( $table, $key, null );
+			return $base + array( 'absent' => true ) + $this->history( $table, $key, null );
 		}
 		if ( $this->rows->own_option( $t, $now[1] ) ) {
 			return $base + array( 'refused' => 'own_option' );
 		}
-		return $base + array( 'fingerprint' => $now[0], 'values' => (object) $now[1] ) + self::history( $table, $key, $now[1] );
+		return $base + array( 'fingerprint' => $now[0], 'values' => (object) $now[1] ) + $this->history( $table, $key, $now[1] );
 	}
 
 	/** The latest entry of the site's history that touched the row, when there is one (History::latest). */
-	private static function history( string $table, string $key, ?array $values ): array {
-		$e = History::latest( $table, $key, $values );
+	private function history( string $table, string $key, ?array $values ): array {
+		$e = History::latest( $table, $key, $values, $this->db ); // in the same snapshot as the row
 		return null === $e ? array() : array( 'history' => $e );
 	}
 }

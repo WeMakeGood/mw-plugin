@@ -19,15 +19,16 @@
  * FRAMES frames without arguments, taken only for a write that is recorded; wordpress when there's none. This plugin's
  * own frames are passed over.
  *
- * Writes are gathered in the request (at most BUFFER entries, none older than AGE seconds) and written when it ends,
- * each joined to its entry in the table when one of the same actor, source and thing began within the window. A write
- * that fails is never the site's failure: the history's last problem is kept (PROBLEM) and shown on its screen.
+ * Writes are gathered in the request (at most CAP entries; writes past that are counted, and the count recorded) and
+ * written when it ends, on the history's own database connection (flush()). A write that fails is never the site's
+ * failure, and is never printed: the history's last problem is kept (PROBLEM) and shown on its screen.
  */
 
 namespace ManagedWord\Plugin\History;
 
 use ManagedWord\Plugin\Ids;
 use ManagedWord\Plugin\Plugin;
+use ManagedWord\Plugin\Release\Db;
 use ManagedWord\Plugin\Release\Releases;
 
 final class Journal {
@@ -36,13 +37,15 @@ final class Journal {
 	const PROBLEM = 'mw_history_problem';
 
 	const FRAMES = 40;
-	const BUFFER = 100;
-	const AGE    = 30.0;
+
+	/** The most entries a request holds: writes to anything more are only counted. */
+	const CAP = 2000;
 
 	/** @var array<string, array<string,mixed>> what this request has written, not yet in the table */
 	private static array $buffer = array();
 
-	private static ?float $oldest = null;
+	/** Writes this request couldn't hold (CAP), counted. */
+	private static int $dropped = 0;
 
 	/** While the history writes itself, nothing it does is recorded. */
 	private static bool $writing = false;
@@ -91,18 +94,15 @@ final class Journal {
 	 * in a release or update when one is named.
 	 */
 	public static function through( ?string $by, ?string $release = null ): void {
-		self::flush(); // what came before is someone else's
 		self::$context = array( 'by' => $by, 'release' => $release );
 	}
 
 	/** The release or update the changes from here on are made in (the request's person kept). */
 	public static function in_release( ?string $release ): void {
-		self::flush();
 		self::$context = array( 'by' => self::$context['by'] ?? null, 'release' => $release );
 	}
 
 	public static function done(): void {
-		self::flush();
 		self::$context = null;
 	}
 
@@ -237,113 +237,207 @@ final class Journal {
 	/* ------------------------------------------------------------------------------------------ writing */
 
 	/**
-	 * A write to a thing: recorded in this request's entries, to be written when it ends.
+	 * A write to a thing: recorded in this request's entries, to be written when it ends. At most CAP entries are held:
+	 * a write to anything new past that is counted (dropped) instead, and the count written with the rest.
 	 *
 	 * @param string[] $parts What in it was written (column names, meta:<key>, terms:<taxonomy>, file:<path>).
-	 * @param ?array{0: string, 1: string, 2: string, 3: string} $who actor(), when the caller knows it already
+	 * @param ?array{0: string, 1: string, 2: string, 3: string} $who [ actor_type, actor, login, release ], when the
+	 *                                                              caller knows it already
 	 */
 	public static function record( string $entity, string $action, array $parts = array(), ?string $source = null, ?array $who = null ): void {
 		if ( self::$writing ) {
 			return;
 		}
-		$t                        = microtime( true );
-		$now                      = Entry::now( $t );
+		$now = Entry::now();
 		if ( null !== $who ) {
-			[ $type, $actor, $login, $release ] = $who; // decided already (a release's own changes)
+			[ $type, $actor, $login, $release ] = $who;
 			$uid                                = -1;
 		} else {
 			[ $type, $uid, $actor, $release ] = self::facts();
 			$login                            = '';
 		}
-		$source                 ??= self::source();
-		$entity                   = Entity::fit( $entity );
-		$key                      = "{$entity}\0{$type}\0" . ( $uid ?? '?' ) . "\0{$actor}\0{$source}\0{$release}\0" . ( in_array( $action, Entry::OWN, true ) ? $action : '' );
-		[ $parts, $more ]         = Entry::parts( array(), 0, $parts );
-		$entry                    = array( 'first_at' => $now, 'at' => $now, 'count' => 1, 'parts' => $parts, 'more' => $more, 'action' => $action );
+		$source         ??= self::source();
+		$entity           = Entity::fit( $entity );
+		$key              = "{$entity}\0{$type}\0" . ( $uid ?? '?' ) . "\0{$actor}\0{$source}\0{$release}\0" . ( in_array( $action, Entry::OWN, true ) ? $action : '' );
+		[ $parts, $more ] = Entry::parts( array(), 0, $parts );
+		$entry            = array( 'first_at' => $now, 'at' => $now, 'count' => 1, 'parts' => $parts, 'more' => $more, 'action' => $action );
 		if ( isset( self::$buffer[ $key ] ) && Entry::joins( self::$buffer[ $key ]['first_at'], $now ) ) {
 			self::$buffer[ $key ] = Entry::merge( self::$buffer[ $key ], $entry );
-		} else {
-			if ( isset( self::$buffer[ $key ] ) ) {
-				self::flush(); // its ten minutes are over: written, and a new one begun
-			}
-			self::$buffer[ $key ] = $entry + array( 'entity' => $entity, 'actor_type' => $type, 'uid' => $uid, 'actor' => $actor, 'login' => $login, 'source' => $source, 'release' => $release );
-			self::$oldest       ??= $t;
+			return;
 		}
+		if ( count( self::$buffer ) >= self::CAP ) {
+			++self::$dropped; // memory is bounded: what can't be held is counted
+			return;
+		}
+		if ( isset( self::$buffer[ $key ] ) ) {
+			self::$buffer[ $key . "\0" . count( self::$buffer ) ] = self::$buffer[ $key ]; // its ten minutes are over: kept as it is
+		}
+		self::$buffer[ $key ] = $entry + array( 'entity' => $entity, 'actor_type' => $type, 'uid' => $uid, 'actor' => $actor, 'login' => $login, 'source' => $source, 'release' => $release );
 		if ( ! self::$registered ) {
 			self::$registered = true;
 			register_shutdown_function( array( self::class, 'flush' ) ); // after WordPress's own shutdown: its writes too
 		}
-		if ( count( self::$buffer ) >= self::BUFFER || $t - (float) self::$oldest > self::AGE ) {
-			self::flush();
-		}
 	}
 
-	/** This request's entries written to the table. */
+	/**
+	 * This request's entries written, when it ends (and when a test or a reader in the same request asks), on the
+	 * history's own connection (Release\Db: never the site's, whatever transaction its code has open, and never printing
+	 * an error). Writes by automatic actors (visitor, cron, queue, rest, cli) are one atomic upsert each, joined to the
+	 * entry of their ten-minute window (upsert_key) with no read and no row held; a person's, the agent's and Managed
+	 * Word's are joined exactly to the entry they continue (join()), found by one lookup for all of them.
+	 */
 	public static function flush(): void {
-		if ( self::$writing || ! self::$buffer ) {
+		if ( self::$writing || ( ! self::$buffer && 0 === self::$dropped ) ) {
 			return;
 		}
 		self::$writing = true;
+		$db            = null;
 		try {
-			$buffer       = self::$buffer;
-			self::$buffer = array();
-			self::$oldest = null;
-			// Who each is, decided now; entries that turn out to be the same actor's are one.
-			$entries = array();
+			$buffer        = self::$buffer;
+			$dropped       = self::$dropped;
+			self::$buffer  = array();
+			self::$dropped = 0;
+			$entries       = array();
 			foreach ( $buffer as $e ) {
 				if ( -1 !== $e['uid'] ) {
 					[ $e['actor_type'], $e['actor'], $e['login'] ] = self::resolve( $e['actor_type'], $e['uid'], $e['actor'] );
 				}
-				$key = "{$e['entity']}\0{$e['actor_type']}\0{$e['actor']}\0{$e['source']}\0{$e['release']}\0" . ( in_array( $e['action'], Entry::OWN, true ) ? $e['action'] : '' );
+				$key = self::key( $e );
 				if ( isset( $entries[ $key ] ) && Entry::joins( $entries[ $key ]['first_at'], $e['at'] ) ) {
 					$entries[ $key ] = Entry::merge( $entries[ $key ], $e );
 				} else {
 					$entries[ isset( $entries[ $key ] ) ? $key . "\0" . count( $entries ) : $key ] = $e;
 				}
 			}
-			foreach ( $entries as $e ) {
-				self::write( $e );
+			if ( $dropped > 0 ) {
+				[ $type, $uid, $actor, $release ] = self::facts();
+				[ $type, $actor, $login ]         = self::resolve( $type, $uid, $actor );
+				$now                              = Entry::now();
+				$entries[]                        = array( 'entity' => 'history', 'action' => 'update', 'parts' => array( 'dropped' ), 'more' => 0, 'count' => $dropped, 'first_at' => $now, 'at' => $now, 'actor_type' => $type, 'actor' => $actor, 'login' => $login, 'source' => 'plugin:managedword', 'release' => $release );
 			}
+			$db    = self::db();
+			$exact = array();
+			$auto  = array();
+			foreach ( $entries as $e ) {
+				if ( in_array( $e['actor_type'], Entry::EXACT, true ) ) {
+					$exact[] = $e;
+				} else {
+					$auto[] = $e;
+				}
+			}
+			self::upsert( $db, $auto );
+			self::exact( $db, $exact );
+		} catch ( \Throwable $e ) {
+			self::problem( "The site's history couldn't be written: " . $e->getMessage(), $db );
 		} finally {
+			if ( null !== $db ) {
+				$db->close();
+			}
 			self::$writing = false;
 		}
 	}
 
-	/** One entry written: joined to the entry it continues, or inserted. */
-	private static function write( array $e ): void {
-		global $wpdb;
-		$t     = self::table();
-		$since = Entry::now( Entry::seconds( (string) $e['at'] ) - Entry::WINDOW );
-		$own   = in_array( $e['action'], Entry::OWN, true ) ? $wpdb->prepare( 'action = %s', $e['action'] ) : "action NOT IN ('" . implode( "','", Entry::OWN ) . "')";
-		// An object made in this request (a post, a user…: an ID never used before) has no entry to join: not looked for.
-		$new   = 'insert' === $e['action'] && in_array( Entity::kind( (string) $e['entity'] ), array( 'post', 'user', 'term', 'comment', 'link' ), true );
-		$was   = $new ? null : $wpdb->get_row( $wpdb->prepare( "SELECT id, first_at, `at`, count, parts, parts_more, action FROM `{$t}` WHERE entity = %s AND actor_type = %s AND actor = %s AND source = %s AND release_id = %s AND first_at >= %s AND {$own} ORDER BY id DESC LIMIT 1", $e['entity'], $e['actor_type'], $e['actor'], $e['source'], $e['release'], $since ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-		if ( ! $new && '' !== $wpdb->last_error ) {
-			self::problem( "The site's history couldn't be read: {$wpdb->last_error}" );
+	/** The history's own connection: short lock waits, so a held row never keeps a request. */
+	public static function db(): Db {
+		$db = Db::open();
+		$db->q( 'SET SESSION innodb_lock_wait_timeout = 5' );
+		return $db;
+	}
+
+	/** What makes two entries one: the thing, who, which code, the release, and an action never merged. */
+	private static function key( array $e ): string {
+		return "{$e['entity']}\0{$e['actor_type']}\0{$e['actor']}\0{$e['source']}\0{$e['release']}\0" . ( in_array( $e['action'], Entry::OWN, true ) ? $e['action'] : '' );
+	}
+
+	/** Whether parts name a column of the object (or none at all): what drift.get matches an object's own row by. */
+	public static function cols( array $parts ): int {
+		if ( ! $parts ) {
+			return 1;
+		}
+		foreach ( $parts as $p ) {
+			if ( ! str_contains( (string) $p, ':' ) ) {
+				return 1;
+			}
+		}
+		return 0;
+	}
+
+	/** The columns an entry is written with. */
+	const COLUMNS = 'entry, upsert_key, first_at, `at`, kind, entity, parts, cols, parts_more, count, action, actor_type, actor, login, source, release_id';
+
+	/** An entry's values, as a row of a multi-row INSERT. */
+	private static function values( Db $db, array $e, ?string $upsert ): string {
+		$v = array(
+			$db->str( Ids::make( 'hist', (int) floor( Entry::seconds( (string) $e['first_at'] ) * 1000 ) ) ),
+			$db->str( $upsert ),
+			$db->str( (string) $e['first_at'] ),
+			$db->str( (string) $e['at'] ),
+			$db->str( Entity::kind( (string) $e['entity'] ) ),
+			$db->str( (string) $e['entity'] ),
+			$db->str( (string) wp_json_encode( array_values( $e['parts'] ) ) ),
+			(string) self::cols( $e['parts'] ),
+			(string) (int) $e['more'],
+			(string) (int) $e['count'],
+			$db->str( (string) $e['action'] ),
+			$db->str( (string) $e['actor_type'] ),
+			$db->str( (string) $e['actor'] ),
+			$db->str( (string) $e['login'] ),
+			$db->str( (string) $e['source'] ),
+			$db->str( (string) $e['release'] ),
+		);
+		return '(' . implode( ',', $v ) . ')';
+	}
+
+	/** Rows written a statement at a time. */
+	const ROWS = 500;
+
+	/**
+	 * Automatic actors' entries: each upserted into the entry of its fixed ten-minute window, by one atomic statement
+	 * (a batch of them a statement): its count added, its latest write moved on, its action merged; its parts are the
+	 * first writer's (later parts in the same window aren't added: approximate, for automatic writes only).
+	 */
+	private static function upsert( Db $db, array $entries ): void {
+		$t = self::table();
+		foreach ( array_chunk( $entries, self::ROWS ) as $chunk ) {
+			$rows = array();
+			foreach ( $chunk as $e ) {
+				$window = (int) floor( Entry::seconds( (string) $e['first_at'] ) / Entry::WINDOW );
+				$rows[] = self::values( $db, $e, md5( self::key( $e ) . "\0{$window}" ) );
+			}
+			$db->q( "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $rows )
+				. " ON DUPLICATE KEY UPDATE `at` = GREATEST(`at`, VALUES(`at`)), count = count + VALUES(count), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))" );
+		}
+	}
+
+	/**
+	 * A person's, the agent's and Managed Word's entries: the entries they may continue found by one lookup, each joined
+	 * exactly (join()), the rest inserted a batch at a time.
+	 */
+	private static function exact( Db $db, array $entries ): void {
+		if ( ! $entries ) {
 			return;
 		}
-		if ( is_array( $was ) && Entry::joins( (string) $was['first_at'], (string) $e['at'] ) ) {
-			$done = self::join( $e, $was );
-		} else {
-			$done = $wpdb->insert( $t, array(
-				'entry'      => Ids::make( 'hist', (int) floor( Entry::seconds( (string) $e['first_at'] ) * 1000 ) ),
-				'first_at'   => $e['first_at'],
-				'at'         => $e['at'],
-				'kind'       => Entity::kind( (string) $e['entity'] ),
-				'entity'     => $e['entity'],
-				'parts'      => (string) wp_json_encode( $e['parts'] ),
-				'parts_more' => $e['more'],
-				'count'      => $e['count'],
-				'action'     => $e['action'],
-				'actor_type' => $e['actor_type'],
-				'actor'      => $e['actor'],
-				'login'      => $e['login'],
-				'source'     => $e['source'],
-				'release_id' => $e['release'],
-			) );
+		$t      = self::table();
+		$since  = min( array_map( static fn( $e ) => Entry::seconds( (string) $e['first_at'] ), $entries ) ) - Entry::WINDOW;
+		$names  = array_unique( array_map( static fn( $e ) => $db->str( (string) $e['entity'] ), $entries ) );
+		$found  = array();
+		foreach ( array_chunk( $names, self::ROWS ) as $chunk ) {
+			foreach ( $db->all( "SELECT id, entity, actor_type, actor, source, release_id, first_at, `at`, count, parts, parts_more, action FROM `{$t}` WHERE entity IN (" . implode( ',', $chunk ) . ') AND upsert_key IS NULL AND first_at >= ' . $db->str( Entry::now( $since ) ) . ' ORDER BY id DESC' ) as $r ) {
+				$key = self::key( array( 'entity' => $r['entity'], 'actor_type' => $r['actor_type'], 'actor' => $r['actor'], 'source' => $r['source'], 'release' => $r['release_id'], 'action' => $r['action'] ) );
+				$found[ $key ] ??= $r; // the newest of each
+			}
 		}
-		if ( false === $done ) {
-			self::problem( "The site's history couldn't be written: {$wpdb->last_error}" );
+		$new = array();
+		foreach ( $entries as $e ) {
+			$was = $found[ self::key( $e ) ] ?? null;
+			if ( null !== $was && Entry::joins( (string) $was['first_at'], (string) $e['at'] ) ) {
+				self::join( $db, $e, $was );
+			} else {
+				$new[] = self::values( $db, $e, null );
+			}
+		}
+		foreach ( array_chunk( $new, self::ROWS ) as $chunk ) {
+			$db->q( "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $chunk ) );
 		}
 	}
 
@@ -352,40 +446,58 @@ final class Journal {
 
 	/**
 	 * A write joined to its entry, as one atomic merge: the entry is written only if it's still as it was read (its
-	 * count, which every join raises); when another request joined it meanwhile, it's read again (a locking read, so
-	 * it's the latest) and merged again, so neither request's parts are lost. A request that flushes inside a
-	 * transaction of its own code on MariaDB with innodb_snapshot_isolation (11.6 and later) gets an error instead of
-	 * no row changed: that join is lost, and recorded as the history's problem. Returns what the last statement
-	 * returned (false when the database refused it).
-	 *
-	 * @return int|bool
+	 * count, which every join raises); when another request joined it meanwhile, it's read again and merged again, so
+	 * neither request's parts are lost. After RETRIES, it's written whatever it holds: a part may then be lost, never
+	 * the write.
 	 */
-	private static function join( array $e, array $was ) {
-		global $wpdb;
+	private static function join( Db $db, array $e, array $was ): void {
 		$t = self::table();
 		for ( $try = 0; ; $try++ ) {
 			$parts  = json_decode( (string) $was['parts'], true );
 			$merged = Entry::merge( array( 'first_at' => (string) $was['first_at'], 'at' => (string) $was['at'], 'count' => (int) $was['count'], 'parts' => is_array( $parts ) ? $parts : array(), 'more' => (int) $was['parts_more'], 'action' => (string) $was['action'] ), $e );
-			$last   = $try >= self::RETRIES; // after that, written whatever it holds: a part may then be lost, never the write
-			$done   = $wpdb->query( $wpdb->prepare( "UPDATE `{$t}` SET `at` = GREATEST(`at`, %s), count = count + %d, parts = %s, parts_more = %d, action = %s WHERE id = %d" . ( $last ? '' : ' AND count = %d' ), array_merge( array( $e['at'], $e['count'], (string) wp_json_encode( $merged['parts'] ), $merged['more'], $merged['action'], (int) $was['id'] ), $last ? array() : array( (int) $was['count'] ) ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL
-			if ( false === $done || $done > 0 || $last ) {
-				return $done;
+			$last   = $try >= self::RETRIES;
+			do_action( 'mw_history_joining', (int) $was['id'] ); // (tests: another request joining it meanwhile)
+			$done   = $db->q( "UPDATE `{$t}` SET `at` = GREATEST(`at`, " . $db->str( (string) $e['at'] ) . '), count = count + ' . (int) $e['count'] . ', parts = ' . $db->str( (string) wp_json_encode( $merged['parts'] ) ) . ', cols = ' . self::cols( $merged['parts'] ) . ', parts_more = ' . (int) $merged['more'] . ', action = ' . $db->str( $merged['action'] ) . ' WHERE id = ' . (int) $was['id'] . ( $last ? '' : ' AND count = ' . (int) $was['count'] ) );
+			if ( $done > 0 || $last ) {
+				return;
 			}
-			$again = $wpdb->get_row( $wpdb->prepare( "SELECT id, first_at, `at`, count, parts, parts_more, action FROM `{$t}` WHERE id = %d FOR UPDATE", (int) $was['id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-			if ( ! is_array( $again ) ) {
-				return false; // pruned meanwhile
+			$again = $db->all( "SELECT id, first_at, `at`, count, parts, parts_more, action FROM `{$t}` WHERE id = " . (int) $was['id'] );
+			if ( ! $again ) {
+				return; // pruned meanwhile
 			}
-			$was = $again;
+			$was = $again[0];
 		}
 	}
 
-	/** Why the history couldn't be written, kept once a request for its screen (never a path: the database's words). */
-	public static function problem( string $why ): void {
+	/**
+	 * Why the history couldn't be written, kept once a request for its screen (never a path: the database's words),
+	 * written on the history's connection when it has one, never printed.
+	 */
+	public static function problem( string $why, ?Db $db = null ): void {
 		if ( self::$problem ) {
 			return;
 		}
 		self::$problem = true;
-		update_option( self::PROBLEM, array( 'why' => mb_substr( $why, 0, 500 ), 'at' => gmdate( 'c' ) ), false );
+		global $wpdb;
+		$value = serialize( array( 'why' => mb_substr( $why, 0, 500 ), 'at' => gmdate( 'c' ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions -- as WordPress stores an option
+		try {
+			$own = $db ?? self::db();
+			$own->q( "INSERT INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (" . $own->str( self::PROBLEM ) . ', ' . $own->str( $value ) . ", 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
+			if ( null === $db ) {
+				$own->close();
+			}
+		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+			// the database can't be reached at all: nothing more the history can do
+		}
+		if ( function_exists( 'wp_cache_delete' ) ) {
+			wp_cache_delete( self::PROBLEM, 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+		}
+	}
+
+	/** How many entries this request holds, not yet written. */
+	public static function held(): int {
+		return count( self::$buffer );
 	}
 
 	/** Whether this request is writing the history itself (its own queries aren't the site's). */
@@ -395,8 +507,8 @@ final class Journal {
 
 	/** This request's entries not yet written, dropped (tests; a request whose changes were all rolled back). */
 	public static function forget(): void {
-		self::$buffer = array();
-		self::$oldest = null;
+		self::$buffer  = array();
+		self::$dropped = 0;
 	}
 
 	/** Forgets what was found about the request (tests: one process plays several requests). */

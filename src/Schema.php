@@ -17,7 +17,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 18;
+	const VERSION = 19;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -54,8 +54,8 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'journal' => array(
-			'columns' => array( 'id', 'entry', 'first_at', 'at', 'kind', 'entity', 'parts', 'parts_more', 'count', 'action', 'actor_type', 'actor', 'login', 'source', 'release_id' ),
-			'indexes' => array( 'PRIMARY' => true, 'entry' => true, 'first_at' => false, 'entity' => false, 'kind' => false, 'release_id' => false, 'actor_type' => false, 'source' => false, 'login' => false ),
+			'columns' => array( 'id', 'entry', 'upsert_key', 'first_at', 'at', 'kind', 'entity', 'parts', 'cols', 'parts_more', 'count', 'action', 'actor_type', 'actor', 'login', 'source', 'release_id' ),
+			'indexes' => array( 'PRIMARY' => true, 'entry' => true, 'upsert_key' => true, 'first_at' => false, 'entity' => false, 'kind' => false, 'release_id' => false, 'actor_type' => false, 'source' => false, 'login' => false ),
 		),
 	);
 
@@ -211,11 +211,13 @@ final class Schema {
 		dbDelta( 'CREATE TABLE ' . self::table( 'journal' ) . " (
   id bigint unsigned NOT NULL AUTO_INCREMENT,
   entry varchar(40) NOT NULL,
+  upsert_key char(32) NULL,
   first_at datetime(6) NOT NULL,
   at datetime(6) NOT NULL,
   kind varchar(20) NOT NULL,
   entity varchar(191) NOT NULL,
   parts text NOT NULL,
+  cols tinyint NOT NULL DEFAULT 1,
   parts_more int unsigned NOT NULL DEFAULT 0,
   count int unsigned NOT NULL DEFAULT 1,
   action varchar(12) NOT NULL,
@@ -226,6 +228,7 @@ final class Schema {
   release_id varchar(40) NOT NULL DEFAULT '',
   PRIMARY KEY  (id),
   UNIQUE KEY entry (entry),
+  UNIQUE KEY upsert_key (upsert_key),
   KEY first_at (first_at),
   KEY entity (entity,id),
   KEY kind (kind,id),

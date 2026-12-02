@@ -357,6 +357,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 
 	/** The site's history of one update, as history.list gives it. */
 	private function history_of( string $id ): array {
+		\ManagedWord\Plugin\History\Journal::flush();
 		[ $rows ] = \ManagedWord\Plugin\History\History::rows( array( 'release' => $id ), false, 0, 500 );
 		return array_map( array( \ManagedWord\Plugin\History\History::class, 'entry' ), $rows );
 	}

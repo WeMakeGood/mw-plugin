@@ -49,8 +49,12 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   terms, users, comments, links, code) and plugins' own tables through `$wpdb`'s `query` filter (as whole tables);
   `Journal` works out who (`actor()`: Managed Word's request, release or update first, with the request's `by`; then
   queue, cron, cli, the signed-in user, rest, visitor) and which code (`source()`: a bounded backtrace), gathers a
-  request's writes and joins them to entries begun within ten minutes (`Entry`), each join an atomic merge (written
-  only while the entry's count is as read; read again and merged again otherwise). Values are never recorded. Releases and
+  request's writes (at most `Journal::CAP` entries; more are counted, and the count recorded) and writes them when the
+  request ends, on its own database connection (`Release\Db`), never the site's, never printing an error. Automatic
+  actors' entries (visitor, cron, queue, rest, cli) are upserted into a fixed ten-minute window (`upsert_key`), one
+  statement for a batch, their parts the first writer's; a person's, the agent's and Managed Word's are joined exactly
+  to an entry begun within ten minutes (`Entry`), found by one lookup, each join an atomic merge (written only while
+  the entry's count is as read; read again and merged again otherwise). History is read on its own connection too. Values are never recorded. Releases and
   updates write through their own connection, unseen by the hooks: each records its applied changes itself
   (`History::record_release`, with `by_person` from its record); an update rolled back has its entries removed.
   Left out as WordPress's own scratch or bookkeeping: transients, `cron`, `rewrite_rules`, `session_tokens`, revisions,
