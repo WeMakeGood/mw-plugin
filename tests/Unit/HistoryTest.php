@@ -122,6 +122,42 @@ final class HistoryTest extends TestCase {
 		$this->assertNull( Queries::named( "DELETE FROM wp_options WHERE option_name = '_transient_timeout_x'", 'options' ) );
 		$this->assertSame( array( 'table:options', null ), Queries::named( "DELETE FROM wp_options WHERE option_name LIKE '_transient_%' OR option_name = 'blogname'", 'options' ) );
 		$this->assertSame( array( 'table:posts', null ), Queries::named( "UPDATE wp_posts SET post_title = 'x' WHERE ID = 3", 'posts' ) );
+		$this->assertSame( array( 'option:blogname', null ), Queries::named( "UPDATE wp_options SET option_value = 'x' WHERE `wp_options`.`option_name` = 'blogname' LIMIT 1", 'options' ) );
+		$this->assertNull( Queries::named( "DELETE FROM wp_options WHERE option_name IN ('_transient_a', '_site_transient_b')", 'options' ) );
+	}
+
+	public function test_a_direct_write_is_named_only_when_its_where_clause_is_nothing_but_its_names(): void {
+		$whole = array( 'table:options', null );
+		foreach ( array(
+			"DELETE FROM wp_options WHERE option_name = 'blogname' OR option_value = 'x'"                          => 'another column',
+			"DELETE FROM wp_options WHERE option_name = 'a' AND autoload = 'yes'"                                 => 'AND another column',
+			"DELETE FROM wp_options WHERE option_name IN (SELECT option_name FROM wp_x)"                          => 'a subquery',
+			"DELETE FROM wp_options WHERE option_name = (SELECT 'a')"                                             => 'a subquery for the value',
+			"DELETE FROM wp_options WHERE NOT option_name = '_transient_a'"                                       => 'NOT',
+			"DELETE FROM wp_options WHERE option_name NOT LIKE '_transient_%'"                                    => 'NOT LIKE',
+			"DELETE FROM wp_options WHERE option_name BETWEEN '_transient_a' AND '_transient_z'"                  => 'BETWEEN',
+			"DELETE FROM wp_options WHERE LOWER(option_name) = '_transient_a'"                                    => 'a function',
+			"DELETE FROM wp_options WHERE option_name = CONCAT('_transient_', 'a')"                               => 'a function for the value',
+			'DELETE FROM wp_options WHERE option_name = "_transient_a"'                                          => 'a double-quoted string',
+			"DELETE FROM wp_options WHERE option_name = '_transient_a' OR 1=1"                                    => 'an always-true OR',
+			"INSERT INTO wp_options (option_name, option_value) SELECT '_transient_a', 'x' FROM DUAL"             => 'INSERT … SELECT',
+			"INSERT INTO wp_options SELECT * FROM wp_options_backup WHERE option_name = '_transient_a'"           => 'INSERT … SELECT with a WHERE',
+			"UPDATE wp_options SET option_value = (SELECT 1 FROM wp_x WHERE option_name = 'a') WHERE option_id = 3" => 'a WHERE inside the SET',
+			"DELETE FROM wp_options WHERE option_name = 'a' -- AND option_name = 'b'"                             => 'a comment',
+		) as $sql => $why ) {
+			$this->assertSame( $whole, Queries::named( $sql, 'options' ), $why );
+		}
+		$meta = array( 'table:postmeta', null );
+		foreach ( array(
+			"DELETE FROM wp_postmeta WHERE post_id = 5 AND meta_key = '_a' AND meta_value = 'x'"                => 'another column',
+			"DELETE FROM wp_postmeta WHERE post_id = 5 OR meta_key = '_a'"                                       => 'OR between object and key',
+			"DELETE FROM wp_postmeta WHERE post_id IN (SELECT ID FROM wp_posts) AND meta_key = '_a'"             => 'a subquery',
+			"DELETE FROM wp_postmeta WHERE meta_key IN ('_a', '_b')"                                             => 'more than one key',
+			"DELETE FROM wp_postmeta WHERE post_id > 5 AND meta_key = '_a'"                                      => 'not an equality',
+		) as $sql => $why ) {
+			$this->assertSame( $meta, Queries::named( $sql, 'postmeta' ), $why );
+		}
+		$this->assertSame( array( 'post:5', 'meta:_a' ), Queries::named( "DELETE FROM wp_postmeta WHERE meta_key = '_a' AND post_id = '5'", 'postmeta' ) );
 	}
 
 	public function test_writes_are_told_from_reads_and_their_table_found(): void {

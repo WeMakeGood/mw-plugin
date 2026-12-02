@@ -72,8 +72,9 @@ final class Queries {
 		$whole = array( Entity::fit( "table:{$short}" ), null );
 		$cols  = self::columns( $sql );
 		if ( 'options' === $short ) {
-			$names = isset( $cols['option_name'] ) ? array( array( '=', $cols['option_name'] ) ) : self::compared( $sql, 'option_name' );
-			if ( ! $names ) {
+			if ( isset( $cols['option_name'] ) ) {
+				$names = array( array( '=', $cols['option_name'] ) );
+			} elseif ( null === ( $names = self::compared( $sql, 'option_name' ) ) ) {
 				return $whole;
 			}
 			$recorded = array_filter( $names, static fn( $n ) => ! self::scratch( $n[1], 'LIKE' === $n[0] ) );
@@ -84,52 +85,107 @@ final class Queries {
 		}
 		if ( isset( self::META[ $short ] ) ) {
 			[ $kind, $col ] = self::META[ $short ];
-			$key            = isset( $cols['meta_key'] ) ? array( array( '=', $cols['meta_key'] ) ) : self::compared( $sql, 'meta_key' );
-			$id             = isset( $cols[ $col ] ) ? array( array( '=', $cols[ $col ] ) ) : self::compared( $sql, $col );
-			if ( 1 !== count( $key ) || '=' !== $key[0][0] ) {
+			if ( $cols ) {
+				$key = $cols['meta_key'] ?? null;
+				$id  = $cols[ $col ] ?? null;
+			} else {
+				$plain = self::meta_where( $sql, $col );
+				if ( null === $plain ) {
+					return $whole;
+				}
+				[ $key, $id ] = $plain;
+			}
+			if ( null === $key ) {
 				return $whole;
 			}
-			$part = Entry::part( 'meta:' . $key[0][1] );
-			if ( 1 === count( $id ) && '=' === $id[0][0] && ctype_digit( $id[0][1] ) && (int) $id[0][1] > 0 ) {
-				return array( "{$kind}:{$id[0][1]}", $part );
-			}
-			return array( $whole[0], $part );
+			$part = Entry::part( 'meta:' . $key );
+			return null !== $id && ctype_digit( $id ) && (int) $id > 0 ? array( "{$kind}:{$id}", $part ) : array( $whole[0], $part );
 		}
 		return $whole;
+	}
+
+	/** A column, perhaps quoted or named with its table. */
+	private static function col( string $name ): string {
+		return '(?:`?\w+`?\.)?`?' . preg_quote( $name, '/' ) . '`?';
+	}
+
+	/** A single-quoted literal (never a double-quoted one: it may be a name under ANSI_QUOTES). */
+	const LIT = "'(?:[^'\\\\]|\\\\.)*'";
+
+	/**
+	 * The WHERE clause of an UPDATE or a DELETE, without a trailing LIMIT or semicolon; null for any other statement
+	 * or one without a WHERE.
+	 */
+	private static function where( string $sql ): ?string {
+		if ( ! preg_match( '/^\s*(?:UPDATE|DELETE)\b/i', $sql ) ) {
+			return null; // an INSERT is read only as one row of values (columns()); an INSERT … SELECT not at all
+		}
+		$at = stripos( $sql, ' WHERE ' );
+		if ( false === $at ) {
+			return null;
+		}
+		return (string) preg_replace( '/\s+LIMIT\s+\d+\s*;?\s*$|\s*;\s*$/i', '', substr( $sql, $at + 7 ) );
+	}
+
+	/**
+	 * The names a WHERE clause compares a column to, when it consists solely of such comparisons (= a literal, IN a
+	 * list of literals, or LIKE a literal pattern) joined by OR: [ [ operator, value ] ]. Null for anything else: a
+	 * subquery, another column, NOT, BETWEEN, a function, a double-quoted string, AND.
+	 *
+	 * @return ?array<int, array{0: string, 1: string}>
+	 */
+	public static function compared( string $sql, string $column ): ?array {
+		$where = self::where( $sql );
+		if ( null === $where ) {
+			return null;
+		}
+		$c   = self::col( $column );
+		$lit = self::LIT;
+		$cmp = "{$c}\\s*=\\s*{$lit}|{$c}\\s+IN\\s*\\(\\s*{$lit}(?:\\s*,\\s*{$lit})*\\s*\\)|{$c}\\s+LIKE\\s+{$lit}";
+		if ( ! preg_match( "/^\\s*(?:{$cmp})(?:\\s+OR\\s+(?:{$cmp}))*\\s*$/is", $where ) ) {
+			return null;
+		}
+		$out = array();
+		preg_match_all( "/{$c}\\s*(=|\\s+IN\\s*\\(|\\s+LIKE\\s+)((?:\\s*,?\\s*{$lit})+)/i", $where, $m, PREG_SET_ORDER );
+		foreach ( $m as $x ) {
+			$op = stripos( $x[1], 'LIKE' ) !== false ? 'LIKE' : '=';
+			preg_match_all( "/{$lit}/", $x[2], $v );
+			foreach ( $v[0] as $one ) {
+				$out[] = array( $op, self::unquote( $one ) );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * A meta table's WHERE clause, when it's solely its key compared to one literal, perhaps AND its object's ID to a
+	 * number: [ key, ID or null ]. Null for anything else.
+	 *
+	 * @return ?array{0: string, 1: ?string}
+	 */
+	public static function meta_where( string $sql, string $id_col ): ?array {
+		$where = self::where( $sql );
+		if ( null === $where ) {
+			return null;
+		}
+		$key = self::col( 'meta_key' ) . '\s*=\s*(' . self::LIT . ')';
+		$id  = self::col( $id_col ) . "\\s*=\\s*'?(\\d+)'?";
+		if ( preg_match( "/^\\s*{$key}\\s*$/is", $where, $m ) ) {
+			return array( self::unquote( $m[1] ), null );
+		}
+		if ( preg_match( "/^\\s*{$id}\\s+AND\\s+{$key}\\s*$/is", $where, $m ) ) {
+			return array( self::unquote( $m[2] ), $m[1] );
+		}
+		if ( preg_match( "/^\\s*{$key}\\s+AND\\s+{$id}\\s*$/is", $where, $m ) ) {
+			return array( self::unquote( $m[1] ), $m[2] );
+		}
+		return null;
 	}
 
 	/** Whether an option name (or a LIKE pattern for names) is only WordPress's scratch: a transient, the cron, the rewrite rules. */
 	private static function scratch( string $name, bool $like ): bool {
 		$n = strtolower( $like ? str_replace( array( '\\_', '\\%' ), array( '_', '%' ), $name ) : $name );
 		return str_starts_with( $n, '_transient_' ) || str_starts_with( $n, '_site_transient_' ) || ( ! $like && in_array( $n, array( 'cron', 'rewrite_rules' ), true ) );
-	}
-
-	/**
-	 * The values a column is compared to in a statement's WHERE clause (=, LIKE, IN): [ [ operator, value ] ], values
-	 * unquoted. Empty when the WHERE clause doesn't name it.
-	 *
-	 * @return array<int, array{0: string, 1: string}>
-	 */
-	public static function compared( string $sql, string $column ): array {
-		$at = stripos( $sql, ' WHERE ' );
-		if ( false === $at ) {
-			return array();
-		}
-		$where = substr( $sql, $at );
-		$out   = array();
-		preg_match_all( '/`?\b' . preg_quote( $column, '/' ) . '`?\s*(=|LIKE)\s*(' . self::VALUE . ')/i', $where, $m, PREG_SET_ORDER );
-		foreach ( $m as $x ) {
-			$out[] = array( strtoupper( $x[1] ), self::unquote( $x[2] ) );
-		}
-		if ( preg_match_all( '/`?\b' . preg_quote( $column, '/' ) . '`?\s+IN\s*\(([^)]*)\)/i', $where, $in ) ) {
-			foreach ( $in[1] as $list ) {
-				preg_match_all( '/' . self::VALUE . '/', $list, $v );
-				foreach ( $v[0] as $one ) {
-					$out[] = array( '=', self::unquote( $one ) );
-				}
-			}
-		}
-		return $out;
 	}
 
 	/**
