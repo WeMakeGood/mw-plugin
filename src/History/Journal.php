@@ -611,10 +611,11 @@ final class Journal {
 
 	/**
 	 * Why the history couldn't be written, kept once a request for its screen (never a path: the database's words),
-	 * written on the connection the history has, or WordPress's own raw, never printed; never by opening another.
+	 * written on the connection the history has, or WordPress's own raw, never printed; never by opening another. $first
+	 * puts one before any other this request (something given up).
 	 */
-	public static function problem( string $why, ?Db $db = null ): void {
-		if ( self::$problem ) {
+	public static function problem( string $why, ?Db $db = null, bool $first = false ): void {
+		if ( self::$problem && ! $first ) {
 			return;
 		}
 		self::$problem = true;

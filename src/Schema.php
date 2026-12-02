@@ -18,7 +18,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 20;
+	const VERSION = 21;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -35,7 +35,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person', 'history_recorded' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person', 'history_recorded', 'history_tries' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
@@ -61,7 +61,7 @@ final class Schema {
 	);
 
 	/** The tables that must be InnoDB. */
-	const TRANSACTIONAL = array( 'release_list', 'releases', 'reservations', 'release_items', 'release_units' );
+	const TRANSACTIONAL = array( 'release_list', 'releases', 'reservations', 'release_items', 'release_units', 'journal' );
 
 	public static function keys(): string {
 		return $GLOBALS['wpdb']->prefix . 'mw_keys';
@@ -81,7 +81,24 @@ final class Schema {
 		if ( (int) get_option( self::OPTION, 0 ) >= self::VERSION ) {
 			return;
 		}
-		self::install();
+		// One request at a time: the others go on as they are rather than repeating its ALTERs (they wait on its locks).
+		global $wpdb;
+		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', self::lock() ) ) ) {
+			return;
+		}
+		try {
+			$now = (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::OPTION ) );
+			if ( $now < self::VERSION ) { // read again, past any cache: the one that held the lock may have finished
+				self::install();
+			}
+		} finally {
+			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::lock() ) );
+		}
+	}
+
+	/** The database lock an upgrade of this install's tables holds. */
+	public static function lock(): string {
+		return substr( 'mw_schema_' . DB_NAME . '_' . $GLOBALS['wpdb']->prefix, 0, 64 );
 	}
 
 	/**
@@ -166,6 +183,7 @@ final class Schema {
   restored_names longtext NULL,
   by_person varchar(40) NULL,
   history_recorded datetime NULL,
+  history_tries tinyint unsigned NOT NULL DEFAULT 0,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );
@@ -238,7 +256,12 @@ final class Schema {
   KEY actor_type (actor_type,id),
   KEY source (source,id),
   KEY login (login,id)
-) {$charset};" );
+) ENGINE=InnoDB {$charset};" );
+		// dbDelta never changes an engine: a history table made otherwise (an older version, a host's default) is moved.
+		$engine = $wpdb->get_var( $wpdb->prepare( 'SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', self::table( 'journal' ) ) );
+		if ( is_string( $engine ) && 'InnoDB' !== $engine ) {
+			$wpdb->query( 'ALTER TABLE `' . self::table( 'journal' ) . '` ENGINE=InnoDB' ); // phpcs:ignore WordPress.DB.PreparedSQL
+		}
 		// dbDelta changes a column's type, never its collation: a request key compares exactly (abc and ABC are two keys).
 		$col = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL COLUMNS FROM `' . self::pulls() . '` LIKE %s', 'request_key' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( is_array( $col ) && 'ascii_bin' !== $col['Collation'] ) {

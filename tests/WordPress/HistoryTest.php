@@ -760,6 +760,55 @@ final class HistoryTest extends \WP_UnitTestCase {
 		}
 	}
 
+	public function test_the_history_table_is_innodb_and_made_so_if_it_isnt(): void {
+		$c = $this->db();
+		$t = Journal::table();
+		$c->query( "ALTER TABLE `{$t}` ENGINE=MyISAM" );
+		\ManagedWord\Plugin\Schema::install();
+		$engine = $c->query( "SELECT engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '{$t}'" )->fetch_row()[0];
+		$c->close();
+		$this->assertSame( 'InnoDB', $engine );
+		$this->assertNull( \ManagedWord\Plugin\Schema::problem() );
+	}
+
+	public function test_only_one_request_upgrades_the_tables_at_a_time(): void {
+		global $wpdb;
+		$schema = \ManagedWord\Plugin\Schema::class;
+		$c      = $this->db();
+		$this->assertSame( '1', (string) $c->query( "SELECT GET_LOCK('" . $schema::lock() . "', 0)" )->fetch_row()[0] ); // another request upgrading now
+		update_option( $schema::OPTION, $schema::VERSION - 1 );
+		$schema::upgrade();
+		$this->assertSame( $schema::VERSION - 1, (int) get_option( $schema::OPTION ), 'it left the upgrade to the request holding the lock' );
+		$c->query( "SELECT RELEASE_LOCK('" . $schema::lock() . "')" );
+		$c->close();
+		$schema::upgrade();
+		$this->assertSame( $schema::VERSION, (int) get_option( $schema::OPTION ) );
+	}
+
+	public function test_a_release_whose_recording_fails_three_times_is_given_up_and_said(): void {
+		$id    = Ids::make( 'rel' );
+		$db    = \ManagedWord\Plugin\Release\Db::open();
+		$store = new \ManagedWord\Plugin\Release\Store( $db, $GLOBALS['wpdb']->prefix );
+		$db->q( 'INSERT INTO `' . $store->list_table() . "` (release_id, owner_key, state, manifest, manifest_hash, units, created, finished) VALUES ('{$id}', 'key_test', 'applied', '', '" . str_repeat( '0', 64 ) . "', '[]', UTC_TIMESTAMP(), UTC_TIMESTAMP())" );
+		add_action( 'mw_history_recording', static function (): void {
+			throw new \RuntimeException( 'The test made the recording fail.' );
+		} );
+		$tried = array();
+		for ( $i = 0; $i < 4; $i++ ) {
+			$tried[] = History::recover(); // each a cron run of its own
+			$GLOBALS['wpdb']->query( 'COMMIT' );
+			Journal::reset();
+		}
+		$tries = (int) $db->one( 'SELECT history_tries FROM `' . $store->list_table() . "` WHERE release_id = '{$id}'" );
+		$db->q( 'DELETE FROM `' . $store->list_table() . "` WHERE release_id = '{$id}'" );
+		$db->close();
+		$this->assertSame( array( 1, 1, 1, 0 ), $tried, 'three tries, then its place in recover() is free' );
+		$this->assertSame( 3, $tries );
+		$said = $this->entries( array( 'release' => $id ) );
+		$this->assertSame( array( 'history', array( 'not_recorded' ), 'managedword' ), array( $said[0]['entity'] ?? null, $said[0]['parts'] ?? null, $said[0]['actor_type'] ?? null ), wp_json_encode( $said ) );
+		$this->assertStringContainsString( $id, (string) ( get_option( Journal::PROBLEM )['why'] ?? '' ) );
+	}
+
 	public function test_pruning_goes_by_when_entries_began_never_by_their_ids(): void {
 		update_option( 'mw_test_recent', 1 ); // recent, with a lower id than what follows
 		Journal::flush();

@@ -215,6 +215,12 @@ final class Store {
 		return 1 === $this->db->q( 'UPDATE `' . $this->list_table() . "` SET " . implode( ', ', $set ) . " WHERE {$where}" );
 	}
 
+	/** Adds one to a release's counter column; returns it now. */
+	public function bump( string $id, string $column ): int {
+		$this->db->q( 'UPDATE `' . $this->list_table() . "` SET `{$column}` = `{$column}` + 1 WHERE release_id = " . $this->db->str( $id ) );
+		return (int) $this->db->one( "SELECT `{$column}` FROM `" . $this->list_table() . '` WHERE release_id = ' . $this->db->str( $id ) );
+	}
+
 	/**
 	 * A release's changes, by n: all of them, or from n = $from on, at most $limit (a page, read as a page).
 	 *

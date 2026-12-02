@@ -61,7 +61,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   updates write through their own connection, unseen by the hooks: each records its applied changes itself
   (`History::record_release`, with `by_person` from its record, at its applied time, in one transaction on the
   history's connection, then `history_recorded` on its record; the daily cron's `History::recover` records again whole
-  any applied release whose recording stopped); an update rolled back has its entries removed.
+  any applied release whose recording stopped, three
+  tries in all, then gives it up and says so: an entry `history`, part `not_recorded`, and the history's problem); an update rolled back has its entries removed.
   A write to WordPress's own tables made around its functions (a plugin's own SQL through `$wpdb`, WP-CLI's
   search-replace: `Hooks::direct()`, from the file that called `$wpdb`) is recorded as what its WHERE clause
   (or a one-row INSERT) plainly names (`Queries::named`: an option, an object's meta key) or else the whole table

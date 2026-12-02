@@ -227,6 +227,7 @@ final class History {
 		// When it was applied: the end of the second it finished in (its record keeps whole seconds), so it comes after
 		// anything written before it.
 		$at               = null === $r['finished'] ? Entry::now() : substr( (string) $r['finished'], 0, 19 ) . '.999999';
+		$tries            = $store->bump( $id, 'history_tries' );
 		[ $type, $actor ] = Entry::ours( $by );
 		$t                = Journal::table();
 		$db               = Journal::db();
@@ -251,6 +252,7 @@ final class History {
 		};
 		try {
 			$db->begin();
+			do_action( 'mw_history_recording', $id ); // (tests: a recording that fails)
 			$db->q( "DELETE FROM `{$t}` WHERE release_id = " . $db->str( $id ) . " AND source = 'plugin:managedword'" ); // what a stopped recording left
 			$from = 0;
 			do {
@@ -284,6 +286,9 @@ final class History {
 			$db->commit();
 		} catch ( \Throwable $e ) {
 			$db->rollback();
+			if ( $tries >= self::TRIES ) {
+				self::gave_up( $db, $id, $e );
+			}
 			throw $e;
 		} finally {
 			$db->close();
@@ -321,6 +326,24 @@ final class History {
 		return array( $entity, null === $part ? $action : 'update', null === $part ? array() : array( $part ) );
 	}
 
+	/** Times a release's recording is tried before it's given up, and said so. */
+	const TRIES = 3;
+
+	/**
+	 * A release whose recording failed TRIES times: given up (recover() leaves it), and said, in the history (an entry
+	 * history, part not_recorded, with its ID) and as the history's problem.
+	 */
+	private static function gave_up( Db $db, string $id, \Throwable $e ): void {
+		$now = Entry::now();
+		try {
+			$db->q( 'INSERT INTO `' . Journal::table() . '` (entry, first_at, `at`, kind, entity, parts, cols, action, actor_type, source, release_id) VALUES ('
+				. $db->str( \ManagedWord\Plugin\Ids::make( 'hist' ) ) . ', ' . $db->str( $now ) . ', ' . $db->str( $now ) . ", 'history', 'history', '[\"not_recorded\"]', 0, 'update', 'managedword', 'plugin:managedword', " . $db->str( $id ) . ')' );
+		} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+			// the problem below still says it
+		}
+		Journal::problem( "The changes of {$id} couldn't be recorded in the site's history after " . self::TRIES . ' tries, so it was given up: ' . $e->getMessage(), $db, true );
+	}
+
 	/** Releases applied whose recording stopped (a process that died part-way): recorded again whole, a few a run. */
 	public static function recover(): int {
 		$done = 0;
@@ -329,9 +352,13 @@ final class History {
 			$store = new Store( $db, $GLOBALS['wpdb']->prefix );
 			try {
 				$cut = gmdate( 'Y-m-d H:i:s', time() - self::KEEP_DAYS * DAY_IN_SECONDS );
-				foreach ( $db->all( 'SELECT release_id, by_person FROM `' . $store->list_table() . "` WHERE state = 'applied' AND history_recorded IS NULL AND finished >= " . $db->str( $cut ) . ' ORDER BY finished LIMIT 5' ) as $r ) {
-					self::record_release( $store, (string) $r['release_id'], null === $r['by_person'] ? null : (string) $r['by_person'] );
+				foreach ( $db->all( 'SELECT release_id, by_person FROM `' . $store->list_table() . "` WHERE state = 'applied' AND history_recorded IS NULL AND history_tries < " . self::TRIES . ' AND finished >= ' . $db->str( $cut ) . ' ORDER BY finished LIMIT 5' ) as $r ) {
 					++$done;
+					try {
+						self::record_release( $store, (string) $r['release_id'], null === $r['by_person'] ? null : (string) $r['by_person'] );
+					} catch ( \Throwable $e ) {
+						Journal::problem( "A release's changes couldn't be recorded in the site's history: " . $e->getMessage() );
+					}
 				}
 			} finally {
 				$db->close();
