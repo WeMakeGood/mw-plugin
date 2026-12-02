@@ -56,8 +56,10 @@ final class PauseTest extends \WP_UnitTestCase {
 		wp_clear_scheduled_hook( 'mw_test_pause_cron' );
 		wp_cache_flush();
 		clearstatcache();
-		if ( is_file( Maintenance::path() ) ) {
-			unlink( Maintenance::path() );
+		foreach ( array( Maintenance::path(), ABSPATH . '.mw-maintenance' ) as $f ) {
+			if ( is_file( $f ) ) {
+				unlink( $f );
+			}
 		}
 		$base = PrivateDir::path( false );
 		foreach ( '' === $base ? array() : ( glob( "{$base}/pull-*" ) ?: array() ) as $d ) {
@@ -346,17 +348,6 @@ final class PauseTest extends \WP_UnitTestCase {
 		$m->off();
 		$this->assertNotEmpty( $pass );
 
-		// A release or update that took the lease just as the pause was written: the pause sees it after, and gives way.
-		add_action( 'mw_pause_written', static function () use ( $lease ): void {
-			$lease->take( 'rel_01JDX4A9R2T6Y8B3N5C7D1E0FG:x', 'release.apply', 60, time() );
-		} );
-		[ $status, $r ] = $this->op( 'hosting', 'site.pause', array( 'until' => 600 ) );
-		$this->assertSame( array( 409, 'busy' ), array( $status, $r['refused'] ), wp_json_encode( $r ) );
-		$this->assertNull( Pause::state( true ), 'its record taken back' );
-		$this->assertFileDoesNotExist( Maintenance::path(), 'and its maintenance' );
-		$lease->release( 'rel_01JDX4A9R2T6Y8B3N5C7D1E0FG:x' );
-		remove_all_actions( 'mw_pause_written' );
-
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		try {
 			( new Maintenance( 'upd_01JDX4A9R2T6Y8B3N5C7D1E0FG' ) )->on();
@@ -365,6 +356,54 @@ final class PauseTest extends \WP_UnitTestCase {
 			$this->assertSame( 'busy', $e->refused );
 		}
 		$this->assertSame( Maintenance::PAUSE, Maintenance::current() );
+	}
+
+	/** An update that takes the lease and puts its maintenance on just as the pause is written: the pause gives way, its files untouched. */
+	public function test_a_pause_racing_an_update_that_got_there_first_touches_none_of_its_maintenance(): void {
+		$lease = Lease::wordpress();
+		$id    = 'upd_01JDX4A9R2T6Y8B3N5C7D1E0FG';
+		$m     = new Maintenance( $id );
+		add_action( 'mw_pause_written', static function () use ( $lease, $m, $id ): void {
+			$lease->take( "{$id}:x", 'update.apply', 60, time() );
+			$m->on();
+		} );
+		$pass = ABSPATH . '.mw-maintenance';
+		[ $status, $r ] = $this->op( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		remove_all_actions( 'mw_pause_written' );
+		$this->assertSame( array( 409, 'busy' ), array( $status, $r['refused'] ), wp_json_encode( $r ) );
+		$this->assertNull( Pause::state( true ), 'the pause taken back' );
+		$this->assertSame( $id, Maintenance::current(), "the update's maintenance left as it was" );
+		$this->assertSame( $m->hash(), trim( (string) file_get_contents( $pass ) ), 'and its pass' );
+		$m->off();
+		$lease->release( "{$id}:x" );
+	}
+
+	/** The pause written first: an update that takes the lease after sees it, and waits; the pause goes on. */
+	public function test_a_pause_written_first_is_seen_by_an_update_that_takes_the_lease_after(): void {
+		$lease = Lease::wordpress();
+		$seen  = null;
+		add_action( 'mw_pause_written', static function () use ( $lease, &$seen ): void {
+			try {
+				Pause::refuse( 'update.apply' ); // what update.apply asks right after taking the lease
+			} catch ( \ManagedWord\Plugin\Refusal $e ) {
+				$seen = $e->refused;
+			}
+		} );
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		remove_all_actions( 'mw_pause_written' );
+		$this->assertSame( 'busy', $seen );
+		$this->assertSame( Maintenance::PAUSE, Maintenance::current() );
+	}
+
+	/** Removing a pause's maintenance never takes an update's pass with it. */
+	public function test_removing_a_pause_never_removes_an_updates_pass(): void {
+		$m = new Maintenance( 'upd_01JDX4A9R2T6Y8B3N5C7D1E0FG' );
+		$m->on();
+		Maintenance::remove( Maintenance::PAUSE );
+		$this->assertSame( 'upd_01JDX4A9R2T6Y8B3N5C7D1E0FG', Maintenance::current() );
+		$this->assertFileExists( ABSPATH . '.mw-maintenance', "the update's pass is still there" );
+		$m->off();
+		$this->assertFileDoesNotExist( ABSPATH . '.mw-maintenance', 'and goes with its own maintenance' );
 	}
 
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {

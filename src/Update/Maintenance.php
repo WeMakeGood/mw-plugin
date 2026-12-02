@@ -177,7 +177,11 @@ final class Maintenance {
 		self::remove( $this->id );
 	}
 
-	/** Removes a .maintenance of ours naming this update (or any of ours, for ''), and its pass. */
+	/**
+	 * Removes a .maintenance of ours naming this update (or any of ours, for ''), and the update's pass: only when the
+	 * maintenance removed (or none left) is an update's, never for a pause's, so a pause given up can't take an update's
+	 * pass with it.
+	 */
 	public static function remove( string $id ): void {
 		$now = self::current();
 		if ( null !== $now && '' !== $now && ( '' === $id || $now === $id ) ) {
@@ -188,8 +192,8 @@ final class Maintenance {
 				@opcache_invalidate( self::path(), true ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			}
 		}
-		if ( null === $now || '' !== $now ) {
-			@unlink( self::pass_path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- ours, whenever no other's maintenance is on
+		if ( self::PAUSE !== $id && ( null === $now || ( self::PAUSE !== $now && '' !== $now && ( '' === $id || $now === $id ) ) ) ) {
+			@unlink( self::pass_path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- the update's own, with its maintenance
 		}
 	}
 

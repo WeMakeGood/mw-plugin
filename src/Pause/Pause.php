@@ -161,12 +161,17 @@ final class Pause {
 		$want = array( 'until' => $now + $seconds, 'since' => null === $was ? $now : $was['since'] ) + ( null !== ( $reason ?? $was['reason'] ?? null ) ? array( 'reason' => $reason ?? $was['reason'] ) : array() );
 		$json = (string) wp_json_encode( $want );
 		self::write( $json, null === $was ? null : $was['json'] );
+		do_action( 'mw_pause_written' ); // for tests: the window in which a release or update could take the lease
+		if ( null === $was ) {
+			try {
+				self::lease_free(); // read after the pause was written, before any maintenance file is touched
+			} catch ( Refusal $e ) {
+				self::unwrite( $json ); // a release or update took the lease meanwhile: it goes on, and its files are its own
+				throw $e;
+			}
+		}
 		try {
 			Maintenance::pause( $want['until'] );
-			do_action( 'mw_pause_written' ); // for tests: the moment a release or update could take the lease
-			if ( null === $was ) {
-				self::lease_free(); // read after the pause was written: a release or update that took the lease meanwhile is seen
-			}
 		} catch ( \Throwable $e ) {
 			if ( null === $was ) {
 				self::unwrite( $json );
