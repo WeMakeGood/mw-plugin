@@ -285,6 +285,31 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$c->close();
 	}
 
+	public function test_on_a_latin1_site_a_name_it_cannot_store_is_recorded_replaced_and_nothing_fails(): void {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		$t = Journal::table();
+		$c = $this->db();
+		$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET latin1 COLLATE latin1_swedish_ci" );
+		$was           = $wpdb->charset;
+		$wpdb->charset = 'latin1';
+		try {
+			Journal::reset();
+			update_option( 'mw_test_café', 1 );
+			update_option( 'mw_test_cake_🎂', 1 );
+			update_option( 'mw_test_plain', 1 );
+			$names = array_column( $this->entries(), 'entity' );
+		} finally {
+			$wpdb->charset = $was;
+			$c->query( "ALTER TABLE `{$t}` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci" );
+			$c->close();
+			Journal::reset();
+		}
+		$this->assertContains( 'option:mw_test_café', $names, 'a name latin1 holds is kept' );
+		$this->assertContains( 'option:mw_test_plain', $names, 'the rest of the batch is written' );
+		$this->assertCount( 1, preg_grep( '/^option:mw_test_cake_\?~[0-9a-f]{8}$/', $names ), wp_json_encode( $names ) );
+	}
+
 	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {
 		for ( $i = 1; $i <= Journal::CAP + 25; $i++ ) {
 			update_option( "mw_test_many_{$i}", 1 );

@@ -358,6 +358,9 @@ final class Journal {
 				if ( -1 !== $e['uid'] ) {
 					[ $e['actor_type'], $e['actor'], $e['login'] ] = self::resolve( $e['actor_type'], $e['uid'], $e['actor'] );
 				}
+				foreach ( array( 'entity', 'login', 'source' ) as $k ) {
+					$e[ $k ] = self::storable( (string) $e[ $k ] );
+				}
 				$key = self::key( $e );
 				if ( isset( $entries[ $key ] ) && Entry::joins( $entries[ $key ]['first_at'], $e['at'] ) ) {
 					$entries[ $key ] = Entry::merge( $entries[ $key ], $e );
@@ -495,6 +498,30 @@ final class Journal {
 		$db = new Db( $c );
 		$db->q( "SET SESSION time_zone = '+00:00', sql_mode = '" . Db::MODE . "', innodb_lock_wait_timeout = 5, lock_wait_timeout = 5" );
 		return $db;
+	}
+
+	/** @var ?string the history table's character set, when it isn't utf8mb4 (found once) */
+	private static ?string $charset = null;
+
+	/**
+	 * A name as the history's table can store it. On a site whose tables aren't utf8mb4 (latin1, utf8), the characters
+	 * its character set has no room for are replaced by ?, and ~ and the first 8 hex digits of the whole name's SHA-256
+	 * added, so two names that differ only there stay two; a name the table can store is kept as it is. (Parts are kept
+	 * as JSON, which escapes everything but ASCII, so they always fit.)
+	 */
+	public static function storable( string $name ): string {
+		global $wpdb;
+		if ( null === self::$charset ) {
+			$cs            = strtolower( (string) ( $wpdb->charset ?? '' ) );
+			self::$charset = 'utf8mb4' === $cs ? 'utf8mb4' : strtolower( (string) $wpdb->get_var( $wpdb->prepare( 'SELECT character_set_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = %s AND column_name = %s', self::table(), 'entity' ) ) );
+		}
+		if ( 'utf8mb4' === self::$charset || '' === self::$charset ) {
+			return $name;
+		}
+		$kept = 'latin1' === self::$charset
+			? (string) mb_convert_encoding( (string) mb_convert_encoding( $name, 'Windows-1252', 'UTF-8' ), 'UTF-8', 'Windows-1252' )
+			: (string) preg_replace( '/[\x{10000}-\x{10FFFF}]/u', '?', $name );
+		return $kept === $name ? $name : Entity::fit( mb_substr( $kept, 0, Entity::LENGTH - 9 ) . '~' . substr( hash( 'sha256', $name ), 0, 8 ) );
 	}
 
 	/** What makes two entries one: the thing, who, which code, the release, and an action never merged. */
@@ -713,6 +740,7 @@ final class Journal {
 	public static function forget(): void {
 		self::$buffer  = array();
 		self::$dropped = array();
+		self::$charset = null;
 	}
 
 	/** The table a thing's writes go to (without the prefix), or '' when it isn't one (code, files, WordPress itself). */

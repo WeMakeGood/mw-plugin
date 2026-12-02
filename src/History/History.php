@@ -264,6 +264,7 @@ final class History {
 						continue;
 					}
 					[ $entity, $action, $parts ] = $what;
+					$entity                      = Journal::storable( $entity );
 					$e                           = array( 'first_at' => $at, 'at' => $at, 'count' => 1, 'more' => 0, 'action' => $action );
 					[ $e['parts'], $e['more'] ]  = Entry::parts( array(), 0, $parts );
 					if ( isset( $written[ $entity ] ) ) {
