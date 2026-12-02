@@ -1,0 +1,17 @@
+{
+	"step": "files:other",
+	"restore": "rst_01JDXB2C4D6E8F0G2H4J6K8M0N",
+	"state": "applying",
+	"created": "2026-12-02T10:00:00+00:00",
+	"code": "write_failed",
+	"passes": false,
+	"why": "The restore stopped part-way after the database was swapped in: content:plugins/acme/acme.php couldn't be written. Send restore.apply again to take it up from there.",
+	"manifest": {
+		"complete": true,
+		"checked": true
+	},
+	"blocked_by": {
+		"release": "rst_01JDXB2C4D6E8F0G2H4J6K8M0N",
+		"why": "The restore stopped part-way."
+	}
+}

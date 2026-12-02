@@ -1,0 +1,29 @@
+{
+	"format": "mw-restore-1",
+	"restore": "rst_01JDXB2C4D6E8F0G2H4J6K8M0N",
+	"prefix": "wp_",
+	"database": {
+		"size": 90211,
+		"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	},
+	"lists": {
+		"wordpress": {
+			"size": 120000,
+			"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"entries": 1402
+		},
+		"content": {
+			"size": 80000,
+			"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"entries": 933
+		},
+		"uploads": {
+			"size": 100,
+			"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"entries": 1
+		}
+	},
+	"leave_alone": [
+		"content:cache/"
+	]
+}

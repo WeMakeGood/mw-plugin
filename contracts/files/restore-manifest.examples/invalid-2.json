@@ -1,0 +1,34 @@
+{
+	"lists": {
+		"plugins": {
+			"size": 80000,
+			"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"entries": 933
+		}
+	},
+	"format": "mw-restore-1",
+	"restore": "rst_01JDXB2C4D6E8F0G2H4J6K8M0N",
+	"prefix": "wp_",
+	"database": {
+		"size": 90211,
+		"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	},
+	"layout": {
+		"wordpress": {},
+		"content": {
+			"within": {
+				"root": "wordpress",
+				"path": "wp-content/"
+			}
+		},
+		"uploads": {
+			"within": {
+				"root": "content",
+				"path": "uploads/"
+			}
+		}
+	},
+	"leave_alone": [
+		"content:cache/"
+	]
+}

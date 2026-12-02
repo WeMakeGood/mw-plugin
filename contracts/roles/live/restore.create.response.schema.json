@@ -1,0 +1,132 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/restore.create.response/v1",
+	"title": "restore.create.response",
+	"description": "The restore, kept: created, with the token its units are pushed with (X-MW-Token; returned once, and again, replacing it, when the same restore.create is sent again), push_max (the largest push body this site takes, in bytes: a caller starts at 1 MB and grows by 20% up to it), endpoint (restore.php, where every push goes: it runs without WordPress, and answers the restore's signed requests too), and the units pushed now: unit 0, the manifest itself. Once it's in and checked, restore.get lists the rest: 1 the database dump, 2 to 4 the roots' file lists, and once those are checked, each file as n 5 (wordpress), 6 (content) or 7 (uploads) and f, its line in that root's list. A restore already past created (sent again later) answers its state only.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"restore",
+		"state"
+	],
+	"properties": {
+		"restore": {
+			"type": "string",
+			"pattern": "^rst_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"state": {
+			"enum": [
+				"created",
+				"applying",
+				"restored",
+				"failed"
+			]
+		},
+		"token": {
+			"type": "string",
+			"pattern": "^[0-9a-f]{64}$"
+		},
+		"push_max": {
+			"type": "integer",
+			"minimum": 65536
+		},
+		"endpoint": {
+			"type": "string",
+			"format": "uri"
+		},
+		"units": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": [
+					"n",
+					"size",
+					"sha256"
+				],
+				"properties": {
+					"n": {
+						"type": "integer",
+						"minimum": 0,
+						"maximum": 7
+					},
+					"f": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"size": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"sha256": {
+						"type": "string",
+						"pattern": "^[0-9a-f]{64}$"
+					}
+				}
+			}
+		}
+	},
+	"allOf": [
+		{
+			"if": {
+				"properties": {
+					"state": {
+						"const": "created"
+					}
+				}
+			},
+			"then": {
+				"required": [
+					"token",
+					"push_max",
+					"endpoint",
+					"units"
+				],
+				"properties": {
+					"token": true,
+					"push_max": true,
+					"endpoint": true,
+					"units": true
+				}
+			},
+			"else": {
+				"not": {
+					"anyOf": [
+						{
+							"required": [
+								"token"
+							],
+							"properties": {
+								"token": true
+							}
+						},
+						{
+							"required": [
+								"push_max"
+							],
+							"properties": {
+								"push_max": true
+							}
+						},
+						{
+							"required": [
+								"endpoint"
+							],
+							"properties": {
+								"endpoint": true
+							}
+						},
+						{
+							"required": [
+								"units"
+							],
+							"properties": {
+								"units": true
+							}
+						}
+					]
+				}
+			}
+		}
+	]
+}

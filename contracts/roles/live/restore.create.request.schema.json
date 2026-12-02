@@ -1,0 +1,37 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/restore.create.request/v1",
+	"title": "restore.create.request",
+	"description": "Makes a restore (Backups only) from its manifest's summary: the manifest itself (files/restore-manifest) is pushed into the site as the restore's unit 0, with the token this answers, through restore.php (the plugin's endpoint that runs without WordPress), and checked once it's all there (restore.get or restore.apply check it): its bytes must have the summary's size and SHA-256, and it must meet its contract, name this restore, have this site's table prefix, and describe the site's folders as they are laid out now (its layout, as the pull it came from found them). Then the database dump (unit 1) and each root's file list (units 2, 3 and 4: wordpress, content, uploads; files/restore-list, one entry per line) are pushed, and once the lists are all there they're checked and the units their files are pushed as are listed (restore.get). The restore's ID (rst_ and a UUIDv7) is Backups': the same ID with the same summary answers the restore already made, with a new push token (the one before stops working); another summary under that ID, or an ID another key made, is refused as request_reused.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"restore",
+		"summary"
+	],
+	"properties": {
+		"restore": {
+			"type": "string",
+			"pattern": "^rst_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"summary": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"size",
+				"sha256"
+			],
+			"properties": {
+				"size": {
+					"type": "integer",
+					"minimum": 2,
+					"maximum": 1048576
+				},
+				"sha256": {
+					"type": "string",
+					"pattern": "^[0-9a-f]{64}$"
+				}
+			}
+		}
+	}
+}

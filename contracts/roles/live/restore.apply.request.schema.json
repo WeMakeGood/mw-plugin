@@ -1,0 +1,17 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/restore.apply.request/v1",
+	"title": "restore.apply.request",
+	"description": "Applies a restore (Backups only; care has the owner's approval before Backups asks): under the site's lease and in maintenance, the database is loaded beside the site's tables and swapped in by one RENAME, then each root's files are made exactly its list, then the site is checked. A restore that stopped part-way (state applying) is taken up again from where it stopped by sending restore.apply again. Refused as busy while a release, an update, a pull or a reservation holds the site's lease, while a release or update that stopped part-way is still named (blocked_by), while the site is paused (paused), or while another tool's maintenance is on; as push_incomplete while a unit it needs hasn't been pushed whole (a file needn't be pushed when the site already holds it exactly: the same size and SHA-256 at that path).",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"restore"
+	],
+	"properties": {
+		"restore": {
+			"type": "string",
+			"pattern": "^rst_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		}
+	}
+}

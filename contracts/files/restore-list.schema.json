@@ -1,0 +1,79 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/files/restore-list/v1",
+	"title": "restore-list",
+	"description": "One line of a restore's file list (one JSON array per line, each line ending with a newline): what one root holds, exactly. A file is [path from the root, size in bytes, SHA-256, permissions as 4 octal digits]; an empty folder is [its path ending in /, permissions]. A path that isn't valid UTF-8 is carried as {\"base64\": its bytes}, as files.json carries it. Every path is relative (no leading /, no . or .. part, no empty part), and the lines are in the order a depth-first walk gives them with each folder's entries in byte order: sorted by the path with each / taken as lower than any other byte (so a/b comes before a-c), each path once, nothing under a file or under a folder listed empty. A file's unit is its line number from 0 (f), under n 5 (wordpress), 6 (content) or 7 (uploads); a file of 0 bytes has none: it's written empty.",
+	"type": "array",
+	"oneOf": [
+		{
+			"prefixItems": [
+				{
+					"oneOf": [
+						{
+							"type": "string",
+							"minLength": 1
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"base64"
+							],
+							"properties": {
+								"base64": {
+									"type": "string",
+									"minLength": 1
+								}
+							}
+						}
+					]
+				},
+				{
+					"type": "integer",
+					"minimum": 0
+				},
+				{
+					"type": "string",
+					"pattern": "^[0-9a-f]{64}$"
+				},
+				{
+					"type": "string",
+					"pattern": "^0[0-7]{3}$"
+				}
+			],
+			"minItems": 4,
+			"maxItems": 4
+		},
+		{
+			"prefixItems": [
+				{
+					"oneOf": [
+						{
+							"type": "string",
+							"minLength": 1
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": [
+								"base64"
+							],
+							"properties": {
+								"base64": {
+									"type": "string",
+									"minLength": 1
+								}
+							}
+						}
+					]
+				},
+				{
+					"type": "string",
+					"pattern": "^0[0-7]{3}$"
+				}
+			],
+			"minItems": 2,
+			"maxItems": 2
+		}
+	]
+}

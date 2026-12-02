@@ -1,0 +1,15 @@
+{
+	"outcome": "rolled_back",
+	"restore": "rst_01JDXB2C4D6E8F0G2H4J6K8M0N",
+	"state": "restored",
+	"created": "2026-12-02T10:00:00+00:00",
+	"finished": "2026-12-02T10:09:12+00:00",
+	"checks": {
+		"home": 200,
+		"login": 200
+	},
+	"manifest": {
+		"complete": true,
+		"checked": true
+	}
+}

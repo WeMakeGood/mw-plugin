@@ -1,0 +1,21 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/restore.get.request/v1",
+	"title": "restore.get.request",
+	"description": "A restore as it stands (Backups only): its state, how far its push and its apply got, and how it ended. units_from pages the units (restore.get lists at most 1000 at a time; push.next says where to go on from). Asking checks the manifest, and then the roots' file lists, once they're all there.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"restore"
+	],
+	"properties": {
+		"restore": {
+			"type": "string",
+			"pattern": "^rst_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+		},
+		"units_from": {
+			"type": "integer",
+			"minimum": 0
+		}
+	}
+}
