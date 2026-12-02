@@ -153,6 +153,23 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertContains( 'post_status', $mine[0]['parts'] );
 	}
 
+	public function test_a_write_while_wordpress_works_out_who_is_signed_in_never_asks_it_again(): void {
+		$user  = self::factory()->user->create( array( 'role' => 'editor', 'user_login' => 'sam' ) );
+		$calls = 0;
+		add_filter( 'determine_current_user', static function ( $id ) use ( &$calls, $user ) {
+			++$calls;
+			if ( $calls <= 3 ) {
+				update_option( 'mw_test_during_sign_in', $calls ); // a plugin writing as it signs someone in
+			}
+			return $user;
+		}, 99 ); // after WordPress's own cookie checks, which would find no one here
+		$GLOBALS['current_user'] = null; // a request whose user isn't settled yet
+		$this->assertSame( $user, wp_get_current_user()->ID );
+		$this->assertSame( 1, $calls, 'the history never asked WordPress who is signed in while it was working that out' );
+		$e = $this->of( 'option:mw_test_during_sign_in' );
+		$this->assertSame( array( 'person', "user:{$user}", 'sam' ), array( $e[0]['actor_type'] ?? null, $e[0]['actor'] ?? null, $e[0]['login'] ?? null ), 'decided when written: the user WordPress settled on' );
+	}
+
 	public function test_a_login_that_is_an_email_address_is_never_kept(): void {
 		$user = self::factory()->user->create( array( 'role' => 'editor', 'user_login' => 'ann@example.org', 'user_email' => 'ann@example.org' ) );
 		wp_set_current_user( $user );

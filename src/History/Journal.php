@@ -107,43 +107,59 @@ final class Journal {
 	}
 
 	/**
-	 * Who's making a write now: [ actor_type, actor, login, release ].
+	 * What's known of who's making a write now, without asking WordPress anything that could sign someone in:
+	 * [ kind, the site's user (null while WordPress hasn't settled who it is), actor, release ]. The kind is final for
+	 * Managed Word's own (person, agent, managedword), queue, cron and cli; web becomes person, rest or visitor once the
+	 * user is known (resolve(), when the entries are written).
 	 *
-	 * @return array{0: string, 1: string, 2: string, 3: string}
+	 * @return array{0: string, 1: ?int, 2: string, 3: string}
 	 */
-	public static function actor(): array {
+	public static function facts(): array {
 		$ours = self::$context ?? self::update();
 		if ( null !== $ours ) {
 			[ $type, $actor ] = Entry::ours( $ours['by'] ?? null );
-			return array( $type, $actor, '', (string) ( $ours['release'] ?? '' ) );
+			return array( $type, 0, $actor, (string) ( $ours['release'] ?? '' ) );
 		}
-		[ $id, $login ] = self::user();
-		$user           = $id > 0 ? array( "user:{$id}", $login ) : array( '', '' );
+		$user = $GLOBALS['current_user'] ?? null; // set once WordPress has settled who's signed in; reading it asks nothing
+		$uid  = $user instanceof \WP_User ? (int) $user->ID : null;
 		if ( self::$queue > 0 ) {
-			return array( 'queue', $user[0], $user[1], '' );
+			return array( 'queue', $uid, '', '' );
 		}
 		if ( function_exists( 'wp_doing_cron' ) ? wp_doing_cron() : defined( 'DOING_CRON' ) ) {
-			return array( 'cron', $user[0], $user[1], '' );
+			return array( 'cron', $uid, '', '' );
 		}
 		if ( defined( 'WP_CLI' ) && WP_CLI ) {
-			return array( 'cli', $user[0], $user[1], '' );
+			return array( 'cli', $uid, '', '' );
 		}
-		if ( $id > 0 ) {
-			return array( 'person', $user[0], $user[1], '' );
-		}
-		if ( ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) ) {
-			return array( 'rest', '', '', '' );
-		}
-		return array( 'visitor', '', '', '' );
+		return array( 'web', $uid, '', '' );
 	}
 
-	/** @return array{0: int, 1: string} the site's user making this request, if anyone's signed in */
-	private static function user(): array {
-		if ( ! function_exists( 'wp_get_current_user' ) || ! did_action( 'plugins_loaded' ) ) {
-			return array( 0, '' ); // written before anyone could be signed in: the request's own kind
+	/**
+	 * An entry's who, decided when it's written: the user WordPress settled on (asked now only if it hadn't when the
+	 * write was made, and never while it's working out who's signed in), their login, and the kind for a web request.
+	 *
+	 * @return array{0: string, 1: string, 2: string} [ actor_type, actor, login ]
+	 */
+	private static function resolve( string $kind, ?int $uid, string $actor ): array {
+		if ( in_array( $kind, array( 'person', 'agent', 'managedword' ), true ) ) {
+			return array( $kind, $actor, '' ); // Managed Word's own (facts() gives web, never person, for the site's users)
 		}
-		$u = wp_get_current_user();
-		return $u->ID > 0 ? array( (int) $u->ID, self::login( (string) $u->user_login ) ) : array( 0, '' );
+		$uid ??= self::user_now();
+		$user  = $uid > 0 ? get_userdata( $uid ) : false;
+		$login = $user ? self::login( (string) $user->user_login ) : '';
+		$who   = $uid > 0 ? "user:{$uid}" : '';
+		if ( 'web' === $kind ) {
+			$kind = $uid > 0 ? 'person' : ( ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) ? 'rest' : 'visitor' );
+		}
+		return array( $kind, $who, $login );
+	}
+
+	/** The site's user now, when it's safe to ask: never while WordPress is working out who it is, nor before plugins load. */
+	private static function user_now(): int {
+		if ( ! function_exists( 'wp_get_current_user' ) || ! did_action( 'plugins_loaded' ) || doing_filter( 'determine_current_user' ) ) {
+			return 0;
+		}
+		return (int) wp_get_current_user()->ID;
 	}
 
 	/** A login as the history keeps it: never an email address (some sites' logins are), which is kept empty. */
@@ -232,10 +248,16 @@ final class Journal {
 		}
 		$t                        = microtime( true );
 		$now                      = Entry::now( $t );
-		[ $type, $actor, $login, $release ] = $who ?? self::actor();
+		if ( null !== $who ) {
+			[ $type, $actor, $login, $release ] = $who; // decided already (a release's own changes)
+			$uid                                = -1;
+		} else {
+			[ $type, $uid, $actor, $release ] = self::facts();
+			$login                            = '';
+		}
 		$source                 ??= self::source();
 		$entity                   = Entity::fit( $entity );
-		$key                      = "{$entity}\0{$type}\0{$actor}\0{$source}\0{$release}\0" . ( in_array( $action, Entry::OWN, true ) ? $action : '' );
+		$key                      = "{$entity}\0{$type}\0" . ( $uid ?? '?' ) . "\0{$actor}\0{$source}\0{$release}\0" . ( in_array( $action, Entry::OWN, true ) ? $action : '' );
 		[ $parts, $more ]         = Entry::parts( array(), 0, $parts );
 		$entry                    = array( 'first_at' => $now, 'at' => $now, 'count' => 1, 'parts' => $parts, 'more' => $more, 'action' => $action );
 		if ( isset( self::$buffer[ $key ] ) && Entry::joins( self::$buffer[ $key ]['first_at'], $now ) ) {
@@ -244,7 +266,7 @@ final class Journal {
 			if ( isset( self::$buffer[ $key ] ) ) {
 				self::flush(); // its ten minutes are over: written, and a new one begun
 			}
-			self::$buffer[ $key ] = $entry + array( 'entity' => $entity, 'actor_type' => $type, 'actor' => $actor, 'login' => $login, 'source' => $source, 'release' => $release );
+			self::$buffer[ $key ] = $entry + array( 'entity' => $entity, 'actor_type' => $type, 'uid' => $uid, 'actor' => $actor, 'login' => $login, 'source' => $source, 'release' => $release );
 			self::$oldest       ??= $t;
 		}
 		if ( ! self::$registered ) {
@@ -266,7 +288,20 @@ final class Journal {
 			$buffer       = self::$buffer;
 			self::$buffer = array();
 			self::$oldest = null;
+			// Who each is, decided now; entries that turn out to be the same actor's are one.
+			$entries = array();
 			foreach ( $buffer as $e ) {
+				if ( -1 !== $e['uid'] ) {
+					[ $e['actor_type'], $e['actor'], $e['login'] ] = self::resolve( $e['actor_type'], $e['uid'], $e['actor'] );
+				}
+				$key = "{$e['entity']}\0{$e['actor_type']}\0{$e['actor']}\0{$e['source']}\0{$e['release']}\0" . ( in_array( $e['action'], Entry::OWN, true ) ? $e['action'] : '' );
+				if ( isset( $entries[ $key ] ) && Entry::joins( $entries[ $key ]['first_at'], $e['at'] ) ) {
+					$entries[ $key ] = Entry::merge( $entries[ $key ], $e );
+				} else {
+					$entries[ isset( $entries[ $key ] ) ? $key . "\0" . count( $entries ) : $key ] = $e;
+				}
+			}
+			foreach ( $entries as $e ) {
 				self::write( $e );
 			}
 		} finally {
