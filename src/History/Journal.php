@@ -143,7 +143,12 @@ final class Journal {
 			return array( 0, '' ); // written before anyone could be signed in: the request's own kind
 		}
 		$u = wp_get_current_user();
-		return $u->ID > 0 ? array( (int) $u->ID, mb_substr( (string) $u->user_login, 0, 60 ) ) : array( 0, '' );
+		return $u->ID > 0 ? array( (int) $u->ID, self::login( (string) $u->user_login ) ) : array( 0, '' );
+	}
+
+	/** A login as the history keeps it: never an email address (some sites' logins are), which is kept empty. */
+	public static function login( string $login ): string {
+		return is_email( $login ) ? '' : mb_substr( $login, 0, 60 );
 	}
 
 	/**

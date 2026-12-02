@@ -152,6 +152,16 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertContains( 'post_status', $mine[0]['parts'] );
 	}
 
+	public function test_a_login_that_is_an_email_address_is_never_kept(): void {
+		$user = self::factory()->user->create( array( 'role' => 'editor', 'user_login' => 'ann@example.org', 'user_email' => 'ann@example.org' ) );
+		wp_set_current_user( $user );
+		update_option( 'mw_test_by_ann', 1 );
+		$e = $this->of( 'option:mw_test_by_ann' )[0];
+		$this->assertSame( array( 'person', "user:{$user}" ), array( $e['actor_type'], $e['actor'] ) );
+		$this->assertArrayNotHasKey( 'login', $e, 'an email address is personal data the history never keeps' );
+		$this->assertStringNotContainsString( 'ann@example.org', (string) wp_json_encode( $this->entries() ) );
+	}
+
 	public function test_an_order_of_many_meta_writes_is_one_entry(): void {
 		$post = self::factory()->post->create();
 		wp_set_current_user( $this->editor()->ID );
