@@ -182,6 +182,37 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertCount( 2, $this->of( 'option:mw_test_joined' ), 'past ten minutes from its first write: a new entry' );
 	}
 
+	public function test_two_requests_joining_one_entry_at_once_keep_both_their_parts(): void {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		$wpdb->query( 'SET autocommit = 1' ); // as a request runs: each statement its own, reading what's there now
+		$post              = self::factory()->post->create();
+		$this->committed[] = $post;
+		wp_set_current_user( $this->editor()->ID );
+		update_post_meta( $post, 'colour', 'blue' );
+		Journal::flush();
+		Journal::reset(); // this process plays a second request
+		update_post_meta( $post, 'size', 'large' );
+		$t    = Journal::table();
+		$done = false;
+		// Between this request reading the entry and writing it, a third request joins it with a part of its own.
+		add_filter( 'query', function ( $sql ) use ( $t, &$done ) {
+			if ( ! $done && is_string( $sql ) && str_starts_with( $sql, "UPDATE `{$t}`" ) ) {
+				$done = true;
+				$c    = $this->db();
+				$c->query( "UPDATE `{$t}` SET count = count + 1, parts = JSON_ARRAY_APPEND(parts, '$', 'meta:weight') WHERE entity LIKE 'post:%' AND actor_type = 'person' ORDER BY id DESC LIMIT 1" );
+				$c->close();
+			}
+			return $sql;
+		} );
+		Journal::flush();
+		$this->assertTrue( $done );
+		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'person' === $e['actor_type'] ) );
+		$this->assertCount( 1, $mine );
+		$this->assertSame( array( 'meta:colour', 'meta:weight', 'meta:size' ), $mine[0]['parts'], 'no request lost a part' );
+		$this->assertSame( 3, $mine[0]['count'] );
+	}
+
 	public function test_scheduled_tasks_and_a_queue_running_a_job_are_recorded_as_such(): void {
 		add_filter( 'wp_doing_cron', '__return_true' );
 		update_option( 'mw_test_cron_wrote', 1 );

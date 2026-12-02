@@ -278,9 +278,7 @@ final class Journal {
 			return;
 		}
 		if ( is_array( $was ) && Entry::joins( (string) $was['first_at'], (string) $e['at'] ) ) {
-			$parts  = json_decode( (string) $was['parts'], true );
-			$merged = Entry::merge( array( 'first_at' => (string) $was['first_at'], 'at' => (string) $was['at'], 'count' => (int) $was['count'], 'parts' => is_array( $parts ) ? $parts : array(), 'more' => (int) $was['parts_more'], 'action' => (string) $was['action'] ), $e );
-			$done   = $wpdb->query( $wpdb->prepare( "UPDATE `{$t}` SET `at` = GREATEST(`at`, %s), count = count + %d, parts = %s, parts_more = %d, action = %s WHERE id = %d", $e['at'], $e['count'], (string) wp_json_encode( $merged['parts'] ), $merged['more'], $merged['action'], (int) $was['id'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			$done = self::join( $e, $was );
 		} else {
 			$done = $wpdb->insert( $t, array(
 				'entry'      => Ids::make( 'hist', (int) floor( Entry::seconds( (string) $e['first_at'] ) * 1000 ) ),
@@ -301,6 +299,38 @@ final class Journal {
 		}
 		if ( false === $done ) {
 			self::problem( "The site's history couldn't be written: {$wpdb->last_error}" );
+		}
+	}
+
+	/** How many times a join is tried again when another request joined the same entry meanwhile. */
+	const RETRIES = 3;
+
+	/**
+	 * A write joined to its entry, as one atomic merge: the entry is written only if it's still as it was read (its
+	 * count, which every join raises); when another request joined it meanwhile, it's read again (a locking read, so
+	 * it's the latest) and merged again, so neither request's parts are lost. A request that flushes inside a
+	 * transaction of its own code on MariaDB with innodb_snapshot_isolation (11.6 and later) gets an error instead of
+	 * no row changed: that join is lost, and recorded as the history's problem. Returns what the last statement
+	 * returned (false when the database refused it).
+	 *
+	 * @return int|bool
+	 */
+	private static function join( array $e, array $was ) {
+		global $wpdb;
+		$t = self::table();
+		for ( $try = 0; ; $try++ ) {
+			$parts  = json_decode( (string) $was['parts'], true );
+			$merged = Entry::merge( array( 'first_at' => (string) $was['first_at'], 'at' => (string) $was['at'], 'count' => (int) $was['count'], 'parts' => is_array( $parts ) ? $parts : array(), 'more' => (int) $was['parts_more'], 'action' => (string) $was['action'] ), $e );
+			$last   = $try >= self::RETRIES; // after that, written whatever it holds: a part may then be lost, never the write
+			$done   = $wpdb->query( $wpdb->prepare( "UPDATE `{$t}` SET `at` = GREATEST(`at`, %s), count = count + %d, parts = %s, parts_more = %d, action = %s WHERE id = %d" . ( $last ? '' : ' AND count = %d' ), array_merge( array( $e['at'], $e['count'], (string) wp_json_encode( $merged['parts'] ), $merged['more'], $merged['action'], (int) $was['id'] ), $last ? array() : array( (int) $was['count'] ) ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL
+			if ( false === $done || $done > 0 || $last ) {
+				return $done;
+			}
+			$again = $wpdb->get_row( $wpdb->prepare( "SELECT id, first_at, `at`, count, parts, parts_more, action FROM `{$t}` WHERE id = %d FOR UPDATE", (int) $was['id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
+			if ( ! is_array( $again ) ) {
+				return false; // pruned meanwhile
+			}
+			$was = $again;
 		}
 	}
 
