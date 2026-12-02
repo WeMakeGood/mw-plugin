@@ -2,30 +2,15 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.resume.response/v1",
 	"title": "site.resume.response",
-	"description": "The site's state once the pause has ended: no longer paused. mail: the messages held while it was paused that are still waiting to be sent (held: the site's scheduled tasks send them), and those dropped because the hold was full (dropped).",
+	"description": "The site is no longer paused. resumed: whether this request ended a pause that was on (false when the site wasn't paused, or its pause had already run out).",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
-		"mail"
+		"resumed"
 	],
 	"properties": {
-		"mail": {
-			"type": "object",
-			"additionalProperties": false,
-			"required": [
-				"held",
-				"dropped"
-			],
-			"properties": {
-				"held": {
-					"type": "integer",
-					"minimum": 0
-				},
-				"dropped": {
-					"type": "integer",
-					"minimum": 0
-				}
-			}
+		"resumed": {
+			"type": "boolean"
 		}
 	}
 }

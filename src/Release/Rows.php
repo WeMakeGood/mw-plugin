@@ -23,7 +23,7 @@ use ManagedWord\Plugin\Pull\Sql;
 final class Rows {
 
 	/** The plugin's own tables, never changed by a release. */
-	const OWN_TABLES = array( 'mw_keys', 'mw_pulls', 'mw_releases', 'mw_release_list', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_journal', 'mw_mail' );
+	const OWN_TABLES = array( 'mw_keys', 'mw_pulls', 'mw_releases', 'mw_release_list', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_journal' );
 
 	/** Whether a table (without the prefix) is the plugin's own: one of OWN_TABLES, or an update's restore at work. */
 	public static function own_table( string $short ): bool {
@@ -31,7 +31,7 @@ final class Rows {
 	}
 
 	/** The plugin's own options, never changed by a release. */
-	const OWN_OPTIONS = '/^(mw_lease|mw_link|mw_link_code|mw_private_dir|mw_change|mw_schema|mw_schema_problem|mw_release_active|mw_history_problem|mw_pause|mw_pause_dropped|mw_nonce_.*)$/';
+	const OWN_OPTIONS = '/^(mw_lease|mw_link|mw_link_code|mw_private_dir|mw_change|mw_schema|mw_schema_problem|mw_release_active|mw_history_problem|mw_pause|mw_nonce_.*)$/';
 
 	/** @var array<string, ?array> table name without prefix => its description, or null when it can't be a release's */
 	private array $tables = array();

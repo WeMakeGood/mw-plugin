@@ -21,7 +21,6 @@
  *   DISABLE_WP_CRON), no event is ever ready (pre_get_ready_cron_jobs, which wp cron event run --due-now and other
  *   runners ask), and WP-CLI's wp cron event run is refused outright;
  * - Action Scheduler doesn't run (no batch allowed, no async request, wp action-scheduler run refused);
- * - the site's mail is held (Mail), and sent when the pause ends;
  * - release.apply, update.apply and reservation.create are refused as busy, the pause named (refuse()); pulls run, and
  *   take the site's lease as usual. The pause itself never holds the lease: it refuses to start while a release, an
  *   update, a recovery or a reservation holds it, or while an update's or another tool's maintenance is on.
@@ -30,7 +29,8 @@
  *   one of them sees the other and gives way.
  *
  * A pause that runs out ends itself on the next request or cron run that loads the plugin, exactly as site.resume does:
- * the maintenance file removed (WordPress already ignores it), the held mail sent by the site's scheduled tasks. Only
+ * the maintenance file removed (WordPress already ignores it). Mail isn't held: it writes nothing to the copy, and mail
+ * held on the old site would be stranded there once the move succeeds. Only
  * the request that removes the option (a conditional DELETE) ends it, so two never both do. The history records the
  * pause and its end (entity site, actions pause and resume), as the request's person or Managed Word.
  */
@@ -60,7 +60,6 @@ final class Pause {
 	public static function register( Ops $ops ): void {
 		$ops->add( 'site.pause', array( 'hosting' ), static fn( array $a, array $r ): array => self::pause( (int) $a['until'], isset( $a['reason'] ) ? (string) $a['reason'] : null, isset( $r['by'] ) ? (string) $r['by'] : null ) );
 		$ops->add( 'site.resume', array( 'hosting' ), static fn( array $a, array $r ): array => self::resume( isset( $r['by'] ) ? (string) $r['by'] : null ) );
-		Mail::register();
 		add_filter( 'pre_get_ready_cron_jobs', static fn( $pre ) => self::paused() ? array() : $pre, PHP_INT_MAX );
 		add_filter( 'action_scheduler_queue_runner_concurrent_batches', static fn( $n ) => self::paused() ? 0 : $n, PHP_INT_MAX );
 		add_filter( 'action_scheduler_allow_async_request_runner', static fn( $ok ) => self::paused() ? false : $ok, PHP_INT_MAX );
@@ -162,9 +161,6 @@ final class Pause {
 		$want = array( 'until' => $now + $seconds, 'since' => null === $was ? $now : $was['since'] ) + ( null !== ( $reason ?? $was['reason'] ?? null ) ? array( 'reason' => $reason ?? $was['reason'] ) : array() );
 		$json = (string) wp_json_encode( $want );
 		self::write( $json, null === $was ? null : $was['json'] );
-		if ( null === $was ) {
-			Mail::reset_dropped();
-		}
 		try {
 			Maintenance::pause( $want['until'] );
 			do_action( 'mw_pause_written' ); // for tests: the moment a release or update could take the lease
@@ -185,14 +181,16 @@ final class Pause {
 		return self::answer();
 	}
 
-	/** site.resume: ends the pause now, and sends a batch of the mail it held (the rest by the scheduled tasks). */
+	/** site.resume: ends the pause now. */
 	public static function resume( ?string $by ): array {
+		$resumed = false;
 		for ( $i = 0; $i < 3; $i++ ) {
 			$s = self::stored( true );
 			if ( null === $s ) {
 				break;
 			}
 			if ( self::end( $s, self::who( $by ), $s['until'] > time() ? 'resume' : 'expired' ) ) {
+				$resumed = $s['until'] > time();
 				break;
 			}
 		}
@@ -203,17 +201,13 @@ final class Pause {
 		} catch ( \Throwable $e ) {
 			throw new Refusal( 'failed', 'The pause has ended, but ' . lcfirst( self::why( $e ) ) );
 		}
-		if ( null === self::stored( true ) ) {
-			Mail::send( Mail::BATCH, Mail::SECONDS );
-			Mail::schedule();
-		}
-		return self::answer();
+		return array( 'resumed' => $resumed );
 	}
 
-	/** Both operations' answer: the pause on now (if any) and the mail it holds. */
+	/** site.pause's answer: the pause on now. */
 	private static function answer(): array {
 		$s = self::state( true );
-		return ( null === $s ? array() : array( 'paused' => self::describe( $s ) ) ) + array( 'mail' => Mail::counts() );
+		return null === $s ? array() : array( 'paused' => self::describe( $s ) );
 	}
 
 	/* ------------------------------------------------------------------------------------------ the work */
@@ -239,11 +233,11 @@ final class Pause {
 		}
 	}
 
-	/** A pause that has run out, ended as site.resume ends one (by Managed Word); its mail sent by the scheduled tasks. */
+	/** A pause that has run out, ended as site.resume ends one (by Managed Word). */
 	public static function end_if_over(): void {
 		$s = self::stored( true );
-		if ( null !== $s && $s['until'] <= time() && self::end( $s, array( 'managedword', '', '', '' ), 'expired' ) ) {
-			Mail::schedule();
+		if ( null !== $s && $s['until'] <= time() ) {
+			self::end( $s, array( 'managedword', '', '', '' ), 'expired' );
 		}
 	}
 
@@ -261,9 +255,7 @@ final class Pause {
 		if ( 1 !== (int) $n ) {
 			return false;
 		}
-		$mail  = Mail::counts();
-		$parts = array_merge( $mail['held'] > 0 ? array( 'mail_held' ) : array(), $mail['dropped'] > 0 ? array( 'mail_dropped' ) : array() );
-		self::record( 'resume', $who, $parts );
+		self::record( 'resume', $who );
 		try {
 			Maintenance::remove( Maintenance::PAUSE );
 		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement -- resume() and sweep() try again; WordPress ignores it once the pause's end has passed

@@ -1,6 +1,3 @@
 {
-	"mail": {
-		"held": 12,
-		"dropped": 3
-	}
+	"resumed": false
 }

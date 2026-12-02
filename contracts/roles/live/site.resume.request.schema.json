@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.resume.request/v1",
 	"title": "site.resume.request",
-	"description": "Ends the site's pause (hosting only): maintenance off, scheduled tasks and background jobs running again, and the mail held while it was paused sent (a batch now, the rest by the site's scheduled tasks). Resuming a site that isn't paused answers its state, and changes nothing.",
+	"description": "Ends the site's pause (hosting only): maintenance off, and scheduled tasks and background jobs running again. Resuming a site that isn't paused answers its state, and changes nothing.",
 	"type": "object",
 	"additionalProperties": false,
 	"properties": {}

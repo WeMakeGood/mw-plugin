@@ -5,7 +5,6 @@ use ManagedWord\Plugin\Contracts;
 use ManagedWord\Plugin\History\History;
 use ManagedWord\Plugin\Lease;
 use ManagedWord\Plugin\Link;
-use ManagedWord\Plugin\Pause\Mail;
 use ManagedWord\Plugin\Pause\Pause;
 use ManagedWord\Plugin\Pull\Export;
 use ManagedWord\Plugin\Pull\PrivateDir;
@@ -49,13 +48,12 @@ final class PauseTest extends \WP_UnitTestCase {
 		\ManagedWord\Plugin\History\Journal::forget(); // nothing of an earlier test's left to be written into this one's history
 		$c = $this->db();
 		$p = $wpdb->prefix;
-		foreach ( array( 'mw_mail', 'mw_journal', 'mw_keys', 'mw_release_list', 'mw_reservations' ) as $t ) {
+		foreach ( array( 'mw_journal', 'mw_keys', 'mw_release_list', 'mw_reservations' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
-		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s, %s, %s) OR option_name LIKE %s", Pause::OPTION, Mail::DROPPED, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_pause_cron_ran', Releases::ACTIVE, 'mw\\_nonce\\_%' ) );
+		$c->query( $wpdb->prepare( "DELETE FROM {$p}options WHERE option_name IN (%s, %s, %s, %s, %s, %s) OR option_name LIKE %s", Pause::OPTION, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw_test_pause_cron_ran', Releases::ACTIVE, 'mw\\_nonce\\_%' ) );
 		$c->close();
 		wp_clear_scheduled_hook( 'mw_test_pause_cron' );
-		wp_clear_scheduled_hook( Mail::CRON );
 		wp_cache_flush();
 		clearstatcache();
 		if ( is_file( Maintenance::path() ) ) {
@@ -158,7 +156,6 @@ final class PauseTest extends \WP_UnitTestCase {
 	public function test_a_paused_site_answers_visitors_503_and_lets_the_signed_route_site_get_and_a_move_pull_through(): void {
 		$got = $this->ok( 'hosting', 'site.pause', array( 'until' => 1800, 'reason' => 'move' ), self::BY );
 		$this->assertSame( 'move', $got['paused']['reason'] );
-		$this->assertSame( array( 'held' => 0, 'dropped' => 0 ), $got['mail'] );
 		$until = Pause::state( true )['until'];
 		$this->assertEqualsWithDelta( time() + 1800, $until, 2 );
 		$this->assertSame( Maintenance::PAUSE, Maintenance::current() );
@@ -264,57 +261,10 @@ final class PauseTest extends \WP_UnitTestCase {
 		}
 	}
 
-	public function test_mail_is_held_while_paused_and_sent_on_resume_and_what_cant_be_held_is_dropped_and_counted(): void {
+	public function test_mail_is_never_held_while_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600, 'reason' => 'move' ) );
-		$file = wp_tempnam( 'invoice.txt' );
-		file_put_contents( $file, "Invoice 42\n" );
-		$this->assertTrue( wp_mail( 'owner@example.org', 'Your invoice', "Thanks\n", "From: Shop <shop@example.org>\nCc: a@example.org", array( $file ) ), 'wp_mail answers as it would for one sent' );
-		unlink( $file ); // gone before the pause ends: the attachment was kept with the message
-		$this->assertTrue( wp_mail( array( 'one@example.org', 'two@example.org' ), "Caf\xe9", 'Latin-1 body: caf' . "\xe9" ) );
-		$this->assertFalse( wp_mail( 'big@example.org', 'Too big', str_repeat( 'x', Mail::MAX_MESSAGE + 1 ) ), 'a message too large to hold is dropped, and says so' );
-		$this->assertSame( array(), tests_retrieve_phpmailer_instance()->mock_sent, 'nothing sent while paused' );
-		$this->assertSame( array( 'held' => 2, 'dropped' => 1 ), Mail::counts() );
-		$this->assertSame( array( 'held' => 2, 'dropped' => 1 ), $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) )['mail'], 'site.pause says what it holds' );
-
-		$done = $this->ok( 'hosting', 'site.resume', array() );
-		$this->assertSame( array( 'held' => 0, 'dropped' => 1 ), $done['mail'] );
-		$sent = tests_retrieve_phpmailer_instance()->mock_sent;
-		$this->assertCount( 2, $sent );
-		$this->assertSame( 'owner@example.org', $sent[0]['to'][0][0] );
-		$this->assertSame( 'Your invoice', $sent[0]['subject'] );
-		$this->assertSame( 'a@example.org', $sent[0]['cc'][0][0] ?? null, 'its headers as given' );
-		$this->assertStringContainsString( 'Shop', (string) tests_retrieve_phpmailer_instance()->FromName . $sent[0]['header'] );
-		$this->assertStringContainsString( base64_encode( "Invoice 42\n" ), $sent[0]['body'], 'its attachment, though the file had gone' );
-		$this->assertSame( array( 'one@example.org', 'two@example.org' ), array( $sent[1]['to'][0][0], $sent[1]['to'][1][0] ) );
-		$this->assertSame( 0, (int) $GLOBALS['wpdb']->get_var( 'SELECT COUNT(*) FROM ' . Mail::table() ) );
-		$this->assertSame( array(), glob( PrivateDir::path( false ) . '/mail-*' ), 'no attachment left behind' );
-
-		$entries = $this->site_entries();
-		$this->assertSame( array( 'pause', 'resume' ), array_column( $entries, 'action' ), 'the second pause extended the first: one entry' );
-		$this->assertSame( array( 'mail_held', 'mail_dropped' ), $entries[1]['parts'] );
-		$this->assertSame( 2, $entries[0]['count'] );
-
-		$this->assertTrue( wp_mail( 'after@example.org', 'Not paused', 'Sent at once' ) );
-		$this->assertCount( 3, tests_retrieve_phpmailer_instance()->mock_sent, 'once resumed, mail goes at once' );
-		$this->ok( 'hosting', 'site.pause', array( 'until' => 60 ) );
-		$this->assertSame( 0, Mail::counts()['dropped'], 'a new pause counts afresh' );
-	}
-
-	public function test_the_held_mail_past_a_batch_is_sent_by_the_scheduled_task_and_only_once(): void {
-		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
-		for ( $i = 0; $i < Mail::BATCH + 5; $i++ ) {
-			$this->assertTrue( wp_mail( "n{$i}@example.org", "Message {$i}", 'Hello' ) );
-		}
-		$this->assertSame( 0, Mail::send( 10, 10 ), 'never sent while paused' );
-		$done = $this->ok( 'hosting', 'site.resume', array() );
-		$this->assertSame( 5, $done['mail']['held'] );
-		$at = wp_next_scheduled( Mail::CRON );
-		$this->assertNotFalse( $at, 'the rest by the scheduled task' );
-		wp_unschedule_event( $at, Mail::CRON ); // as WordPress's cron does before it runs an event
-		do_action( Mail::CRON );
-		$sent = tests_retrieve_phpmailer_instance()->mock_sent;
-		$this->assertSame( array_map( static fn( $i ) => "Message {$i}", range( 0, Mail::BATCH + 4 ) ), array_column( $sent, 'subject' ), 'each once, oldest first' );
-		$this->assertFalse( wp_next_scheduled( Mail::CRON ), 'and nothing left to schedule' );
+		$this->assertTrue( wp_mail( 'owner@example.org', 'Your invoice', 'Thanks' ) );
+		$this->assertSame( array( 'Your invoice' ), array_column( tests_retrieve_phpmailer_instance()->mock_sent, 'subject' ), 'mail writes nothing to the copy, so it goes as ever' );
 	}
 
 	public function test_a_pause_past_wordpress_ten_minutes_stays_until_its_end_and_then_ends_itself(): void {
@@ -331,7 +281,6 @@ final class PauseTest extends \WP_UnitTestCase {
 		$until = time() + 3;
 		Maintenance::pause( $until );
 		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s", wp_json_encode( array( 'until' => $until, 'since' => time() - 1200, 'reason' => 'move' ) ), Pause::OPTION ) );
-		$this->assertTrue( wp_mail( 'held@example.org', 'Held', 'Until the pause ends' ) );
 		$this->assertSame( 503, $this->http( '/' )[0] );
 		sleep( 5 );
 		$this->assertSame( 200, $this->http( '/' )[0], 'open once its end has passed: WordPress ignores the file' );
@@ -339,16 +288,6 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertNull( self::stored( Pause::OPTION ), 'and the visitor\'s request ended the pause' );
 		clearstatcache();
 		$this->assertFileDoesNotExist( Maintenance::path() );
-		// Its held mail is left to the scheduled tasks: the web server's own cron may have sent it already; if not, its
-		// event is waiting, and runs here as WordPress's cron would run it.
-		wp_cache_flush();
-		$at = wp_next_scheduled( Mail::CRON );
-		if ( Mail::counts()['held'] > 0 ) {
-			$this->assertNotFalse( $at, 'its held mail waits for the scheduled tasks' );
-			wp_unschedule_event( $at, Mail::CRON );
-			do_action( Mail::CRON );
-		}
-		$this->assertSame( 0, Mail::counts()['held'], 'sent once the pause ended' );
 		$entries = $this->site_entries();
 		$this->assertSame( 'resume', end( $entries )['action'] );
 		$this->assertSame( 'managedword', end( $entries )['actor_type'], 'ended by itself' );
@@ -370,7 +309,7 @@ final class PauseTest extends \WP_UnitTestCase {
 
 		$this->assertArrayNotHasKey( 'paused', $this->ok( 'hosting', 'site.resume', array() ) );
 		$again = $this->ok( 'hosting', 'site.resume', array() );
-		$this->assertSame( array( 'mail' => array( 'held' => 0, 'dropped' => 0 ) ), $again, 'resuming again answers the state' );
+		$this->assertSame( array( 'resumed' => false ), $again, 'resuming again answers the state' );
 		$this->assertSame( array( 'pause', 'resume' ), array_column( $this->site_entries(), 'action' ), 'and records nothing more' );
 	}
 
@@ -431,9 +370,6 @@ final class PauseTest extends \WP_UnitTestCase {
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );
-		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Mail::DROPPED ) );
-		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_table( 'mw_mail' ) );
 		$this->assertMatchesRegularExpression( Export::OWN_OPTIONS, Pause::OPTION );
-		$this->assertContains( 'mw_mail', Export::OWN_TABLES );
 	}
 }

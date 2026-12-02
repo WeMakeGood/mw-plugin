@@ -13,8 +13,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   valid and invalid examples beside it; a contract's title is its file name. Operations are a resource and a standard
   method (`pull.create`), a custom verb only where none fits (`release.apply`).
 - `contracts/files/`: the pull's outputs (`manifest.json`, `files.json`, `fingerprints.json`), each a contract too.
-- The plugin's own tables (`{prefix}mw_keys`, `{prefix}mw_pulls`, a release's `{prefix}mw_release_list`,
-  `{prefix}mw_releases`, `{prefix}mw_reservations`, always InnoDB, and the mail a pause holds, `{prefix}mw_mail`) are made by `src/Schema.php`; raise
+- The plugin's own tables (`{prefix}mw_keys`, `{prefix}mw_pulls`, and a release's `{prefix}mw_release_list`,
+  `{prefix}mw_releases`, `{prefix}mw_reservations`, always InnoDB) are made by `src/Schema.php`; raise
   `Schema::VERSION` when they change. `stream.php` runs under `SHORTINIT` and loads its classes by path, so
   `src/Stream/Stream.php`, `src/Stream/Push.php` (a release's files pushed in) and what they use (`Schema`, `Changes`,
   `Pull\Out`, `Pull\FileList`, `Pull\FilesIndex`, `Pull\Layout`, `Pull\PrivateDir`, `Pull\Pull`'s constants,
@@ -95,8 +95,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `mw_pause` (never pulled or released); visitors get the update's own maintenance gate (`Maintenance::pause()`: no
   pass, the file's time set ten minutes before the pause ends, so WordPress honours it exactly until then with nothing
   renewing it). While paused no cron event is ready (`pre_get_ready_cron_jobs`), WP-CLI's `cron event run` and
-  `action-scheduler run` are refused, Action Scheduler runs no batch, mail is held in `mw_mail` (`Mail`: bounded,
-  overflow counted in `mw_pause_dropped`) and sent when it ends, and release.apply, update.apply and reservation.create
+  `action-scheduler run` are refused, Action Scheduler runs no batch (mail isn't held: it writes nothing to the copy),
+  and release.apply, update.apply and reservation.create
   answer busy with `paused` after taking the lease (the pause writes its option, then reads the lease; they take the
   lease, then read the option). A pause that runs out ends itself on the next request that loads the plugin. A move
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).

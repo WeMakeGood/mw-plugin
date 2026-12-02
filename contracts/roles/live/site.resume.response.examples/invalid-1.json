@@ -1,10 +1,7 @@
 {
+	"resumed": true,
 	"paused": {
 		"until": "2026-12-02T16:30:00Z",
 		"since": "2026-12-02T16:00:00Z"
-	},
-	"mail": {
-		"held": 0,
-		"dropped": 0
 	}
 }

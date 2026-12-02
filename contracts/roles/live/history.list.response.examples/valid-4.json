@@ -35,9 +35,7 @@
 			"at": "2026-12-02T16:20:00.000000Z",
 			"count": 1,
 			"entity": "site",
-			"parts": [
-				"mail_held"
-			],
+			"parts": [],
 			"action": "resume",
 			"actor_type": "managedword",
 			"source": "plugin:managedword"
