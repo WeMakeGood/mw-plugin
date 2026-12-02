@@ -180,7 +180,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 			}
 			if ( 'options' === $short ) {
 				$h = hash_init( 'sha256' );
-				foreach ( $c->query( "SELECT option_name, option_value, autoload FROM `{$t}` WHERE option_name NOT LIKE 'mw\\_%' AND option_name <> 'cron' AND option_name NOT LIKE '%transient%' ORDER BY option_name" )->fetch_all() as $row ) {
+				foreach ( $c->query( "SELECT option_name, option_value, autoload FROM `{$t}` WHERE option_name NOT LIKE 'mw\\_%' AND option_name NOT IN ('cron', 'active_plugins') AND option_name NOT LIKE '%transient%' ORDER BY option_name" )->fetch_all() as $row ) {
 					hash_update( $h, json_encode( $row ) . "\n" );
 				}
 				$own = array();
@@ -541,6 +541,33 @@ final class RestoreTest extends \WP_UnitTestCase {
 		wp_cache_flush();
 		$this->assertNull( apply_filters( 'pre_get_ready_cron_jobs', null ) );
 		$this->assertNull( \ManagedWord\Plugin\Pause\Pause::held_why() );
+	}
+
+	public function test_the_backups_own_copy_of_the_plugin_is_never_written_and_the_plugin_stays_active_under_lives_name(): void {
+		global $wpdb;
+		$copy         = WP_PLUGIN_DIR . '/mw-old-managedword';
+		$this->made[] = $copy;
+		mkdir( "{$copy}/src", 0755, true );
+		file_put_contents( "{$copy}/managedword.php", "<?php\n/**\n * Plugin Name: Managed Word\n * Version: 0.9.0\n */\n" );
+		file_put_contents( "{$copy}/src/Old.php", "<?php // an older copy of the plugin\n" );
+		$was = $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'active_plugins'" );
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'active_plugins'", serialize( array( 'akismet/akismet.php', 'mw-old-managedword/managedword.php' ) ) ) );
+		try {
+			$backup = $this->backup(); // the backup's site ran an older copy, in a folder of another name
+		} finally {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'active_plugins'", (string) $was ) );
+			exec( 'rm -rf ' . escapeshellarg( $copy ) );
+			wp_cache_flush();
+		}
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertDirectoryDoesNotExist( $copy, 'the backup\'s copy of the plugin is never written' );
+		$active = unserialize( (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'active_plugins'" ) );
+		$this->assertContains( 'managedword/managedword.php', $active, 'active under live\'s name' );
+		$this->assertNotContains( 'mw-old-managedword/managedword.php', $active );
+		$this->assertContains( 'akismet/akismet.php', $active, 'the backup\'s other plugins as it had them' );
 	}
 
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {

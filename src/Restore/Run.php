@@ -296,7 +296,7 @@ final class Run {
 		$roots    = $this->roots();
 		$root     = (string) $roots[ $role ];
 		$items    = Lists::items( (array) $this->store->release( $this->id ) );
-		$kept     = array_values( array_filter( array( $this->env->plugin, $this->env->private_dir() ) ) );
+		$kept     = array_values( array_filter( array_merge( array( $this->env->plugin, $this->env->private_dir() ), $this->copies()[ $role ] ?? array() ) ) );
 		foreach ( $roots as $other => $path ) {
 			if ( $other !== $role && is_string( $path ) && str_starts_with( $path . '/', $root . '/' ) && $path !== $root ) {
 				$kept[] = $path; // another root inside this one: walked as itself
@@ -353,6 +353,70 @@ final class Run {
 		);
 	}
 
+	/** @var ?array<string, string[]> the backup's own copies of the plugin, by root (copies()) */
+	private ?array $copies = null;
+
+	/** The header that names this plugin, in a plugin's main file. */
+	const OURS = '/^[ \t\/*#@]*Plugin Name:\s*Managed Word\s*$/mi';
+
+	/**
+	 * The backup's own copies of the Managed Word plugin, under any folder name (an older one, renamed): each folder
+	 * beside the live plugin's whose managedword.php (as pushed, or as the site already holds it) names this plugin in its
+	 * header. Never written: only the live plugin's own folder runs the site's restore and its link. By root, absolute.
+	 *
+	 * @return array<string, string[]>
+	 */
+	private function copies(): array {
+		if ( null !== $this->copies ) {
+			return $this->copies;
+		}
+		$this->copies = array();
+		$parent       = dirname( $this->env->plugin );
+		$items        = Lists::items( (array) $this->store->release( $this->id ) );
+		foreach ( $this->roots() as $role => $root ) {
+			if ( ! is_string( $root ) || ! isset( $items['lists'][ $role ] ) || ( $parent !== $root && ! str_starts_with( $parent . '/', $root . '/' ) ) ) {
+				continue;
+			}
+			$rel   = $parent === $root ? '' : substr( $parent, strlen( $root ) + 1 ) . '/';
+			$re    = '#^' . preg_quote( $rel, '#' ) . '([^/]+)/managedword\.php$#D';
+			$n     = Restores::LIST_UNIT[ $role ] + Restores::FILES;
+			$units = new Units( $this->store, $this->id, $n );
+			foreach ( Lists::read( "{$this->in}/" . Restores::LIST_UNIT[ $role ] ) as $e ) {
+				if ( 'file' !== $e['kind'] || ! preg_match( $re, $e['path'], $m ) || "{$parent}/{$m[1]}" === $this->env->plugin ) {
+					continue;
+				}
+				$from = $units->complete( $e['f'] ) ? "{$this->in}/" . Manifest::unit_name( $n, $e['f'] ) : "{$root}/{$e['path']}";
+				$head = is_file( $from ) && ! is_link( $from ) ? (string) @file_get_contents( $from, false, null, 0, 8192 ) : ''; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( preg_match( self::OURS, $head ) ) {
+					$this->copies[ $role ][] = "{$parent}/{$m[1]}";
+				}
+			}
+		}
+		return $this->copies;
+	}
+
+	/**
+	 * After the swap: the plugin active under the live folder's name, never under a copy's the backup held (whose
+	 * folder isn't written): active_plugins as the backup had it otherwise.
+	 */
+	private function keep_active(): void {
+		$raw     = $this->env->option( 'active_plugins' );
+		$active  = null === $raw ? array() : @unserialize( $raw, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$active  = is_array( $active ) ? array_values( $active ) : array();
+		$names   = array_map( 'basename', array_merge( array(), ...array_values( $this->copies() ) ) );
+		$live    = basename( $this->env->plugin ) . '/managedword.php';
+		$keep    = array_values( array_filter( $active, static fn( $p ) => ! ( is_string( $p ) && str_ends_with( $p, '/managedword.php' ) && in_array( dirname( $p ), $names, true ) ) ) );
+		if ( ! in_array( $live, $keep, true ) ) {
+			$keep[] = $live;
+		}
+		if ( $keep !== $active ) {
+			$value = serialize( $keep );
+			null === $raw
+				? $this->env->set_option( 'active_plugins', $value, true )
+				: $this->env->db->q( 'UPDATE `' . $this->env->options() . '` SET option_value = ' . $this->env->db->str( $value ) . " WHERE option_name = 'active_plugins'" );
+		}
+	}
+
 	/**
 	 * Files a restore never touches, wherever they sit: wp-config.php where WordPress finds it (and a .env beside it),
 	 * and the maintenance files it writes itself, by their real paths.
@@ -400,6 +464,7 @@ final class Run {
 					$point->repair( (array) json_decode( (string) ( $r['restored_names'] ?? '' ), true ) );
 				}
 			}
+			$this->keep_active();
 			if ( function_exists( 'wp_cache_flush' ) ) {
 				wp_cache_flush(); // what this process (and any object cache) held is from before
 			}

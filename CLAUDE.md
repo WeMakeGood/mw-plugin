@@ -144,7 +144,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   it); each root made exactly its list (`Tree`: merged with the live walk, a folder's names at a time; put by
   `.mw-restore-*.tmp` and rename; never touched: the plugin's folder, the private folder, nested roots, `wp-config.php`
   wherever WordPress finds it and a `.env` beside it, the maintenance files, a folder holding another WordPress or on
-  another device (`FileList::apart`, which the pull leaves out too and names in its manifest's `not_walked`), `leave_alone`, links unless a file replaces one at its very path);
+  another device (`FileList::apart`, which the pull leaves out too and names in its manifest's `not_walked`), `leave_alone`, links unless a file replaces one at its very path; the backup's own copy of the plugin under
+  any folder name, found by its `managedword.php` header); after the swap the plugin is kept active under live's folder
+  name (`keep_active`);
   OPcache reset; checks (`Restore\Checks`: home and wp-login.php through maintenance's pass, to the server that answered
   the request, or `Update\Loopback` from the CLI; they gate nothing: outcome `restored` or `checks_failed`); the change
   mark raised; history (`site`, action `restore`, parts `database`, `files`). A process that died before the swap (its lease run out, step before `swapped`) is ended
