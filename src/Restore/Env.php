@@ -165,9 +165,9 @@ final class Env {
 		return is_array( $v ) ? $v : null;
 	}
 
-	/** Writes an option (not autoloaded), and forgets WordPress's cached copy where WordPress is loaded. */
-	public function set_option( string $name, string $value ): void {
-		$this->db->q( 'INSERT INTO `' . $this->options() . '` (option_name, option_value, autoload) VALUES (' . $this->db->str( $name ) . ', ' . $this->db->str( $value ) . ", 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
+	/** Writes an option (autoloaded only when asked), and forgets WordPress's cached copy where WordPress is loaded. */
+	public function set_option( string $name, string $value, bool $autoload = false ): void {
+		$this->db->q( 'INSERT INTO `' . $this->options() . '` (option_name, option_value, autoload) VALUES (' . $this->db->str( $name ) . ', ' . $this->db->str( $value ) . ', ' . ( $autoload ? "'yes'" : "'off'" ) . ') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = VALUES(autoload)' );
 		$this->forget( $name );
 	}
 

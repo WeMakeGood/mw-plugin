@@ -304,6 +304,16 @@ final class RestorePoint {
 		}
 	}
 
+	/** This restore's or update's working tables dropped (a load that stopped part-way), the site's never touched. */
+	public function drop_working(): void {
+		$db = Export::connect();
+		try {
+			$this->clear( $db, false );
+		} finally {
+			$db->close();
+		}
+	}
+
 	/**
 	 * Puts the database back as the restore point holds it.
 	 *

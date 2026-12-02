@@ -140,7 +140,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   and the maintenance files at WordPress's top, `leave_alone`, links unless a file replaces one at its very path);
   OPcache reset; checks (`Restore\Checks`: home and wp-login.php through maintenance's pass, to the server that answered
   the request, or `Update\Loopback` from the CLI; they gate nothing: outcome `restored` or `checks_failed`); the change
-  mark raised; history (`site`, action `restore`, parts `database`, `files`). A stop after the swap leaves it
+  mark raised; history (`site`, action `restore`, parts `database`, `files`). A process that died before the swap (its lease run out, step before `swapped`) is ended
+  by the next boot (`Restore\Recovery`: failed `stopped`, nothing changed, working tables dropped, maintenance and
+  the autoloaded marker cleared). A stop after the swap leaves it
   `applying`, in maintenance, named `blocked_by` (site.get; release.apply, update.apply, reservation.create, pull.create
   and site.pause refuse busy through `Restores::refuse`); restore.apply again resumes from its step (the dump never
   loaded twice: `RestorePoint::repair`), and within a root from its recorded cursor (`progress`, written every 500 entries

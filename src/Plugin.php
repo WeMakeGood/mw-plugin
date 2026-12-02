@@ -32,6 +32,7 @@ final class Plugin {
 		add_action( 'rest_api_init', array( Request\Router::class, 'routes' ) );
 		add_action( 'rest_api_init', array( Stream\Fallback::class, 'routes' ) );
 		Release\Recovery::boot(); // a release that stopped part-way is reversed now (an update's, once plugins have loaded)
+		Restore\Recovery::boot(); // a restore whose process died before its swap is ended now, nothing changed
 		Update\Maintenance::sweep(); // maintenance no update running names is ended
 	}
 

@@ -399,6 +399,30 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertDirectoryDoesNotExist( $after['plugin'] );
 	}
 
+	public function test_a_restore_whose_process_died_before_the_swap_is_ended_on_the_next_boot_with_nothing_changed(): void {
+		global $wpdb;
+		[ $id ] = $this->here()->prepare( $this->backup() );
+		// As a process killed while it loaded the dump leaves it: applying, step database, its lease run out, named, in
+		// maintenance, and a working table beside the site's.
+		Releases::with( static fn( $db, $store ) => $store->set( $id, array( 'state' => 'applying', 'step' => 'database', 'holder' => "{$id}:dead" ) ) );
+		update_option( Restores::ACTIVE, $id, true );
+		( new Maintenance( $id ) )->on();
+		$working = $wpdb->prefix . 'mw_restoring_' . \ManagedWord\Plugin\Update\RestorePoint::tag( $id ) . '_0';
+		$wpdb->query( "CREATE TABLE `{$working}` ( id int NOT NULL PRIMARY KEY ) ENGINE=InnoDB" );
+		$blog = get_option( 'blogname' );
+		\ManagedWord\Plugin\Restore\Recovery::boot();
+		wp_cache_flush();
+		$got = $this->here()->get( $id );
+		$this->assertSame( array( 'failed', 'stopped' ), array( $got['state'], $got['code'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringStartsWith( 'Nothing was changed', $got['why'] );
+		$this->assertArrayNotHasKey( 'blocked_by', $got );
+		$this->assertNull( get_option( Restores::ACTIVE, null ) );
+		$this->assertNull( Maintenance::current() );
+		$this->assertNull( $wpdb->get_var( "SHOW TABLES LIKE '{$working}'" ) );
+		$this->assertSame( $blog, get_option( 'blogname' ) );
+		$this->assertNull( Lease::wordpress()->held( time() ) );
+	}
+
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
 		$backup = $this->backup();
 		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';

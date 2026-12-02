@@ -117,7 +117,7 @@ final class Run {
 			if ( ! $this->store->set( $this->id, array( 'state' => 'applying', 'holder' => $this->holder, 'by_person' => $this->by ?? $r['by_person'], 'code' => null, 'why' => null, 'finished' => null ), array( $resume ? 'applying' : 'created' ) ) ) {
 				throw new Refusal( 'busy', 'The restore is being applied by another request.' );
 			}
-			$this->env->set_option( Restores::ACTIVE, $this->id );
+			$this->env->set_option( Restores::ACTIVE, $this->id, true ); // autoloaded: every boot reads it for nothing (Recovery)
 		} catch ( \Throwable $e ) {
 			$this->lease->release( $this->holder );
 			throw $e;
