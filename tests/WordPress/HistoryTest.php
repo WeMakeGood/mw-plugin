@@ -112,6 +112,29 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertTrue( Contracts::get()->check( 'roles/live/history.list.response', array( 'entries' => $this->entries() ) )['ok'] );
 	}
 
+	public function test_a_save_is_one_entry_without_wordpress_bookkeeping(): void {
+		$editor = $this->editor();
+		wp_set_current_user( $editor->ID );
+		$draft = wp_insert_post( array( 'post_title' => 'Auto Draft', 'post_status' => 'auto-draft' ) ); // the editor opened
+		update_post_meta( $draft, '_edit_lock', time() . ':' . $editor->ID );
+		Journal::flush();
+		$this->assertSame( array(), $this->entries( array( 'actor_type' => 'person' ) ), 'an auto-draft and its edit lock are bookkeeping' );
+		wp_update_post( array( 'ID' => $draft, 'post_title' => 'Our hours', 'post_name' => 'our-hours', 'post_status' => 'publish', 'post_content' => 'Open nine to five.' ) );
+		update_post_meta( $draft, '_edit_last', $editor->ID );
+		$saved = $this->entries( array( 'actor_type' => 'person', 'kind' => 'post' ) ); // (a fresh site's first post also turns its fresh_site option off: a real change)
+		$this->assertSame( array( "post:{$draft}" ), array_column( $saved, 'entity' ), 'one entry: no revision, no bookkeeping: ' . wp_json_encode( $saved ) );
+		$this->assertSame( 'insert', $saved[0]['action'], 'an auto-draft first saved is the post made' );
+		Journal::reset();
+		wp_update_post( array( 'ID' => $draft, 'post_name' => 'our-winter-hours', 'post_content' => 'Open ten to four.' ) ); // a revision, and _wp_old_slug
+		wp_trash_post( $draft ); // _wp_trash_meta_status, _wp_trash_meta_time
+		$all   = $this->entries( array( 'actor_type' => 'person', 'kind' => 'post' ) );
+		$parts = array_merge( ...array_column( $all, 'parts' ) );
+		$this->assertSame( array( "post:{$draft}" ), array_values( array_unique( array_column( $all, 'entity' ) ) ), wp_json_encode( $all ) );
+		$this->assertContains( 'post_name', $parts );
+		$this->assertContains( 'post_status', $parts );
+		$this->assertEmpty( preg_grep( '/^meta:_(edit_lock|edit_last|wp_old_slug|wp_old_date|wp_trash_meta_.*|wp_desired_post_slug|encloseme|pingme)$/', $parts ), wp_json_encode( $parts ) );
+	}
+
 	public function test_an_order_of_many_meta_writes_is_one_entry(): void {
 		$post = self::factory()->post->create();
 		wp_set_current_user( $this->editor()->ID );
