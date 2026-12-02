@@ -98,9 +98,9 @@ final class Recovery {
 				return ''; // held for a person: left as it is, still named
 			}
 			if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing' ), true ) ) {
-				delete_option( Releases::ACTIVE );
+				delete_option( Releases::ACTIVE ); // finished already (its process ended just after its record): nothing to do
 				$lease->release( $holder );
-				return null === $r ? '' : (string) $r['state'];
+				return '';
 			}
 			// Claimed first, under its own holder: the stopped process's last steps (its final record) can't land now.
 			if ( ! $store->set( $id, array( 'state' => 'reversing', 'holder' => $holder ), array( (string) $r['state'] ), null === $r['holder'] ? null : (string) $r['holder'] ) ) {
@@ -139,7 +139,8 @@ final class Recovery {
 			// Kept active, and the lease kept until it runs out: the next try is a lease's length away.
 			if ( null !== $db ) {
 				try {
-					( new Store( $db, $wpdb->prefix ) )->set( $id, array( 'why' => 'Reversing the release after it stopped failed: ' . Releases::why( $e ) ) );
+					// Only while it's still unfinished: a failure after its record (cleaning up) never overwrites its outcome.
+					( new Store( $db, $wpdb->prefix ) )->set( $id, array( 'why' => 'Reversing the release after it stopped failed: ' . Releases::why( $e ) ), array( 'applying', 'reversing' ) );
 				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
 				}
 			}

@@ -641,6 +641,28 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assert_ended( $id );
 	}
 
+	public function test_a_rolled_back_update_still_named_costs_a_visitor_nothing(): void {
+		$id = $this->stopped_update();
+		$this->assertSame( 'reversed', Recovery::run() );
+		update_option( Releases::ACTIVE, $id ); // as if the rollback's process had ended just after its record
+		$this->assertSame( '', Recovery::run(), 'nothing to do for a finished rollback' );
+		update_option( Releases::ACTIVE, $id );
+		sleep( 3 );
+		$this->assertSame( 200, $this->get( '/' )[0], 'and no request is stopped for it' );
+		$this->assert_ended( $id );
+	}
+
+	public function test_a_failure_after_a_rollbacks_record_leaves_its_outcome(): void {
+		$id = $this->stopped_update();
+		add_action( 'mw_update_rolled_back', static function (): void {
+			throw new \RuntimeException( 'The test: cleaning up after the record fails.' );
+		} );
+		Recovery::run();
+		$got = $this->report( $id );
+		$this->assertSame( array( 'reversed', 'stopped', 'rolled_back' ), array( $got['state'], $got['code'] ?? null, $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertStringNotContainsString( 'failed', $got['why'], 'its reason is the rollback\'s' );
+	}
+
 	public function test_an_update_restores_its_database_at_most_once(): void {
 		$id = $this->plugin_update( 3 );
 		add_action( 'mw_update_reversed', static function (): void {
