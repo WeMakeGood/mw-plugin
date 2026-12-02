@@ -459,6 +459,30 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertSame( 503, $this->http( '/' )[0], 'closed again' );
 	}
 
+	/** What's still running when the pause begins, so hosting can wait for it before the final pull. */
+	public function test_the_pause_and_site_get_say_what_is_still_running(): void {
+		global $wpdb;
+		$got = $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		$this->assertSame( array( 'cron' => false, 'queue' => 0 ), $got['running'], 'nothing, and no Action Scheduler here' );
+		$this->assertArrayNotHasKey( 'running', $this->ok( 'hosting', 'site.resume', array() ) );
+		$this->assertArrayNotHasKey( 'running', $this->ok( 'hosting', 'site.get', array() ), 'only while paused' );
+
+		$wpdb->query( "CREATE TABLE {$wpdb->prefix}actionscheduler_actions ( action_id bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, status varchar(20) NOT NULL )" ); // phpcs:ignore
+		try {
+			$wpdb->query( "INSERT INTO {$wpdb->prefix}actionscheduler_actions (status) VALUES ('in-progress'), ('in-progress'), ('pending'), ('complete')" ); // phpcs:ignore
+			set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) ) ); // a cron run that began a moment ago
+			$got = $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+			$this->assertSame( array( 'cron' => true, 'queue' => 2 ), $got['running'] );
+			$this->assertSame( $got['running'], $this->ok( 'hosting', 'site.get', array() )['running'] );
+			set_transient( 'doing_cron', sprintf( '%.22F', microtime( true ) - 120 ) ); // a lock WordPress no longer honours
+			$wpdb->query( "UPDATE {$wpdb->prefix}actionscheduler_actions SET status = 'complete'" ); // phpcs:ignore
+			$this->assertSame( array( 'cron' => false, 'queue' => 0 ), $this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) )['running'], 'done: the final pull can begin' );
+		} finally {
+			delete_transient( 'doing_cron' );
+			$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}actionscheduler_actions" ); // phpcs:ignore
+		}
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );

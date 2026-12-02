@@ -2,11 +2,12 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/site.pause.response/v1",
 	"title": "site.pause.response",
-	"description": "The pause as it stands now: when it ends (until) and began (since), and what it's for (reason, when given).",
+	"description": "The pause as it stands now: when it ends (until) and began (since), and what it's for (reason, when given). running: work that began before the pause and may still be writing, so hosting waits until none is before the final pull: cron, whether WordPress's scheduled tasks are running now (its doing_cron lock, read as stored now); queue, how many Action Scheduler actions are in progress (0 where there's no Action Scheduler).",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
-		"paused"
+		"paused",
+		"running"
 	],
 	"properties": {
 		"paused": {
@@ -29,6 +30,23 @@
 					"enum": [
 						"move"
 					]
+				}
+			}
+		},
+		"running": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"cron",
+				"queue"
+			],
+			"properties": {
+				"cron": {
+					"type": "boolean"
+				},
+				"queue": {
+					"type": "integer",
+					"minimum": 0
 				}
 			}
 		}

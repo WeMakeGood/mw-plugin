@@ -123,10 +123,35 @@ final class Pause {
 		return array( 'until' => gmdate( 'Y-m-d\TH:i:s\Z', $s['until'] ), 'since' => gmdate( 'Y-m-d\TH:i:s\Z', $s['since'] ) ) + ( null === $s['reason'] ? array() : array( 'reason' => $s['reason'] ) );
 	}
 
-	/** site.get's part: the pause on now, if any. */
+	/** site.get's part: the pause on now, if any, and the work still running. */
 	public static function report(): array {
 		$s = self::state();
-		return null === $s ? array() : array( 'paused' => self::describe( $s ) );
+		return null === $s ? array() : array( 'paused' => self::describe( $s ), 'running' => self::running() );
+	}
+
+	/**
+	 * Work that began before the pause and may still be writing, so hosting waits until none is before the final pull:
+	 * WordPress's scheduled tasks (its doing_cron lock, as stored now, honoured as WordPress honours it for
+	 * WP_CRON_LOCK_TIMEOUT), and Action Scheduler's actions in progress.
+	 *
+	 * @return array{cron: bool, queue: int}
+	 */
+	public static function running(): array {
+		global $wpdb;
+		if ( wp_using_ext_object_cache() ) {
+			wp_cache_delete( 'doing_cron', 'transient' );
+			$lock = get_transient( 'doing_cron' );
+		} else {
+			$lock = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", '_transient_doing_cron' ) );
+		}
+		$limit = defined( 'WP_CRON_LOCK_TIMEOUT' ) ? (int) WP_CRON_LOCK_TIMEOUT : 60;
+		$cron  = is_numeric( $lock ) && (float) $lock > 0 && (float) $lock + $limit > microtime( true );
+		$table = $wpdb->prefix . 'actionscheduler_actions';
+		$queue = 0;
+		if ( $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
+			$queue = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$table}` WHERE status = 'in-progress'" ); // phpcs:ignore WordPress.DB.PreparedSQL
+		}
+		return array( 'cron' => $cron, 'queue' => $queue );
 	}
 
 	/**
@@ -220,10 +245,10 @@ final class Pause {
 		return array( 'resumed' => $resumed );
 	}
 
-	/** site.pause's answer: the pause on now. */
+	/** site.pause's answer: the pause on now, and the work still running. */
 	private static function answer(): array {
 		$s = self::state( true );
-		return null === $s ? array() : array( 'paused' => self::describe( $s ) );
+		return ( null === $s ? array() : array( 'paused' => self::describe( $s ) ) ) + array( 'running' => self::running() );
 	}
 
 	/* ------------------------------------------------------------------------------------------ the work */

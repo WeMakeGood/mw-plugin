@@ -1,5 +1,9 @@
 {
 	"paused": {
 		"until": "2026-12-02T16:30:00Z"
+	},
+	"running": {
+		"cron": false,
+		"queue": 0
 	}
 }
