@@ -6,8 +6,9 @@
  *      release or update stopped part-way and still named, another restore stopped part-way, another tool's or an
  *      update's maintenance on (busy);
  *   2. ready(): every unit it needs whole (the dump, and each file the site doesn't already hold exactly, read again),
- *      and no link on the site where the backup has a folder; otherwise refused (push_incomplete, or failed: a person
- *      handles a link), nothing changed;
+ *      no link on the site where the backup has a folder, and a database the load can put back exactly (the update's
+ *      preflight: no trigger, every table made under a working name; the dump's statements within max_allowed_packet);
+ *      otherwise refused (push_incomplete, or failed: a person handles it), nothing changed;
  *   3. maintenance on (Update\Maintenance, with the restore's own pass), and ACTIVE names the restore;
  *   4. the database: the dump loaded beside the site's tables and swapped in by one RENAME (Update\RestorePoint's
  *      loader), the plugin's own tables and options kept as live holds them. A failure up to here changes nothing: the
@@ -252,6 +253,23 @@ final class Run {
 		if ( $problems ) {
 			$why = implode( ' ', $problems ) . ( $more ? " And {$more} more." : '' );
 			throw new Refusal( $link ? 'failed' : 'push_incomplete', 'Nothing was changed: ' . substr( $why, 0, 900 ) );
+		}
+		// The database, as an update's restore point is checked: what the load couldn't put back exactly (a trigger,
+		// which the swap would drop and the dump doesn't hold; a table the server won't make under a working name), and
+		// the dump's longest statement within what the server takes (max_allowed_packet).
+		$why = RestorePoint::preflight( $this->env->prefix, $this->id, $tick );
+		if ( null === $why ) {
+			$largest = 0;
+			foreach ( \ManagedWord\Plugin\Update\Statements::read( "{$this->in}/" . Restores::DATABASE ) as $i => $sql ) {
+				$largest = max( $largest, strlen( $sql ) );
+				if ( 0 === $i % 200 ) {
+					$this->tick();
+				}
+			}
+			$why = RestorePoint::fits( $largest );
+		}
+		if ( null !== $why ) {
+			throw new Refusal( 'failed', "Nothing was changed: the database: {$why}. A person handles it." );
 		}
 	}
 

@@ -74,7 +74,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_pulls' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
-		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_extra" );
+		$c->query( "DROP TABLE IF EXISTS {$p}mw_t_extra, {$p}mw_t_trig" );
 		$c->query( "DELETE FROM {$p}mw_keys" );
 		$c->query( "DELETE FROM {$p}options WHERE option_name IN ('" . Releases::ACTIVE . "', '" . Restores::ACTIVE . "', '" . Lease::OPTION . "', 'mw_pause', 'mw_test_rst', 'mw_link', 'mw_link_code') OR option_name LIKE 'mw\\_nonce\\_%'" );
 		$c->close();
@@ -506,6 +506,27 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertFileExists( "{$other}/index.php" );
 		$this->assertFileExists( $env, 'a .env beside wp-config.php is never touched' );
 		$this->assertFileExists( ABSPATH . 'wp-config.php' );
+	}
+
+	public function test_a_database_a_restore_couldnt_put_back_exactly_is_refused_before_maintenance_with_nothing_changed(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$wpdb->query( "CREATE TABLE {$wpdb->prefix}mw_t_trig ( id int NOT NULL PRIMARY KEY, n int ) ENGINE=InnoDB" );
+		$wpdb->query( "CREATE TRIGGER {$wpdb->prefix}mw_t_trig_bi BEFORE INSERT ON {$wpdb->prefix}mw_t_trig FOR EACH ROW SET NEW.n = 1" );
+		$seen = false;
+		$spy  = static function () use ( &$seen ): void {
+			$seen = true;
+		};
+		add_action( 'mw_restore_maintenance', $spy );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ $status, $no ] = $r->apply( $id );
+		remove_action( 'mw_restore_maintenance', $spy );
+		$this->assertSame( array( 409, 'failed' ), array( $status, $no['refused'] ?? null ), wp_json_encode( $no ) );
+		$this->assertStringContainsString( 'trigger', $no['why'] );
+		$this->assertFalse( $seen, 'refused before maintenance went on' );
+		$this->assertSame( 'created', $r->get( $id )['state'] );
+		$this->assertSame( "{$wpdb->prefix}mw_t_trig", $wpdb->get_var( "SHOW TABLES LIKE '{$wpdb->prefix}mw\\_t\\_trig'" ), 'nothing changed' );
 	}
 
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {

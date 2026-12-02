@@ -130,8 +130,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   roots (each still that folder), else as WordPress works them out with no plugin; recorded at the check, and the apply
   refused if they've moved. `Run` (the apply): refused busy (paused, a release/update or another restore stopped, a
   lease held, another tool's or an update's maintenance, tables behind); `ready()` reads again every unit it needs and,
-  for each file not pushed, the site's own (the same size and SHA-256 needs no push), and refuses a link where the
-  backup has a folder; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
+  for each file not pushed, the site's own (the same size and SHA-256 needs no push), refuses a link where the
+  backup has a folder, and runs the update's `RestorePoint::preflight` (no trigger, trial creates) and `fits` (the dump's
+  longest statement within `max_allowed_packet`), all before maintenance; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
   `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
   (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in, and live's `home` and `siteurl`: a restore never changes the site's address, so the link still matches); a failure up to
   the swap changes nothing and leaves the restore created with code and why. Just before the RENAME, `mw_restore_swapped` (the restore's ID and what the swap leaves to repair) is written into
