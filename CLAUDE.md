@@ -78,6 +78,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   While the stored schema version is behind the code's (`Schema::current()`, an upgrade not yet done or under way in
   another request, which holds `GET_LOCK`), the history writes nothing, drift.get gives no history, `recover()` waits,
   and release.apply and update.apply answer busy.
+  A known limit: a release's entries are stamped at the end of the second it finished (`.999999`) and drift.get ranks
+  by `at`, so a live write made after the release's rows committed but within that same second ranks below the
+  release, and drift.get reports the release as the row's latest.
   `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
   (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin;
   `tests/Measure/history-release.php` records a large release under a 128M limit (the suite runs it at 63,360 changes).
