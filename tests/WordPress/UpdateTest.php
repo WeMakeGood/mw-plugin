@@ -77,7 +77,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		global $wpdb;
 		$c = $this->db();
 		$p = $wpdb->prefix;
-		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units' ) as $t ) {
+		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_journal' ) as $t ) {
 			$c->query( "DELETE FROM {$p}{$t}" );
 		}
 		$c->query( "DROP TABLE IF EXISTS {$p}mw_test_upd, {$p}mw_t_restore, {$p}mw_t_after, {$p}mw_t_child, {$p}mw_t_parent, {$p}mw_t_keyless, {$p}mw_t_big, {$p}mw_t_made" );
@@ -353,6 +353,46 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$report = $this->report( $id );
 		$this->assertSame( array( 'applied', 200 ), array( $report['outcome'], $report['checks']['home'] ) );
 		$this->assertTrue( $report['changes'][0]['before']['kept'], 'the folder it replaced is kept, as a release keeps it' );
+	}
+
+	/** The site's history of one update, as history.list gives it. */
+	private function history_of( string $id ): array {
+		[ $rows ] = \ManagedWord\Plugin\History\History::rows( array( 'release' => $id ), false, 0, 500 );
+		return array_map( array( \ManagedWord\Plugin\History\History::class, 'entry' ), $rows );
+	}
+
+	/** update.apply through the signed route, with the person behind it. */
+	private function apply_by( string $id, string $by ): array {
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$r = $this->send( 'update.apply', array( 'release' => $id ), $this->callers['staging']['key'], $this->callers['staging']['secret'], null, null, null, $by );
+		$this->assertSame( 200, $r->get_status(), (string) wp_json_encode( $r->get_data() ) );
+		return json_decode( (string) wp_json_encode( $r->get_data() ), true )['result'];
+	}
+
+	public function test_an_update_records_its_changes_and_its_migrations_with_its_id_and_the_person_behind_it(): void {
+		$by  = 'person_01JDX4A9R2T6Y8B3N5C7D1E0FG';
+		$id  = $this->plugin_update( 2 );
+		$got = $this->apply_by( $id, $by );
+		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+		$entries = array_column( $this->history_of( $id ), null, 'entity' );
+		$plugin  = $entries[ "plugin:{$this->slug}" ] ?? null;
+		$this->assertSame( array( 'update', 'person', $by, 'plugin:managedword' ), array( $plugin['action'] ?? null, $plugin['actor_type'] ?? null, $plugin['actor'] ?? null, $plugin['source'] ?? null ), wp_json_encode( $entries ) );
+		foreach ( array( 'option:mw_test_upd_db', 'table:mw_test_upd' ) as $made ) {
+			$this->assertSame( array( 'person', $by, $id, "plugin:{$this->slug}" ), array( $entries[ $made ]['actor_type'] ?? null, $entries[ $made ]['actor'] ?? null, $entries[ $made ]['release'] ?? null, $entries[ $made ]['source'] ?? null ), "its migration's write ({$made}), made in the update's own request, is the update's: " . wp_json_encode( $entries ) );
+		}
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/history.list.response', array( 'entries' => array_values( $entries ) ) )['ok'] );
+	}
+
+	public function test_a_rolled_back_updates_entries_are_removed(): void {
+		$seen = array();
+		add_action( 'mw_update_rolling_back', function ( $id ) use ( &$seen ): void {
+			$seen = array_column( $this->history_of( $id ), 'entity' ); // its migration's writes, recorded before the rollback
+		} );
+		$id  = $this->plugin_update( 3 );
+		$got = $this->apply_by( $id, 'run_01JDX9C4M4N6P8Q0R2S4T6V8WX' );
+		$this->assertSame( array( 'failed', 'rolled_back' ), array( $got['state'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assertContains( 'option:mw_test_upd_db', $seen, 'the migration had written, as the update' );
+		$this->assertSame( array(), $this->history_of( $id ), 'what it changed is undone, and so are its entries' );
 	}
 
 	/** A must-use plugin for one test (removed after it), with these lines of PHP. */
