@@ -427,25 +427,20 @@ final class Journal {
 		return null !== $site ? array( $site, false ) : array( self::db(), true );
 	}
 
-	/** Whether WordPress's connection has a transaction open, as its own queries said (START TRANSACTION, BEGIN, autocommit off). */
-	private static bool $site_transaction = false;
-
-	public static function site_transaction( bool $open ): void {
-		self::$site_transaction = $open;
-	}
-
 	/** @var ?array{0: string, 1: string} the site connection's lock waits before the history set its own */
 	private static ?array $waits = null;
 
 	/**
 	 * WordPress's own connection, raw, when it's provably safe to use: $wpdb exactly wpdb; its handle answers (a SELECT,
-	 * not just an ID); autocommit on, and no transaction opened through $wpdb (seen by the query filter: the check that
-	 * needs no privilege, where information_schema.innodb_trx needs PROCESS); its connection utf8mb4. Its lock waits are
-	 * set short for the history's statements, and put back after (restore()). Null otherwise.
+	 * not just an ID); autocommit on; no transaction open on it, however it was opened ($wpdb, mysqli's own begin, a
+	 * savepoint, XA, COMMIT AND CHAIN), found by SET TRANSACTION READ WRITE, which the server refuses (1568) while one
+	 * is open and which needs no privilege (it only sets the next transaction's mode, READ WRITE, the default anyway);
+	 * its connection utf8mb4. Its lock waits are set short for the history's statements, and put back after
+	 * (restore()). Null otherwise.
 	 */
 	private static function site(): ?Db {
 		global $wpdb;
-		if ( self::$site_transaction || ! is_object( $wpdb ) || 'wpdb' !== get_class( $wpdb ) || ! ( ( $wpdb->dbh ?? null ) instanceof \mysqli ) ) {
+		if ( ! is_object( $wpdb ) || 'wpdb' !== get_class( $wpdb ) || ! ( ( $wpdb->dbh ?? null ) instanceof \mysqli ) ) {
 			return null;
 		}
 		try {
@@ -457,6 +452,9 @@ final class Journal {
 			$r->free();
 			if ( '1' !== (string) $auto || 'utf8mb4' !== (string) $charset ) {
 				return null;
+			}
+			if ( true !== $wpdb->dbh->query( 'SET TRANSACTION READ WRITE' ) ) {
+				return null; // a transaction is open on it (1568), or it refused: the history's own connection
 			}
 			$db = new Db( $wpdb->dbh );
 			$db->q( 'SET SESSION innodb_lock_wait_timeout = 5, lock_wait_timeout = 5' );

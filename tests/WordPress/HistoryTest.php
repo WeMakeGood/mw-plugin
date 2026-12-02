@@ -312,6 +312,58 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertCount( 1, preg_grep( '/^option:mw_test_cake_\?~[0-9a-f]{8}$/', $names ), wp_json_encode( $names ) );
 	}
 
+	/**
+	 * However a transaction was opened on WordPress's connection, the history never writes into it: its entry survives
+	 * the transaction's rollback.
+	 */
+	public function test_no_open_transaction_on_wordpress_connection_takes_the_historys_writes(): void {
+		global $wpdb;
+		$cases = array(
+			'$wpdb START TRANSACTION' => array( static fn() => $wpdb->query( 'START TRANSACTION' ), static fn() => $wpdb->query( 'ROLLBACK' ) ),
+			'mysqli_begin_transaction' => array( static fn() => mysqli_begin_transaction( $wpdb->dbh ), static fn() => mysqli_rollback( $wpdb->dbh ) ),
+			'a savepoint, rolled back to' => array( static function () use ( $wpdb ) {
+				$wpdb->query( 'START TRANSACTION' );
+				$wpdb->query( 'SAVEPOINT a' );
+				$wpdb->query( 'ROLLBACK TO SAVEPOINT a' );
+			}, static fn() => $wpdb->query( 'ROLLBACK' ) ),
+			'a helper\'s nested START and COMMIT' => array( static function () use ( $wpdb ) {
+				$wpdb->query( 'START TRANSACTION' );
+				$wpdb->query( 'START TRANSACTION' );
+				$wpdb->query( 'COMMIT' );
+				$wpdb->query( 'START TRANSACTION' );
+			}, static fn() => $wpdb->query( 'ROLLBACK' ) ),
+			'XA START' => array( static fn() => $wpdb->query( "XA START 'mwx'" ), static function () use ( $wpdb ) {
+				$wpdb->query( "XA END 'mwx'" );
+				$wpdb->query( "XA ROLLBACK 'mwx'" );
+			} ),
+			'autocommit off with other settings' => array( static fn() => $wpdb->query( "SET sql_mode = 'NO_ENGINE_SUBSTITUTION', autocommit = 0" ), static fn() => $wpdb->query( 'ROLLBACK' ) ),
+			'a comment before START TRANSACTION' => array( static fn() => $wpdb->query( '/* x */ START TRANSACTION' ), static fn() => $wpdb->query( 'ROLLBACK' ) ),
+			'COMMIT AND CHAIN' => array( static function () use ( $wpdb ) {
+				$wpdb->query( 'START TRANSACTION' );
+				$wpdb->query( 'COMMIT AND CHAIN' );
+			}, static fn() => $wpdb->query( 'ROLLBACK' ) ),
+		);
+		$lost = array();
+		foreach ( $cases as $case => [ $open, $close ] ) {
+			$wpdb->query( 'COMMIT' );
+			$wpdb->query( 'SET autocommit = 1' );
+			Journal::reset();
+			$name = 'mw_test_trx_' . md5( $case );
+			$open();
+			update_option( $name, 1 );
+			Journal::flush();
+			$close();
+			$wpdb->query( 'SET autocommit = 1' );
+			$c = $this->db();
+			if ( '1' !== (string) $c->query( 'SELECT COUNT(*) FROM ' . Journal::table() . " WHERE entity = 'option:{$name}'" )->fetch_row()[0] ) {
+				$lost[] = $case;
+			}
+			$c->close();
+		}
+		$wpdb->query( 'START TRANSACTION' ); // as the test framework left it
+		$this->assertSame( array(), $lost, 'entries lost with a transaction the history wrote into' );
+	}
+
 	public function test_a_problem_is_kept_on_the_historys_own_connection_when_wordpress_cannot_be_used(): void {
 		update_option( 'mw_test_trx_open', 1 ); // the test's transaction is open: WordPress's connection isn't the history's to use
 		Journal::problem( 'The test said so.' );

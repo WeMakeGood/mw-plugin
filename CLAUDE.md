@@ -51,8 +51,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   queue, cron, cli, the signed-in user, rest, visitor) and which code (`source()`: a bounded backtrace), gathers a
   request's writes (at most `Journal::CAP` entries; more are counted, and the count recorded) and writes them when the
   request ends, through WordPress's own mysqli handle used raw only when it's provably safe (`Journal::site()`: `$wpdb`
-  exactly `wpdb`; a SELECT answers; autocommit on and no transaction opened through `$wpdb`, as the `query` filter saw
-  it; utf8mb4), its lock waits set to 5 s and put back after, never closed, unseen by its `query` filter and SAVEQUERIES, else on the history's own connection (`Journal::db()`:
+  exactly `wpdb`; a SELECT answers; autocommit on and no transaction open, however opened, as `SET TRANSACTION READ
+  WRITE` finds (refused with 1568 while one is; no privilege needed); utf8mb4), its lock waits set to 5 s and put back after, never closed, unseen by its `query` filter and SAVEQUERIES, else on the history's own connection (`Journal::db()`:
   one attempt, a 2-second connect timeout, one `SET SESSION`), never printing an error. Reads, releases and drift use
   the history's own connection. Automatic
   actors' entries (visitor, cron, queue, rest, cli) are upserted into a fixed ten-minute window (`upsert_key`), one
