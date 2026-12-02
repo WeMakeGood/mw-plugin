@@ -17,7 +17,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 17;
+	const VERSION = 18;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -55,7 +55,7 @@ final class Schema {
 		),
 		'journal' => array(
 			'columns' => array( 'id', 'entry', 'first_at', 'at', 'kind', 'entity', 'parts', 'parts_more', 'count', 'action', 'actor_type', 'actor', 'login', 'source', 'release_id' ),
-			'indexes' => array( 'PRIMARY' => true, 'entry' => true, 'first_at' => false, 'entity' => false, 'kind' => false, 'release_id' => false ),
+			'indexes' => array( 'PRIMARY' => true, 'entry' => true, 'first_at' => false, 'entity' => false, 'kind' => false, 'release_id' => false, 'actor_type' => false, 'source' => false, 'login' => false ),
 		),
 	);
 
@@ -229,7 +229,10 @@ final class Schema {
   KEY first_at (first_at),
   KEY entity (entity,id),
   KEY kind (kind,id),
-  KEY release_id (release_id,id)
+  KEY release_id (release_id,id),
+  KEY actor_type (actor_type,id),
+  KEY source (source,id),
+  KEY login (login,id)
 ) {$charset};" );
 		// dbDelta changes a column's type, never its collation: a request key compares exactly (abc and ABC are two keys).
 		$col = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL COLUMNS FROM `' . self::pulls() . '` LIKE %s', 'request_key' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL

@@ -109,7 +109,7 @@ final class Hooks {
 		}, PHP_INT_MAX, 2 );
 		add_action( 'switch_theme', array( self::class, 'theme_switched' ), PHP_INT_MAX, 3 );
 		add_action( 'upgrader_process_complete', array( self::class, 'upgraded' ), PHP_INT_MAX, 2 );
-		add_action( 'wp_ajax_edit-theme-plugin-file', array( self::class, 'editing' ), 0 );
+		add_action( 'wp_ajax_edit-theme-plugin-file', array( self::class, 'editing' ), 0 ); // checks the capability itself
 		// Plugins' own tables.
 		add_filter( 'query', array( self::class, 'query' ), PHP_INT_MAX );
 	}
@@ -277,7 +277,8 @@ final class Hooks {
 
 	/**
 	 * A file about to be saved in WordPress's file editor: its hash now, checked again when the request ends, so only a
-	 * save that changed it is recorded.
+	 * save that changed it is recorded. Only for someone WordPress lets edit plugins or themes (as it checks before it
+	 * saves), and only for a file inside the plugin's or theme's own folder.
 	 */
 	public static function editing(): void {
 		$file = wp_unslash( (string) ( $_POST['file'] ?? '' ) ); // phpcs:ignore WordPress.Security -- read only to find which file; WordPress checks the request
@@ -285,11 +286,17 @@ final class Hooks {
 			return;
 		}
 		if ( ! empty( $_POST['plugin'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			if ( ! current_user_can( 'edit_plugins' ) ) {
+				return; // WordPress refuses the save; nothing of the request is read
+			}
 			$slug   = Entity::plugin( wp_unslash( (string) $_POST['plugin'] ) ); // phpcs:ignore WordPress.Security
 			$path   = WP_PLUGIN_DIR . '/' . $file;
 			$entity = "plugin:{$slug}";
 			$part   = str_starts_with( $file, "{$slug}/" ) ? substr( $file, strlen( $slug ) + 1 ) : $file;
 		} elseif ( ! empty( $_POST['theme'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			if ( ! current_user_can( 'edit_themes' ) ) {
+				return;
+			}
 			$theme = wp_get_theme( wp_unslash( (string) $_POST['theme'] ) ); // phpcs:ignore WordPress.Security
 			if ( ! $theme->exists() ) {
 				return;

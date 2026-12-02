@@ -4,6 +4,7 @@ namespace ManagedWord\Tests\WordPress;
 use ManagedWord\Plugin\Contracts;
 use ManagedWord\Plugin\History\Entry;
 use ManagedWord\Plugin\History\History;
+use ManagedWord\Plugin\History\Hooks;
 use ManagedWord\Plugin\History\Journal;
 use ManagedWord\Plugin\History\Screen;
 use ManagedWord\Plugin\Ids;
@@ -501,6 +502,45 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$left = $this->entries();
 		$this->assertCount( 4, $left, 'three kept, and the pruning recorded' );
 		$this->assertSame( array( 'history', 'delete', $before - 3 ), array( $left[3]['entity'], $left[3]['action'], $left[3]['count'] ) );
+	}
+
+	public function test_the_cap_counts_entries_not_the_ids_between_them(): void {
+		global $wpdb;
+		$t = Journal::table();
+		foreach ( range( 1, 6 ) as $i ) {
+			update_option( "mw_test_gap_{$i}", 1 );
+		}
+		Journal::flush();
+		$wpdb->query( "DELETE FROM `{$t}` WHERE entity IN ('option:mw_test_gap_2', 'option:mw_test_gap_3', 'option:mw_test_gap_4', 'option:mw_test_gap_5')" ); // ids with gaps between them
+		$have = (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$t}`" );
+		$this->assertSame( 0, History::prune( null, $have ), 'as many entries as the cap: nothing goes, however far apart their ids' );
+		$this->assertSame( $have, (int) $wpdb->get_var( "SELECT COUNT(*) FROM `{$t}`" ) );
+	}
+
+	public function test_the_screens_filters_have_indexes(): void {
+		global $wpdb;
+		$have = array_column( (array) $wpdb->get_results( 'SHOW INDEX FROM `' . Journal::table() . '`', ARRAY_A ), 'Column_name', 'Key_name' );
+		foreach ( array( 'actor_type', 'source', 'login' ) as $col ) {
+			$this->assertArrayHasKey( $col, $have, "the {$col} filter has an index" );
+		}
+	}
+
+	public function test_a_file_saved_in_the_editor_is_recorded_only_for_someone_wordpress_lets_save_it(): void {
+		$file = WP_CONTENT_DIR . '/plugins/hello.php';
+		$was  = (string) file_get_contents( $file );
+		$_POST = array( 'plugin' => 'hello.php', 'file' => 'hello.php' );
+		try {
+			foreach ( array( 'editor' => false, 'administrator' => true ) as $role => $recorded ) {
+				wp_set_current_user( self::factory()->user->create( array( 'role' => $role ) ) );
+				Hooks::editing();
+				file_put_contents( $file, $was . "\n// {$role}\n" );
+				Hooks::edited();
+				$this->assertSame( $recorded, array() !== $this->of( 'plugin:hello' ), $role );
+			}
+		} finally {
+			file_put_contents( $file, $was );
+			$_POST = array();
+		}
 	}
 
 	public function test_pruning_reads_its_cut_off_by_an_index_and_deletes_by_the_primary_key(): void {

@@ -26,6 +26,9 @@ final class History {
 	/** The most entries kept: past it, the oldest go first. */
 	const CAP = 2000000;
 
+	/** Below about this many entries, they're counted exactly: a COUNT of so few costs next to nothing. */
+	const EXACT_BELOW = 100000;
+
 	/** Entries removed at a time, and the most batches in one run (the rest the next run, an hour later). */
 	const BATCH   = 5000;
 	const BATCHES = 40;
@@ -267,7 +270,7 @@ final class History {
 			}
 		}
 		$over = 0;
-		while ( $batches < self::BATCHES && ( $excess = self::count() - $cap ) > 0 ) {
+		while ( $batches < self::BATCHES && ( $excess = self::count( $cap ) - $cap ) > 0 ) {
 			++$batches;
 			$n = $wpdb->query( $wpdb->prepare( "DELETE FROM `{$t}` ORDER BY id LIMIT %d", min( self::BATCH, $excess ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL
 			if ( false === $n || 0 === (int) $n ) {
@@ -312,11 +315,18 @@ final class History {
 		return 'DELETE FROM `' . Journal::table() . '` WHERE id <= ' . $upto . ' ORDER BY id LIMIT ' . self::BATCH;
 	}
 
-	/** How many entries there are: from their ids (only the oldest are ever removed), not a count of every row. */
-	public static function count(): int {
+	/**
+	 * How many entries there are, as far as a cap of $cap needs to know: the database's own estimate (its table
+	 * statistics, read for nothing, but perhaps hours old), counted exactly when the table is small (cheap then) or
+	 * the estimate is within half of the cap, in the daily prune.
+	 */
+	public static function count( int $cap = self::CAP ): int {
 		global $wpdb;
-		$r = $wpdb->get_row( 'SELECT MIN(id) AS lo, MAX(id) AS hi FROM `' . Journal::table() . '`', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
-		return is_array( $r ) && null !== $r['hi'] ? (int) $r['hi'] - (int) $r['lo'] + 1 : 0;
+		$estimate = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT table_rows FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = %s', Journal::table() ) );
+		if ( $estimate >= self::EXACT_BELOW && $estimate * 2 < $cap ) {
+			return $estimate;
+		}
+		return (int) $wpdb->get_var( 'SELECT COUNT(*) FROM `' . Journal::table() . '`' ); // phpcs:ignore WordPress.DB.PreparedSQL
 	}
 
 	/** The plugin removing its own oldest entries past the cap: an entry of its own (history), its count how many. */
