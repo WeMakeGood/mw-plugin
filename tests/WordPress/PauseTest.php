@@ -526,6 +526,32 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertSame( 'yes', $wpdb->get_var( $wpdb->prepare( "SELECT autoload FROM {$wpdb->options} WHERE option_name = %s", Pause::OPTION ) ), 'and stays so' );
 	}
 
+	/** A request that loaded the pause before another ended it never puts its maintenance back. */
+	public function test_boot_never_undoes_a_pause_another_request_just_ended(): void {
+		global $wpdb;
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		$this->assertNotNull( Pause::stored(), 'this request has the pause among its loaded options' );
+		$c = $this->db(); // another request resumes the site meanwhile
+		$c->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", Pause::OPTION ) );
+		$c->close();
+		Maintenance::remove( Maintenance::PAUSE );
+		$this->assertNotNull( Pause::stored(), 'still loaded here' );
+		Pause::boot();
+		$this->assertFileDoesNotExist( Maintenance::path(), 'and its maintenance stays off' );
+
+		// Moved on by another request: the file is set to the end the database holds, never the one loaded here.
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		Pause::stored(); // loaded
+		$later = time() + 1200;
+		$c     = $this->db();
+		$c->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s", wp_json_encode( array( 'until' => $later, 'since' => time() ) ), Pause::OPTION ) );
+		$c->close();
+		touch( Maintenance::path(), time() - 3600 );
+		Pause::boot();
+		clearstatcache();
+		$this->assertSame( $later - Maintenance::LIFE, filemtime( Maintenance::path() ) );
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );

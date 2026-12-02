@@ -288,6 +288,10 @@ final class Pause {
 		}
 		$cur = Maintenance::current();
 		if ( null === $cur || ( Maintenance::PAUSE === $cur && Maintenance::pause_ends() !== $s['until'] ) ) {
+			$s = self::state( true ); // as the database holds it now: another request may have ended or moved it since this one loaded
+			if ( null === $s || Maintenance::pause_ends() === $s['until'] ) {
+				return;
+			}
 			try {
 				Maintenance::pause( $s['until'] );
 			} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement -- tried again by the next request
