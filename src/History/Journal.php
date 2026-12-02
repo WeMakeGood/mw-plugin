@@ -391,7 +391,7 @@ final class Journal {
 			$failed = null;
 			foreach ( array( 'exact' => $exact, 'upsert' => $auto ) as $how => $list ) {
 				try {
-					self::again( fn() => 'exact' === $how ? self::exact( $db, $list ) : self::upsert( $db, $list ) );
+					'exact' === $how ? self::exact( $db, $list ) : self::upsert( $db, $list );
 				} catch ( \Throwable $e ) {
 					$failed ??= $e;
 				}
@@ -589,11 +589,12 @@ final class Journal {
 			foreach ( $chunk as $key => $e ) {
 				$rows[] = self::values( $db, $e, (string) $key );
 			}
-			$db->q( "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $rows )
+			$sql = "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $rows )
 				. ' ON DUPLICATE KEY UPDATE first_at = LEAST(first_at, VALUES(first_at)), `at` = GREATEST(`at`, VALUES(`at`)), count = count + VALUES(count),'
 				// Parts other than the first writer's aren't kept, but counted (each of a set that differs, perhaps again).
 				. " parts_more = parts_more + IF(VALUES(parts) = parts, 0, VALUES(parts_more) + IF(VALUES(parts) = '[]', 0, (LENGTH(VALUES(parts)) - LENGTH(REPLACE(VALUES(parts), '\",\"', ''))) DIV 3 + 1)),"
-				. " cols = GREATEST(cols, VALUES(cols)), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))" );
+				. " cols = GREATEST(cols, VALUES(cols)), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))";
+			self::again( static fn() => $db->q( $sql ) ); // each statement atomic: tried again alone
 		}
 	}
 
@@ -602,15 +603,15 @@ final class Journal {
 		return md5( self::key( $e ) . "\0" . (int) floor( Entry::seconds( (string) $e['first_at'] ) / Entry::WINDOW ) );
 	}
 
-	/** Runs a write, and once more when the database gave up on a lock (a deadlock, a wait too long). */
-	private static function again( callable $write ): void {
+	/** Runs one statement, and once more when the database gave up on a lock (a deadlock, a wait too long). */
+	private static function again( callable $write ) {
 		try {
-			$write();
+			return $write();
 		} catch ( \ManagedWord\Plugin\Pull\Failure $e ) {
 			if ( 'lock_timeout' !== $e->kind ) {
 				throw $e;
 			}
-			$write();
+			return $write();
 		}
 	}
 
@@ -642,7 +643,8 @@ final class Journal {
 			}
 		}
 		foreach ( array_chunk( $new, self::ROWS ) as $chunk ) {
-			$db->q( "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $chunk ) );
+			$sql = "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $chunk );
+			self::again( static fn() => $db->q( $sql ) );
 		}
 	}
 
@@ -662,7 +664,7 @@ final class Journal {
 			$merged = Entry::merge( array( 'first_at' => (string) $was['first_at'], 'at' => (string) $was['at'], 'count' => (int) $was['count'], 'parts' => is_array( $parts ) ? $parts : array(), 'more' => (int) $was['parts_more'], 'action' => (string) $was['action'] ), $e );
 			$last   = $try >= self::RETRIES;
 			do_action( 'mw_history_joining', (int) $was['id'] ); // (tests: another request joining it meanwhile)
-			$done   = $db->q( "UPDATE `{$t}` SET `at` = GREATEST(`at`, " . $db->str( (string) $e['at'] ) . '), count = count + ' . (int) $e['count'] . ', parts = ' . $db->str( (string) wp_json_encode( $merged['parts'] ) ) . ', cols = ' . self::cols( $merged['parts'] ) . ', parts_more = ' . (int) $merged['more'] . ', action = ' . $db->str( $merged['action'] ) . ' WHERE id = ' . (int) $was['id'] . ( $last ? '' : ' AND count = ' . (int) $was['count'] ) );
+			$done   = self::again( static fn() => $db->q( "UPDATE `{$t}` SET `at` = GREATEST(`at`, " . $db->str( (string) $e['at'] ) . '), count = count + ' . (int) $e['count'] . ', parts = ' . $db->str( (string) wp_json_encode( $merged['parts'] ) ) . ', cols = ' . self::cols( $merged['parts'] ) . ', parts_more = ' . (int) $merged['more'] . ', action = ' . $db->str( $merged['action'] ) . ' WHERE id = ' . (int) $was['id'] . ( $last ? '' : ' AND count = ' . (int) $was['count'] ) ) );
 			if ( $done > 0 || $last ) {
 				return;
 			}
