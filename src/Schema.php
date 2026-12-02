@@ -10,7 +10,7 @@
  *   written in one transaction. An update is a release of kind update: its items and checks, how far it got (step),
  *   its pass's SHA-256 while it's in maintenance, its outcome and its checks' answers are kept on its row; and the
  *   person behind a release or an update (by_person, from the request that applied it) and when its changes were
- *   recorded in the site's history (history_recorded);
+ *   recorded in the site's history (history_recorded); a restore's progress within a root (progress);
  * - {prefix}mw_journal: the site's history (History\Journal), one row per entry.
  */
 
@@ -18,7 +18,7 @@ namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 21;
+	const VERSION = 22;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -35,7 +35,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person', 'history_recorded', 'history_tries' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person', 'history_recorded', 'history_tries', 'progress' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
@@ -192,6 +192,7 @@ final class Schema {
   by_person varchar(40) NULL,
   history_recorded datetime NULL,
   history_tries tinyint unsigned NOT NULL DEFAULT 0,
+  progress text NULL,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );

@@ -44,12 +44,21 @@ final class Tree {
 	/** Folders walked (device and inode), so a folder reached twice (a bind mount looping back) is walked once. */
 	private array $seen = array();
 
+	/** The path being made now, for a failure's record. */
+	private string $at = '';
+
+	/** How many of the site's files have been read to compare them (tests: a resume reads only what's left). */
+	public static int $hashed = 0;
+
 	/**
 	 * @param string   $root     The root's real folder.
 	 * @param string[] $kept     Absolute folders never touched (the plugin's, the private folder, roots inside this one).
 	 * @param array    $patterns leave_alone's patterns for this root, as FileList::match takes them.
 	 * @param bool     $top      Whether this root is WordPress's folder (KEPT_TOP applies at its top).
 	 * @param \Closure $tick     Called often, so a long walk keeps the lease (and stops once it's lost).
+	 * @param ?string  $cursor   Where an earlier walk of this root got to: the key (Lists::entry) of the last entry it
+	 *                           made. Everything up to it is passed over, neither read nor written: it was done.
+	 * @param ?\Closure $done    fn( int $f, string $key ): void, after each entry of the list is made (its record).
 	 */
 	public function __construct(
 		private string $role,
@@ -61,7 +70,9 @@ final class Tree {
 		private array $kept,
 		private array $patterns,
 		private bool $top,
-		private \Closure $tick
+		private \Closure $tick,
+		private ?string $cursor = null,
+		private ?\Closure $done = null
 	) {
 		$this->list = Lists::read( $list );
 		$this->next = $this->list->valid() ? $this->list->current() : null;
@@ -75,7 +86,15 @@ final class Tree {
 		}
 	}
 
-	private function take(): void {
+	/** The path being made when the walk stopped. */
+	public function at(): string {
+		return $this->at;
+	}
+
+	private function take( bool $record = true ): void {
+		if ( $record && null !== $this->done && null !== $this->next ) {
+			( $this->done )( (int) $this->next['f'], (string) $this->next['key'] );
+		}
 		$this->list->next();
 		$this->next = $this->list->valid() ? $this->list->current() : null;
 	}
@@ -151,6 +170,17 @@ final class Tree {
 				return;
 			}
 			$cmp = null === $x ? 1 : ( null === $c ? -1 : strcmp( $x, $c ) );
+			$p   = self::join( $rel, $cmp <= 0 ? (string) $x : (string) $c );
+			if ( $this->finished( $p ) ) { // made by the walk before this one: passed over, and not recorded again
+				if ( $cmp <= 0 ) {
+					$this->skip( $p, false );
+				}
+				if ( $cmp >= 0 ) {
+					++$i;
+				}
+				continue;
+			}
+			$this->at = $p;
 			if ( $cmp < 0 ) {
 				$this->absent( self::join( $rel, $x ) );
 			} elseif ( $cmp > 0 ) {
@@ -163,10 +193,22 @@ final class Tree {
 		}
 	}
 
+	/**
+	 * Whether $p was made by an earlier walk: its key is at or before the cursor, and it doesn't hold the cursor (a folder
+	 * holding it is walked again, for what comes after).
+	 */
+	private function finished( string $p ): bool {
+		if ( null === $this->cursor ) {
+			return false;
+		}
+		$key = strtr( $p, '/', "\0" );
+		return strcmp( $key, $this->cursor ) <= 0 && ! str_starts_with( $this->cursor, $key . "\0" );
+	}
+
 	/** Passes over the list's entries at and under $p. */
-	private function skip( string $p ): void {
+	private function skip( string $p, bool $record = true ): void {
 		while ( $this->at_or_under( $p ) ) {
-			$this->take();
+			$this->take( $record );
 		}
 	}
 
@@ -298,6 +340,9 @@ final class Tree {
 		$abs  = $this->abs( $p );
 		$type = null === $st ? 0 : $st['mode'] & 0170000;
 		if ( 0100000 === $type && (int) $st['size'] === (int) $e['size'] ) {
+			if ( 0 !== (int) $e['size'] ) {
+				++self::$hashed;
+			}
 			$sum = 0 === (int) $e['size'] ? array( hash( 'sha256', '' ), 0 ) : Files::sum( $abs, null, $this->tick );
 			if ( null !== $sum && hash_equals( (string) $e['sha256'], $sum[0] ) ) {
 				$this->mode( $abs, $e['mode'] );

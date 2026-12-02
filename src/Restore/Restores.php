@@ -230,6 +230,10 @@ final class Restores {
 		if ( $refusals ) {
 			$out['refusals'] = array_slice( $refusals, 0, Manifest::MAX_PROBLEMS );
 		}
+		$progress = json_decode( (string) ( $r['progress'] ?? '' ), true );
+		if ( is_array( $progress ) && isset( $progress['root'], $progress['f'] ) ) {
+			$out['progress'] = array( 'root' => (string) $progress['root'], 'line' => (int) $progress['f'] );
+		}
 		if ( null !== $r['outcome'] ) {
 			$out['outcome'] = (string) $r['outcome'];
 		}

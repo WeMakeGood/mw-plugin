@@ -143,7 +143,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   mark raised; history (`site`, action `restore`, parts `database`, `files`). A stop after the swap leaves it
   `applying`, in maintenance, named `blocked_by` (site.get; release.apply, update.apply, reservation.create, pull.create
   and site.pause refuse busy through `Restores::refuse`); restore.apply again resumes from its step (the dump never
-  loaded twice: `RestorePoint::repair`). Known limits: two names differing only by case on a case-insensitive
+  loaded twice: `RestorePoint::repair`), and within a root from its recorded cursor (`progress`, written every 500 entries
+  or 10 s: the key of the last entry made; everything up to it is passed over unread); a failure on the same entry as
+  the last is counted in why. Known limits: two names differing only by case on a case-insensitive
   filesystem aren't told apart; the REST prefix in the gate written without WordPress is `wp-json` (a filtered one
   isn't known). `tests/Measure/restore.php` measures a root of 100,000 files under 128M (about 2 MiB above WordPress's
   own). `tests/Support/Restorer.php` plays Backups for the tests and the FPM check.

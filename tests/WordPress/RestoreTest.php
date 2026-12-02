@@ -346,6 +346,59 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 200, 'restored' ), array( $status, $done['result']['state'] ?? null ), wp_json_encode( $done ) );
 	}
 
+	public function test_a_restore_stopped_within_a_root_resumes_after_what_it_had_made_and_counts_a_failure_that_repeats(): void {
+		$backup                 = $this->backup();
+		$after                  = $this->change_the_site();
+		$r                      = $this->here();
+		[ $id, , $token ]       = $r->prepare( $backup );
+		$stop                   = static function ( string $rst, string $role, int $f ): void {
+			if ( 'content' === $role ) {
+				throw new \RuntimeException( "Stopped within the content root at line {$f}, for the test." );
+			}
+		};
+		add_action( 'mw_restore_progress', $stop, 10, 3 );
+		[ , $got ] = $r->apply( $id );
+		remove_action( 'mw_restore_progress', $stop, 10 );
+		$got = $got['result'];
+		$this->assertSame( array( 'applying', 'files:wordpress', 'content' ), array( $got['state'], $got['step'] ?? null, $got['progress']['root'] ?? null ), wp_json_encode( $got ) );
+		$line = $got['progress']['line'];
+		$this->assertGreaterThanOrEqual( 499, $line, 'recorded in batches' );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/restore.get.response', $got )['ok'] );
+
+		// A file late in the root the site no longer holds as the backup does, and that wasn't pushed: the restore stops on
+		// it, and again, counted; then pushed, it goes on.
+		$late = null;
+		foreach ( $backup['lists']['content'] as $f => $e ) {
+			if ( 4 === count( $e ) && $e[1] > 0 && str_repeat( '0', 64 ) !== $e[2] && str_starts_with( $e[0], 'themes/' ) ) {
+				$late = $f;
+			}
+		}
+		$path                 = $backup['roots']['content'] . '/' . $backup['lists']['content'][ $late ][0];
+		$this->saved[ $path ] = (string) file_get_contents( $path );
+		file_put_contents( $path, 'changed while the restore was stopped' );
+		[ , $got ] = $r->apply( $id );
+		$this->assertSame( 'push_incomplete', $got['result']['code'] ?? null, wp_json_encode( $got ) );
+		\ManagedWord\Plugin\Restore\Tree::$hashed = 0;
+		[ , $got ] = $r->apply( $id );
+		$this->assertStringContainsString( 'It has failed 2 times on content:' . $backup['lists']['content'][ $late ][0], $got['result']['why'] ?? '', wp_json_encode( $got ) );
+		$files_up_to = 0;
+		foreach ( array_slice( $backup['lists']['content'], 0, $line + 1 ) as $e ) {
+			$files_up_to += 4 === count( $e ) && $e[1] > 0 ? 1 : 0;
+		}
+		$files_after = 0;
+		foreach ( array_slice( $backup['lists']['content'], $line + 1 ) as $e ) {
+			$files_after += 4 === count( $e ) && $e[1] > 0 ? 1 : 0;
+		}
+		$this->assertGreaterThan( 0, $files_up_to );
+		$this->assertLessThanOrEqual( $files_after, \ManagedWord\Plugin\Restore\Tree::$hashed, 'what was made before the stop isn\'t read again' );
+		$r->send( $id, $token, array( array( 6, $late, (string) file_get_contents( self::CAS . '/' . $backup['lists']['content'][ $late ][2] ) ) ) );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( array( 'restored', 'restored' ), array( $done['result']['state'], $done['result']['outcome'] ?? null ), wp_json_encode( $done ) );
+		$this->assertArrayNotHasKey( 'progress', $done['result'] );
+		$this->assert_files( $backup );
+		$this->assertDirectoryDoesNotExist( $after['plugin'] );
+	}
+
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
 		$backup = $this->backup();
 		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';

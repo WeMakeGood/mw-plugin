@@ -70,6 +70,11 @@ final class Run {
 	private int $ticked  = 0;
 	private bool $swapped = false;
 
+	/** How far the files got within a root (the record's progress), and the walk under way. */
+	private array $progress   = array();
+	private ?Tree $tree       = null;
+	private string $tree_role = '';
+
 	public function __construct( private Env $env, private Store $store, private string $id, private ?string $by ) {
 		$this->lease       = $env->lease();
 		$this->holder      = Lease::holder( $id );
@@ -117,7 +122,8 @@ final class Run {
 			$this->lease->release( $this->holder );
 			throw $e;
 		}
-		$this->swapped = in_array( $step, self::SWAPPED, true );
+		$this->swapped  = in_array( $step, self::SWAPPED, true );
+		$this->progress = $this->swapped ? (array) json_decode( (string) ( $r['progress'] ?? '' ), true ) : array();
 		$this->work( $r, $step );
 	}
 
@@ -337,10 +343,15 @@ final class Run {
 				if ( ! isset( $items['lists'][ $role ] ) || ( false !== $done && $done >= array_search( "files:{$role}", self::STEPS, true ) ) ) {
 					continue;
 				}
-				$k = $this->kept( $role );
-				$n = Restores::LIST_UNIT[ $role ] + Restores::FILES;
-				( new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['top'], fn() => $this->tick() ) )->sync();
-				$this->set( array( 'step' => "files:{$role}" ) );
+				$k      = $this->kept( $role );
+				$n      = Restores::LIST_UNIT[ $role ] + Restores::FILES;
+				$cursor = ( $this->progress['root'] ?? null ) === $role ? base64_decode( (string) ( $this->progress['key'] ?? '' ), true ) : null;
+				$this->tree_role = $role;
+				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['top'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ) );
+				$this->tree->sync();
+				$this->tree     = null;
+				$this->progress = array_intersect_key( $this->progress, array( 'failed' => 1 ) );
+				$this->set( array( 'step' => "files:{$role}", 'progress' => $this->progress ? Out::json( $this->progress ) : null ) );
 				if ( function_exists( 'do_action' ) ) {
 					do_action( 'mw_restore_root', $this->id, $role );
 				}
@@ -362,6 +373,7 @@ final class Run {
 				'outcome'    => null === $checks['failed'] ? 'restored' : 'checks_failed',
 				'checks'     => Out::json( array_filter( array( 'checks' => $checks['checks'], 'failed_check' => $checks['failed'] ) ) ),
 				'step'       => null,
+				'progress'   => null,
 				'finished'   => gmdate( 'Y-m-d H:i:s' ),
 				'holder'     => null,
 				'pass_hash'  => null,
@@ -383,6 +395,33 @@ final class Run {
 		}
 	}
 
+	/** Entries made between records of how far a root's walk got, and seconds at most. */
+	const RECORD_EVERY   = 500;
+	const RECORD_SECONDS = 10;
+
+	/**
+	 * Records how far a root's walk got, in batches (every RECORD_EVERY entries, or RECORD_SECONDS): the last entry it
+	 * made (its list line and key), so a restore taken up again passes over what was done, reading none of it again.
+	 */
+	private function recorder( string $role ): \Closure {
+		$count = 0;
+		$last  = time();
+		return function ( int $f, string $key ) use ( $role, &$count, &$last ): void {
+			if ( 0 !== ++$count % self::RECORD_EVERY && time() - $last < self::RECORD_SECONDS ) {
+				return;
+			}
+			if ( ( $this->progress['root'] ?? null ) === $role && $f <= (int) ( $this->progress['f'] ?? -1 ) ) {
+				return; // only ever forward (and an unchanged record would read as another process's)
+			}
+			$last           = time();
+			$this->progress = array( 'root' => $role, 'f' => $f, 'key' => base64_encode( $key ) ) + array_intersect_key( $this->progress, array( 'failed' => 1 ) );
+			$this->set( array( 'progress' => Out::json( $this->progress ) ) );
+			if ( function_exists( 'do_action' ) ) {
+				do_action( 'mw_restore_progress', $this->id, $role, $f );
+			}
+		};
+	}
+
 	/**
 	 * A failure: before the swap, nothing changed (working tables dropped by the loader), maintenance ends and the
 	 * restore is created again, code and why saying what failed; after it, the restore stays applying, in maintenance,
@@ -401,7 +440,16 @@ final class Run {
 				$this->env->delete_option( Restores::ACTIVE, $this->id );
 			} else {
 				$this->env->set_option( Changes::OPTION, bin2hex( random_bytes( 8 ) ) ); // the site has changed: no pull from before is streamed after
-				$this->store->set( $this->id, array( 'code' => $code, 'why' => substr( "The restore stopped part-way after the database was swapped in: {$why} The site stays in maintenance; send restore.apply again to take it up from there.", 0, 900 ), 'holder' => null ), array( 'applying' ), $this->holder );
+				// A failure on the entry the last one failed on is counted, so one that repeats is plain to see.
+				$again = '';
+				if ( null !== $this->tree ) {
+					$entry = array( 'root' => $this->tree_role, 'path' => Tree::name( $this->tree->at() ) );
+					$was   = (array) ( $this->progress['failed'] ?? array() );
+					$times = array_intersect_key( $was, $entry ) === $entry ? (int) ( $was['times'] ?? 1 ) + 1 : 1;
+					$this->progress['failed'] = $entry + array( 'times' => $times );
+					$again = $times > 1 ? " It has failed {$times} times on {$entry['root']}:{$entry['path']}." : '';
+				}
+				$this->store->set( $this->id, array( 'code' => $code, 'why' => substr( "The restore stopped part-way after the database was swapped in: {$why}{$again} The site stays in maintenance; send restore.apply again to take it up from there.", 0, 900 ), 'holder' => null, 'progress' => $this->progress ? Out::json( $this->progress ) : null ), array( 'applying' ), $this->holder );
 			}
 		} finally {
 			$this->lease->release( $this->holder );

@@ -13,5 +13,9 @@
 	"blocked_by": {
 		"release": "rst_01JDXB2C4D6E8F0G2H4J6K8M0N",
 		"why": "The restore stopped part-way."
+	},
+	"progress": {
+		"root": "content",
+		"line": 4500
 	}
 }
