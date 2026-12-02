@@ -315,9 +315,8 @@ final class Journal {
 	}
 
 	/**
-	 * This request's entries written, when it ends (and when a test or a reader in the same request asks), on the
-	 * history's own connection (Release\Db: never the site's, whatever transaction its code has open, and never printing
-	 * an error). Writes by automatic actors (visitor, cron, queue, rest, cli) are one atomic upsert each, joined to the
+	 * This request's entries written, when it ends (and when a test or a reader in the same request asks), through
+	 * WordPress's own connection used raw, or the history's own (writer()), never printing an error. Writes by automatic actors (visitor, cron, queue, rest, cli) are one atomic upsert each, joined to the
 	 * entry of their ten-minute window (upsert_key) with no read and no row held; a person's, the agent's and Managed
 	 * Word's are joined exactly to the entry they continue (join()), found by one lookup for all of them.
 	 */
@@ -338,6 +337,7 @@ final class Journal {
 		}
 		self::$writing = true;
 		$db            = null;
+		$own           = false;
 		try {
 			$buffer        = self::$buffer;
 			$dropped       = self::$dropped;
@@ -361,7 +361,7 @@ final class Journal {
 				$now                              = Entry::now();
 				$entries[]                        = array( 'entity' => 'history', 'action' => 'update', 'parts' => array( 'dropped' ), 'more' => 0, 'count' => $dropped, 'first_at' => $now, 'at' => $now, 'actor_type' => $type, 'actor' => $actor, 'login' => $login, 'source' => 'plugin:managedword', 'release' => $release );
 			}
-			$db    = self::db();
+			[ $db, $own ] = self::writer();
 			$exact = array();
 			$auto  = array();
 			foreach ( $entries as $e ) {
@@ -376,17 +376,63 @@ final class Journal {
 		} catch ( \Throwable $e ) {
 			self::problem( "The site's history couldn't be written: " . $e->getMessage(), $db );
 		} finally {
-			if ( null !== $db ) {
+			if ( null !== $db && $own ) {
 				$db->close();
 			}
 			self::$writing = false;
 		}
 	}
 
-	/** The history's own connection: short lock waits, so a held row never keeps a request. */
+	/**
+	 * What the entries are written through: WordPress's own connection when $wpdb is WordPress's own class with a live
+	 * mysqli handle, used raw (no session statement, never closed, unseen by its query filter and its query log): it's
+	 * open already, and a request's end has nothing of the site's left to do on it. Otherwise (a db.php drop-in that
+	 * makes $wpdb something else, a handle gone) the history's own connection, made once.
+	 *
+	 * @return array{0: Db, 1: bool} [ the connection, whether it's the history's own (closed after) ]
+	 */
+	private static function writer(): array {
+		$site = self::site();
+		return null !== $site ? array( $site, false ) : array( self::db(), true );
+	}
+
+	/** WordPress's own connection, raw, when it can be used: $wpdb exactly wpdb, its handle a live mysqli. */
+	private static function site(): ?Db {
+		global $wpdb;
+		if ( ! is_object( $wpdb ) || 'wpdb' !== get_class( $wpdb ) ) {
+			return null;
+		}
+		$dbh = $wpdb->dbh ?? null;
+		try {
+			return $dbh instanceof \mysqli && $dbh->thread_id > 0 ? new Db( $dbh ) : null;
+		} catch ( \Throwable $e ) {
+			return null; // closed
+		}
+	}
+
+	/** Seconds the history's own connection waits to connect: a request's end isn't held up for long. */
+	const CONNECT = 2;
+
+	/**
+	 * The history's own connection (reads, releases, drift; writes when WordPress's can't be used): one attempt, a
+	 * short connect timeout, and one statement for the session (UTC, strict, short lock waits).
+	 */
 	public static function db(): Db {
-		$db = Db::open();
-		$db->q( 'SET SESSION innodb_lock_wait_timeout = 5' );
+		global $wpdb;
+		mysqli_report( MYSQLI_REPORT_OFF );
+		$parsed                        = $wpdb->parse_db_host( DB_HOST );
+		[ $host, $port, $socket, $v6 ] = is_array( $parsed ) ? $parsed : array( DB_HOST, null, null, false );
+		if ( $v6 && extension_loaded( 'mysqlnd' ) ) {
+			$host = "[{$host}]";
+		}
+		$c = mysqli_init();
+		$c->options( MYSQLI_OPT_CONNECT_TIMEOUT, self::CONNECT );
+		if ( ! @$c->real_connect( $host, DB_USER, DB_PASSWORD, DB_NAME, $port ? (int) $port : null, $socket ?: null, defined( 'MYSQL_CLIENT_FLAGS' ) ? MYSQL_CLIENT_FLAGS : 0 ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			throw new \ManagedWord\Plugin\Pull\Failure( 'database', "The history's own database connection couldn't be opened: " . mysqli_connect_error() );
+		}
+		$c->set_charset( 'utf8mb4' );
+		$db = new Db( $c );
+		$db->q( "SET SESSION time_zone = '+00:00', sql_mode = '" . Db::MODE . "', innodb_lock_wait_timeout = 5, lock_wait_timeout = 5" );
 		return $db;
 	}
 
@@ -517,7 +563,7 @@ final class Journal {
 
 	/**
 	 * Why the history couldn't be written, kept once a request for its screen (never a path: the database's words),
-	 * written on the history's connection when it has one, never printed.
+	 * written on the connection the history has, or WordPress's own raw, never printed; never by opening another.
 	 */
 	public static function problem( string $why, ?Db $db = null ): void {
 		if ( self::$problem ) {
@@ -527,10 +573,9 @@ final class Journal {
 		global $wpdb;
 		$value = serialize( array( 'why' => mb_substr( $why, 0, 500 ), 'at' => gmdate( 'c' ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions -- as WordPress stores an option
 		try {
-			$own = $db ?? self::db();
-			$own->q( "INSERT INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (" . $own->str( self::PROBLEM ) . ', ' . $own->str( $value ) . ", 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
-			if ( null === $db ) {
-				$own->close();
+			$on = $db ?? self::site(); // never a second connection attempt for this
+			if ( null !== $on ) {
+				$on->q( "INSERT INTO `{$wpdb->options}` (option_name, option_value, autoload) VALUES (" . $on->str( self::PROBLEM ) . ', ' . $on->str( $value ) . ", 'off') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)" );
 			}
 		} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
 			// the database can't be reached at all: nothing more the history can do

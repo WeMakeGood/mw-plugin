@@ -81,7 +81,8 @@ final class HistoryTest extends \WP_UnitTestCase {
 
 	/** Every entry, oldest first, as history.list gives them. */
 	private function entries( array $filters = array() ): array {
-		Journal::flush(); // what this request wrote, written as its end would
+		Journal::flush(); // what this request wrote, written as its end would (on WordPress's own connection: the test's)
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // the history is read on its own connection
 		[ $rows ] = History::rows( $filters, false, 0, 500 );
 		return array_map( array( History::class, 'entry' ), $rows );
 	}
@@ -253,6 +254,16 @@ final class HistoryTest extends \WP_UnitTestCase {
 		Journal::flush();
 		$this->assertSame( $before, $wpdb->num_queries, "not one query on the site's connection" );
 		$this->assertCount( 150, array_filter( $this->entries(), static fn( $e ) => str_starts_with( $e['entity'], 'option:mw_test_held_' ) ) );
+	}
+
+	public function test_the_history_writes_through_wordpress_own_connection_without_opening_another(): void {
+		global $wpdb;
+		update_option( 'mw_test_through', 1 );
+		$connections = static fn(): int => (int) $wpdb->dbh->query( "SHOW GLOBAL STATUS LIKE 'Connections'" )->fetch_row()[1];
+		$before      = $connections();
+		Journal::flush();
+		$this->assertSame( $before, $connections(), 'no connection opened to write it' );
+		$this->assertSame( 1, (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . Journal::table() . " WHERE entity = 'option:mw_test_through'" ), 'written on it: the request\'s own transaction sees it' );
 	}
 
 	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {
@@ -635,6 +646,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 			update_option( "mw_test_keep_{$i}", 1 );
 		}
 		Journal::flush();
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // the history is read on its own connection
 		$this->assertSame( 2, History::prune() );
 		$this->assertSame( array( 'option:mw_test_keep_1', 'option:mw_test_keep_2', 'option:mw_test_keep_3', 'option:mw_test_keep_4', 'option:mw_test_keep_5' ), array_values( array_filter( array_column( $this->entries(), 'entity' ), static fn( $e ) => str_starts_with( $e, 'option:mw_test_keep_' ) || str_starts_with( $e, 'option:old_' ) ) ) );
 		$this->assertSame( 0, History::prune() );
@@ -689,6 +701,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 	public function test_pruning_goes_by_when_entries_began_never_by_their_ids(): void {
 		update_option( 'mw_test_recent', 1 ); // recent, with a lower id than what follows
 		Journal::flush();
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // the history is read on its own connection
 		// A release applied 91 days ago, recorded only now (a recording redone): old entries with the newest ids.
 		$id    = Ids::make( 'rel' );
 		$db    = \ManagedWord\Plugin\Release\Db::open();
@@ -724,6 +737,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 		update_option( 'blogdescription', 'Fresh' );
 		update_option( 'mw_test_formula', '=1' );
 		Journal::flush();
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // the history is read on its own connection
 		ob_start();
 		Screen::page();
 		$html = (string) ob_get_clean();
