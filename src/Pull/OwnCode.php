@@ -1,7 +1,7 @@
 <?php
 /**
  * The hash of a piece of the site's own code (a custom plugin or theme, a file): SHA-256 over "path\0sha256\n" for
- * each file, in path order, with a repository's history (.git), symbolic links and the plugin's private folder (its
+ * each file and "path/\0\n" for each empty folder (one holding nothing at all), in path order, with a repository's history (.git), symbolic links and the plugin's private folder (its
  * pulls, and any folder named as one) left out. It changes when a file is added, removed or edited, and not when a file is only touched. A file it
  * can't read is counted as unreadable and left out of the hash, so the hash says what it covers.
  */
@@ -54,11 +54,13 @@ final class OwnCode {
 					++$unreadable;
 					continue;
 				}
-				$lost = array(); // names lstat couldn't see: the folder is listed again once, after
+				$lost  = array(); // names lstat couldn't see: the folder is listed again once, after
+				$names = 0;
 				while ( false !== ( $n = readdir( $h ) ) ) {
 					if ( '.' === $n || '..' === $n ) {
 						continue;
 					}
+					++$names;
 					$rel = '' === $dir ? $n : "{$dir}/{$n}";
 					$st  = @lstat( "{$path}/{$rel}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 					if ( false === $st ) {
@@ -86,6 +88,9 @@ final class OwnCode {
 					}
 				}
 				closedir( $h );
+				if ( 0 === $names && '' !== $dir ) {
+					$files[ "{$dir}/" ] = null; // an empty folder: part of the code as it is (a plugin's languages/, cache/)
+				}
 				$unreadable += count( FileList::still_listed( $abs, $lost ) ); // there but unseeable; the rest are gone
 			}
 		}
@@ -95,6 +100,10 @@ final class OwnCode {
 		$count = 0;
 		$failed = array(); // folder => names that couldn't be hashed, each folder listed again once after
 		foreach ( $files as $rel => $abs ) {
+			if ( null === $abs ) {
+				hash_update( $ctx, $rel . "\0\n" ); // an empty folder: its path and /, nothing after the NUL
+				continue;
+			}
 			$sum = self::sum( $abs, $tick );
 			if ( null === $sum ) {
 				if ( ! is_link( $abs ) ) { // a link now: not counted

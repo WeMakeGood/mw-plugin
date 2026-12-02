@@ -122,12 +122,22 @@ final class UpdateTest extends \WP_UnitTestCase {
 		if ( 3 === $v ) {
 			$main .= "if ( ! is_admin() && ! wp_doing_cron() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) && ! str_contains( (string) ( \$_SERVER['REQUEST_URI'] ?? '' ), 'wp-login.php' ) ) {\n\tadd_action( 'template_redirect', 'mw_test_upd_no_such_function' );\n}\n";
 		}
-		return array( 'mw-test-upd.php' => $main, 'inc/note.txt' => "version {$v}\n", 'languages/.keep' => '' );
+		// Empty folders as plugins ship them (paths ending in /): languages/ always, cache/pages/ from v2.
+		return array( 'mw-test-upd.php' => $main, 'inc/note.txt' => "version {$v}\n", 'languages/' => '' ) + ( $v >= 2 ? array( 'cache/pages/' => '' ) : array() );
+	}
+
+	/** A file map's files alone, its empty folders (paths ending in /) left out. */
+	private static function only_files( array $files ): array {
+		return array_filter( $files, static fn( $p ) => ! str_ends_with( (string) $p, '/' ), ARRAY_FILTER_USE_KEY );
 	}
 
 	private function install( array $files ): void {
 		exec( 'rm -rf ' . escapeshellarg( $this->folder ) );
 		foreach ( $files as $path => $bytes ) {
+			if ( str_ends_with( (string) $path, '/' ) ) {
+				wp_mkdir_p( "{$this->folder}/{$path}" );
+				continue;
+			}
 			wp_mkdir_p( dirname( "{$this->folder}/{$path}" ) );
 			file_put_contents( "{$this->folder}/{$path}", $bytes );
 			touch( "{$this->folder}/{$path}", time() - 3600 ); // never the same second as what an update puts in: PHP's compiled-code cache tells files apart by it
@@ -184,13 +194,18 @@ final class UpdateTest extends \WP_UnitTestCase {
 
 	/** A code change replacing a folder under a root with these files. */
 	private static function code( int $n, string $root, string $path, string $abs, array $files ): array {
-		$list = array();
-		$sums = array();
+		$list    = array();
+		$sums    = array();
+		$folders = array();
 		foreach ( $files as $p => $bytes ) {
+			if ( str_ends_with( (string) $p, '/' ) ) {
+				$folders[] = rtrim( (string) $p, '/' );
+				continue;
+			}
 			$list[]     = array( 'path' => (string) $p, 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'mode' => '0644' );
 			$sums[ $p ] = hash( 'sha256', $bytes );
 		}
-		return array( 'n' => $n, 'root' => $root, 'path' => $path, 'op' => 'replace', 'expect' => OwnCode::hash( $abs )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list );
+		return array( 'n' => $n, 'root' => $root, 'path' => $path, 'op' => 'replace', 'expect' => OwnCode::hash( $abs )['hash'], 'hash' => Manifest::hash( $sums, $folders ), 'files' => $list ) + ( $folders ? array( 'folders' => $folders ) : array() );
 	}
 
 	/**
@@ -229,7 +244,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 	private function plugin_update( int $to, array $checks = array() ): string {
 		$files = self::v( $to );
 		$bytes = array();
-		foreach ( array_values( $files ) as $f => $b ) {
+		foreach ( array_values( self::only_files( $files ) ) as $f => $b ) {
 			$bytes[ "1.{$f}" ] = $b;
 		}
 		[ $id, $got ] = $this->make( array( array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '1', 'to' => (string) $to ) ), array( 'code' => array( self::code( 1, 'content', 'plugins/' . $this->slug, $this->folder, $files ) ) ), $bytes, $checks );
@@ -328,6 +343,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertSame( '2', get_option( 'mw_test_upd_db' ), 'the migration ran, as an administrator, in the admin' );
 		$this->assertSame( 'migrated', $this->db()->query( "SELECT note FROM {$wpdb->prefix}mw_test_upd WHERE id = 1" )->fetch_row()[0] ?? null );
 		$this->assertSame( "version 2\n", file_get_contents( "{$this->folder}/inc/note.txt" ) );
+		$this->assertDirectoryExists( "{$this->folder}/cache/pages", 'its new empty folder' );
+		$this->assertDirectoryExists( "{$this->folder}/languages", 'and the one it kept' );
 		$this->assertNotSame( $mark, Changes::mark(), 'the change mark moved' );
 		$this->assert_ended( $id );
 		$this->assertSame( 200, $this->get( '/' )[0], 'visitors are back' );
@@ -431,6 +448,8 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assertStringContainsString( 'rolled back', $got['why'] );
 		$this->assertSame( array( 'reversed' ), array_column( $got['changes'], 'state' ) );
 		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'], 'the plugin\'s folder is v1 again' );
+		$this->assertDirectoryDoesNotExist( "{$this->folder}/cache", 'without the empty folder v3 brought' );
+		$this->assertDirectoryExists( "{$this->folder}/languages", 'with its own' );
 		wp_cache_flush();
 		$this->assertSame( $before, $this->tables(), 'every table as before the update: the migration\'s table gone, its option back' );
 		$this->assertNotSame( $mark, Changes::mark() );
@@ -646,7 +665,7 @@ final class UpdateTest extends \WP_UnitTestCase {
 		// The site as the update left it (v2) is where the next update starts.
 		$files = self::v( 3 );
 		$bytes = array();
-		foreach ( array_values( $files ) as $f => $b ) {
+		foreach ( array_values( self::only_files( $files ) ) as $f => $b ) {
 			$bytes[ "1.{$f}" ] = $b;
 		}
 		[ $next ] = $this->make( array( array( 'kind' => 'plugin', 'slug' => $this->slug, 'from' => '2', 'to' => '3' ) ), array( 'code' => array( self::code( 1, 'content', 'plugins/' . $this->slug, $this->folder, $files ) ) ), $bytes );

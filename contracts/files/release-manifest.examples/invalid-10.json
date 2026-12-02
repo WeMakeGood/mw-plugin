@@ -1,0 +1,14 @@
+{
+	"code": [
+		{
+			"n": 1,
+			"root": "content",
+			"path": "plugins/acme",
+			"op": "remove",
+			"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"folders": [
+				"languages"
+			]
+		}
+	]
+}

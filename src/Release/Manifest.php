@@ -225,7 +225,26 @@ final class Manifest {
 			}
 			$list[ $p ] = (string) $f['sha256'];
 		}
-		if ( self::hash( $list ) !== $c['hash'] ) {
+		$empty = array();
+		foreach ( (array) ( $c['folders'] ?? array() ) as $f ) {
+			$f = (string) $f;
+			if ( ! self::path_ok( $f ) || preg_match( '#(^|/)\.git(/|$)#', $f ) || preg_match( '#(^|/)mw-private(-[0-9a-f]+)?(/|$)#', $f ) ) {
+				$add( $n, 'an empty folder\'s path has an empty, . or .. part, or a part the own-code hash leaves out (.git, a private folder).' );
+				return;
+			}
+			if ( isset( $empty[ $f ] ) || isset( $list[ $f ] ) ) {
+				$add( $n, 'an empty folder is listed twice, or as a file too.' );
+				return;
+			}
+			foreach ( array_merge( array_keys( $list ), array_keys( $empty ) ) as $other ) {
+				if ( str_starts_with( (string) $other, $f . '/' ) || str_starts_with( $f, $other . '/' ) ) {
+					$add( $n, "an empty folder ({$f}) holds, or is inside, another of the folder's files or empty folders." );
+					return;
+				}
+			}
+			$empty[ $f ] = true;
+		}
+		if ( self::hash( $list, array_keys( $empty ) ) !== $c['hash'] ) {
 			$add( $n, "the hash isn't the own-code hash of the files given." );
 		}
 	}
@@ -405,8 +424,17 @@ final class Manifest {
 		return '' !== $p && strlen( $p ) <= 1024 && (bool) preg_match( self::PATH_RE, $p );
 	}
 
-	/** The own-code hash of a folder's files (OwnCode::hash's): path => SHA-256. @param array<string,string> $files */
-	public static function hash( array $files ): string {
+	/**
+	 * The own-code hash of a folder (OwnCode::hash's): its files (path => SHA-256) and its empty folders (paths), each
+	 * empty folder as "path/" with nothing after the NUL, all in path order.
+	 *
+	 * @param array<string,string> $files
+	 * @param string[]             $folders
+	 */
+	public static function hash( array $files, array $folders = array() ): string {
+		foreach ( $folders as $f ) {
+			$files[ rtrim( (string) $f, '/' ) . '/' ] = '';
+		}
 		ksort( $files, SORT_STRING );
 		$ctx = hash_init( 'sha256' );
 		foreach ( $files as $p => $sha ) {

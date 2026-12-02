@@ -1,0 +1,24 @@
+{
+	"code": [
+		{
+			"n": 1,
+			"root": "content",
+			"path": "plugins/acme",
+			"op": "replace",
+			"expect": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			"files": [
+				{
+					"path": "acme.php",
+					"size": 10,
+					"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+					"mode": "0644"
+				}
+			],
+			"folders": [
+				"languages",
+				"cache/pages"
+			]
+		}
+	]
+}

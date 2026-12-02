@@ -25,6 +25,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `contracts/files/release-manifest`. A live release is never reversed by request: undoing it is a new release Staging
   builds from `release.get`'s before and after and the kept files (stream list `kept`). The WordPress tests
   commit what a release touches and remove it by hand (`tests/WordPress/ReleaseTest.php`).
+- A code folder's own-code hash (`Pull\OwnCode`, `Release\Manifest::hash`) counts its empty folders (`path/` NUL
+  newline) beside its files; a code change carries them as `folders` and makes them when it assembles the folder.
 - Updates (`src/Update/`): an update is a release of kind `update` (ID `upd_`), made, pushed, checked and read as one
   (`release.create` with its `items` and extra `checks`, `release.get`), its manifest checked against its items
   (`Release\Manifest::update`: a plugin's or theme's folder replaced, WordPress itself as a set). `update.apply`

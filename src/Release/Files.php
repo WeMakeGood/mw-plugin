@@ -243,12 +243,10 @@ final class Files {
 
 	/**
 	 * Why a code folder holds something its own-code hash doesn't cover, and a swap would therefore lose without anyone
-	 * having seen it: a repository's history (.git), a folder named as a private folder, a link, an empty folder, a pipe
-	 * or device, or something that can't be read. Null when the hash covers all of it. For an update ($empty_ok), an
-	 * empty folder isn't a reason: the vendor's new folder replaces the old one whole, as WordPress's own updater does,
-	 * and the old one is kept whole until the update has ended.
+	 * having seen it: a repository's history (.git), a folder named as a private folder, a link, a pipe or device, or
+	 * something that can't be read. Null when the hash covers all of it (an empty folder is part of the hash).
 	 */
-	public static function uncovered( string $abs, bool $empty_ok = false ): ?string {
+	public static function uncovered( string $abs ): ?string {
 		$stack = array( $abs );
 		while ( $stack ) {
 			$dir = array_pop( $stack );
@@ -256,13 +254,11 @@ final class Files {
 			if ( false === $h ) {
 				return 'a folder in it can\'t be read';
 			}
-			$any = false;
 			while ( false !== ( $name = readdir( $h ) ) ) {
 				if ( '.' === $name || '..' === $name ) {
 					continue;
 				}
-				$any = true;
-				$p   = "{$dir}/{$name}";
+				$p = "{$dir}/{$name}";
 				$st  = @lstat( $p ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 				$t   = false === $st ? 0 : $st['mode'] & 0170000;
 				if ( 0120000 === $t ) {
@@ -281,22 +277,20 @@ final class Files {
 				}
 			}
 			closedir( $h );
-			if ( ! $any && $dir !== $abs && ! $empty_ok ) {
-				return 'it holds an empty folder (' . substr( $dir, strlen( $abs ) + 1 ) . ')';
-			}
 		}
 		return null;
 	}
 
 	/**
-	 * Assembles a code folder beside its target from the release's pushed files, and checks it against its hash.
+	 * Assembles a code folder beside its target from the release's pushed files and its empty folders ($folders: paths),
+	 * and checks it against its hash.
 	 * Returns the hidden folder's path. The target's own missing parent folders are made first ($made: as parents()
 	 * says), never the target itself, which is moved in whole.
 	 *
 	 * @param array<int, array{path: string, sha256: string, mode: string}> $files
 	 * @param \Closure $unit fn( int $f ): string, where file f of this change was pushed.
 	 */
-	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null, ?array &$made = null, string $release = '' ): string {
+	public static function assemble( string $root, string $rel, array $files, \Closure $unit, string $hash, array $private, int $n, ?\Closure $tick = null, ?array &$made = null, string $release = '', array $folders = array() ): string {
 		$parent = dirname( "{$root}/{$rel}" );
 		$made   = self::parents( $root, $rel, $n );
 		$new    = "{$parent}/.mw-new-" . self::tag( $release, $n ) . bin2hex( random_bytes( 6 ) );
@@ -314,6 +308,12 @@ final class Files {
 					throw new Failure( 'write_failed', "Change {$n}: its code couldn't be copied into place intact." );
 				}
 				@chmod( "{$new}/{$file['path']}", octdec( (string) $file['mode'] ) & 0777 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			}
+			foreach ( $folders as $folder ) {
+				$dir = "{$new}/" . rtrim( (string) $folder, '/' );
+				if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+					throw new Failure( 'write_failed', "Change {$n}: an empty folder of its code couldn't be made." );
+				}
 			}
 			$got = OwnCode::hash( $new, $tick, $private );
 			if ( ( $got['hash'] ?? '' ) !== $hash || isset( $got['unreadable'] ) ) {

@@ -267,14 +267,14 @@ final class ReleaseTest extends \WP_UnitTestCase {
 		return array( 'acme.php' => "<?php\n// Plugin Name: Acme (test)\n// v2\n", 'inc/a.php' => "<?php // a\n", 'inc/b.php' => "<?php // b, new in v2\n" );
 	}
 
-	private function code_change( int $n, array $files ): array {
+	private function code_change( int $n, array $files, array $folders = array() ): array {
 		$list = array();
 		$sums = array();
 		foreach ( $files as $path => $bytes ) {
 			$list[]        = array( 'path' => $path ) + self::file( $bytes );
 			$sums[ $path ] = hash( 'sha256', $bytes );
 		}
-		return array( 'n' => $n, 'root' => 'content', 'path' => 'plugins/' . self::ACME, 'op' => 'replace', 'expect' => OwnCode::hash( $this->acme )['hash'], 'hash' => Manifest::hash( $sums ), 'files' => $list );
+		return array( 'n' => $n, 'root' => 'content', 'path' => 'plugins/' . self::ACME, 'op' => 'replace', 'expect' => OwnCode::hash( $this->acme )['hash'], 'hash' => Manifest::hash( $sums, $folders ), 'files' => $list ) + ( $folders ? array( 'folders' => $folders ) : array() );
 	}
 
 	/** The plugin's own reversal (what a failure after the commit and Recovery use), run on a release: its change states after. */
@@ -787,10 +787,24 @@ final class ReleaseTest extends \WP_UnitTestCase {
 	}
 
 	/** What the own-code hash leaves out (a repository, an empty folder, a link) would be lost by a swap: refused. */
+	public function test_a_code_folder_with_empty_folders_is_replaced_with_its_own_and_reversed(): void {
+		mkdir( "{$this->acme}/cache" ); // live's, which the new version doesn't have
+		$before = $this->state();
+		$change = $this->code_change( 1, $this->acme_v2(), array( 'languages', 'assets/fonts' ) );
+		$id     = $this->release( array( 'code' => array( $change ) ), self::code_bytes( 1, $this->acme_v2() ) );
+		$got    = $this->ok( 'release.apply', array( 'release' => $id ) );
+		$this->assertSame( 'applied', $got['state'], wp_json_encode( $got ) );
+		$this->assertDirectoryExists( "{$this->acme}/languages" );
+		$this->assertDirectoryExists( "{$this->acme}/assets/fonts" );
+		$this->assertDirectoryDoesNotExist( "{$this->acme}/cache", 'the folder replaced whole' );
+		$this->assertSame( $change['hash'], OwnCode::hash( $this->acme )['hash'] );
+		$this->assertSame( array( 1 => 'reversed' ), $this->undo( $id ) );
+		$this->assertSame( $before, $this->state(), 'its empty folder back, the new ones gone' );
+	}
+
 	public function test_a_code_folder_holding_what_its_hash_skips_is_refused(): void {
 		foreach ( array(
 			'.git'         => fn() => mkdir( "{$this->acme}/.git" ) && file_put_contents( "{$this->acme}/.git/HEAD", "ref\n" ),
-			'empty folder' => fn() => mkdir( "{$this->acme}/cache" ),
 			'link'         => fn() => symlink( "{$this->acme}/acme.php", "{$this->acme}/linked.php" ),
 		) as $what => $make ) {
 			$make();

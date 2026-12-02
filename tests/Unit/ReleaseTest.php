@@ -246,6 +246,27 @@ final class ReleaseTest extends TestCase {
 		$this->assertSame( OwnCode::hash( "{$this->tmp}/acme" )['hash'], Manifest::hash( array( 'inc/b.php' => hash( 'sha256', 'bb' ), 'acme.php' => hash( 'sha256', 'a' ) ) ) );
 	}
 
+	public function test_empty_folders_are_part_of_the_own_code_hash(): void {
+		mkdir( "{$this->tmp}/acme/languages", 0755, true );
+		mkdir( "{$this->tmp}/acme/cache/pages", 0755, true );
+		file_put_contents( "{$this->tmp}/acme/acme.php", 'a' );
+		$files = array( 'acme.php' => hash( 'sha256', 'a' ) );
+		$this->assertSame( hash( 'sha256', "acme.php\0" . hash( 'sha256', 'a' ) . "\ncache/pages/\0\nlanguages/\0\n" ), Manifest::hash( $files, array( 'languages', 'cache/pages' ) ), 'each empty folder as path/, NUL, nothing, in path order with the files' );
+		$this->assertSame( Manifest::hash( $files, array( 'languages', 'cache/pages' ) ), OwnCode::hash( "{$this->tmp}/acme" )['hash'], 'a folder holding only an empty folder is that folder\'s path' );
+		$this->assertNotSame( Manifest::hash( $files ), OwnCode::hash( "{$this->tmp}/acme" )['hash'], 'an empty folder added or taken away changes it' );
+	}
+
+	public function test_a_code_folder_is_assembled_with_its_empty_folders(): void {
+		$root = "{$this->tmp}/content";
+		mkdir( "{$root}/plugins", 0755, true );
+		file_put_contents( "{$this->tmp}/in/1.0", 'a' );
+		$made = null;
+		$new  = \ManagedWord\Plugin\Release\Files::assemble( $root, 'plugins/acme', array( array( 'path' => 'a.php', 'sha256' => hash( 'sha256', 'a' ), 'mode' => '0644' ) ), fn( int $f ): string => "{$this->tmp}/in/1.{$f}", Manifest::hash( array( 'a.php' => hash( 'sha256', 'a' ) ), array( 'languages', 'cache/pages' ) ), array(), 1, null, $made, '', array( 'languages', 'cache/pages' ) );
+		$this->assertDirectoryExists( "{$new}/languages" );
+		$this->assertDirectoryExists( "{$new}/cache/pages" );
+		$this->assertNull( \ManagedWord\Plugin\Release\Files::uncovered( $new ), 'an empty folder is covered by the hash now' );
+	}
+
 	public function test_keys_and_values_are_read_as_fingerprints_json_and_the_dump_write_them(): void {
 		$cols = array( 'a' => array( 'type' => 'int' ), 'b' => array( 'type' => 'varbinary(4)' ), 's' => array( 'type' => 'varchar(9)' ) );
 		$this->assertSame( array( '5', "\x00\xff" ), Rows::key_values( '["5","0x00ff"]', array( 'a', 'b' ), $cols ) );
