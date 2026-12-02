@@ -371,8 +371,18 @@ final class Journal {
 					$auto[] = $e;
 				}
 			}
-			self::upsert( $db, $auto );
-			self::exact( $db, $exact );
+			// A person's, the agent's and Managed Word's first, each part on its own: one failing never loses the other.
+			$failed = null;
+			foreach ( array( 'exact' => $exact, 'upsert' => $auto ) as $how => $list ) {
+				try {
+					self::again( fn() => 'exact' === $how ? self::exact( $db, $list ) : self::upsert( $db, $list ) );
+				} catch ( \Throwable $e ) {
+					$failed ??= $e;
+				}
+			}
+			if ( null !== $failed ) {
+				throw $failed;
+			}
 		} catch ( \Throwable $e ) {
 			self::problem( "The site's history couldn't be written: " . $e->getMessage(), $db );
 		} finally {
@@ -489,15 +499,36 @@ final class Journal {
 	 * first writer's (later parts in the same window aren't added: approximate, for automatic writes only).
 	 */
 	private static function upsert( Db $db, array $entries ): void {
-		$t = self::table();
-		foreach ( array_chunk( $entries, self::ROWS ) as $chunk ) {
+		$t     = self::table();
+		$keyed = array();
+		foreach ( $entries as $e ) {
+			$keyed[ self::upsert_key( $e ) ] = $e;
+		}
+		ksort( $keyed, SORT_STRING ); // every request takes the rows' locks in one order: no deadlock between two
+		foreach ( array_chunk( $keyed, self::ROWS, true ) as $chunk ) {
 			$rows = array();
-			foreach ( $chunk as $e ) {
-				$window = (int) floor( Entry::seconds( (string) $e['first_at'] ) / Entry::WINDOW );
-				$rows[] = self::values( $db, $e, md5( self::key( $e ) . "\0{$window}" ) );
+			foreach ( $chunk as $key => $e ) {
+				$rows[] = self::values( $db, $e, (string) $key );
 			}
 			$db->q( "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $rows )
-				. " ON DUPLICATE KEY UPDATE `at` = GREATEST(`at`, VALUES(`at`)), count = count + VALUES(count), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))" );
+				. " ON DUPLICATE KEY UPDATE first_at = LEAST(first_at, VALUES(first_at)), `at` = GREATEST(`at`, VALUES(`at`)), count = count + VALUES(count), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))" );
+		}
+	}
+
+	/** An automatic actor's entry's key: its thing, who, code, release, never-merged action and fixed ten-minute window. */
+	public static function upsert_key( array $e ): string {
+		return md5( self::key( $e ) . "\0" . (int) floor( Entry::seconds( (string) $e['first_at'] ) / Entry::WINDOW ) );
+	}
+
+	/** Runs a write, and once more when the database gave up on a lock (a deadlock, a wait too long). */
+	private static function again( callable $write ): void {
+		try {
+			$write();
+		} catch ( \ManagedWord\Plugin\Pull\Failure $e ) {
+			if ( 'lock_timeout' !== $e->kind ) {
+				throw $e;
+			}
+			$write();
 		}
 	}
 

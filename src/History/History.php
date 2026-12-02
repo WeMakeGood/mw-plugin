@@ -176,7 +176,7 @@ final class History {
 		$row = Entity::row( $table, $key, $values );
 		$own = null;
 		if ( null !== $row ) {
-			$found = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( $row[0] ) . ' AND ' . self::touches( $db, $row[1] ) . ' ORDER BY id DESC LIMIT 1' );
+			$found = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( $row[0] ) . ' AND ' . self::touches( $db, $row[1] ) . ' ORDER BY `at` DESC, id DESC LIMIT 1' );
 			$own   = $found[0] ?? null;
 		}
 		if ( in_array( $table, Entity::HOOKED, true ) ) {
@@ -224,7 +224,9 @@ final class History {
 		if ( null === $r ) {
 			return;
 		}
-		$at               = null === $r['finished'] ? Entry::now() : substr( (string) $r['finished'], 0, 19 ) . '.000000';
+		// When it was applied: the end of the second it finished in (its record keeps whole seconds), so it comes after
+		// anything written before it.
+		$at               = null === $r['finished'] ? Entry::now() : substr( (string) $r['finished'], 0, 19 ) . '.999999';
 		[ $type, $actor ] = Entry::ours( $by );
 		$t                = Journal::table();
 		$db               = Journal::db();

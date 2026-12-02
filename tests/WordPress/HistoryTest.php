@@ -87,9 +87,11 @@ final class HistoryTest extends \WP_UnitTestCase {
 		return array_map( array( History::class, 'entry' ), $rows );
 	}
 
-	/** The entries of one thing. */
+	/** The entries of one thing, in the order they began (one request's are written in no particular id order). */
 	private function of( string $entity ): array {
-		return array_values( array_filter( $this->entries(), static fn( $e ) => $e['entity'] === $entity ) );
+		$all = array_values( array_filter( $this->entries(), static fn( $e ) => $e['entity'] === $entity ) );
+		usort( $all, static fn( $a, $b ) => $a['first_at'] <=> $b['first_at'] );
+		return $all;
 	}
 
 	private function editor(): \WP_User {
@@ -287,6 +289,21 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'visitor' === $e['actor_type'] && 'update' === $e['action'] ) );
 		$this->assertCount( 1, $mine, wp_json_encode( $this->of( "post:{$post}" ) ) );
 		$this->assertSame( array( array( 'meta:colour' ), 2 ), array( $mine[0]['parts'], $mine[0]['count'] ), 'joined by one statement: counted, its parts the first writer\'s' );
+	}
+
+	public function test_an_automatic_entry_written_late_keeps_the_earliest_first_write(): void {
+		update_option( 'mw_test_late', 1 ); // this request's write, held until it ends
+		// Meanwhile another request in the same window wrote first, a second later than this one began.
+		$e = array( 'entity' => 'option:mw_test_late', 'actor_type' => 'visitor', 'actor' => '', 'source' => 'wordpress', 'release' => '', 'action' => 'update', 'first_at' => Entry::now() );
+		$c = $this->db();
+		$later = Entry::now( microtime( true ) + 1 );
+		$c->query( 'INSERT INTO ' . Journal::table() . " (entry, upsert_key, first_at, `at`, kind, entity, parts, action, actor_type, source) VALUES ('" . Ids::make( 'hist' ) . "', '" . Journal::upsert_key( $e ) . "', '{$later}', '{$later}', 'option', 'option:mw_test_late', '[]', 'update', 'visitor', 'wordpress')" );
+		$c->close();
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // a request of its own: nothing read before its write
+		$got = $this->of( 'option:mw_test_late' );
+		$this->assertCount( 1, $got );
+		$this->assertLessThan( Entry::iso( $later ), $got[0]['first_at'], 'first_at is the earliest of them' );
+		$this->assertSame( 2, $got[0]['count'] );
 	}
 
 	public function test_scheduled_tasks_and_a_queue_running_a_job_are_recorded_as_such(): void {
@@ -496,7 +513,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$entries  = $this->entries( array( 'release' => $id ) );
 		$this->assertNotNull( $record['history_recorded'] ?? null, 'the release says its history is recorded' );
 		$this->assertCount( 3, $entries );
-		$this->assertSame( array( Entry::iso( (string) $record['finished'] ) ), array_values( array_unique( array_column( $entries, 'first_at' ) ) ), 'each at the time the release was applied' );
+		$this->assertSame( array( str_replace( '.000000Z', '.999999Z', Entry::iso( (string) $record['finished'] ) ) ), array_values( array_unique( array_column( $entries, 'first_at' ) ) ), 'each at the time the release was applied (the end of its second)' );
 		// A crash part-way through recording: one entry written, and the release not marked.
 		$c->query( 'DELETE FROM ' . Journal::table() . " WHERE release_id = '{$id}' AND entity <> 'post:{$posts[1]}'" );
 		$c->query( "UPDATE {$wpdb->prefix}mw_release_list SET history_recorded = NULL WHERE release_id = '{$id}'" );
@@ -648,7 +665,9 @@ final class HistoryTest extends \WP_UnitTestCase {
 		Journal::flush();
 		$GLOBALS['wpdb']->query( 'COMMIT' ); // the history is read on its own connection
 		$this->assertSame( 2, History::prune() );
-		$this->assertSame( array( 'option:mw_test_keep_1', 'option:mw_test_keep_2', 'option:mw_test_keep_3', 'option:mw_test_keep_4', 'option:mw_test_keep_5' ), array_values( array_filter( array_column( $this->entries(), 'entity' ), static fn( $e ) => str_starts_with( $e, 'option:mw_test_keep_' ) || str_starts_with( $e, 'option:old_' ) ) ) );
+		$kept = array_values( array_filter( array_column( $this->entries(), 'entity' ), static fn( $e ) => str_starts_with( $e, 'option:mw_test_keep_' ) || str_starts_with( $e, 'option:old_' ) ) );
+		sort( $kept );
+		$this->assertSame( array( 'option:mw_test_keep_1', 'option:mw_test_keep_2', 'option:mw_test_keep_3', 'option:mw_test_keep_4', 'option:mw_test_keep_5' ), $kept );
 		$this->assertSame( 0, History::prune() );
 		$before = count( $this->entries() );
 		$this->assertSame( $before - 3, History::prune( null, 3 ) );
