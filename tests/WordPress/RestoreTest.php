@@ -529,6 +529,20 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( "{$wpdb->prefix}mw_t_trig", $wpdb->get_var( "SHOW TABLES LIKE '{$wpdb->prefix}mw\\_t\\_trig'" ), 'nothing changed' );
 	}
 
+	public function test_while_a_restore_is_applying_or_stopped_no_scheduled_task_or_queued_action_runs(): void {
+		$this->assertNull( apply_filters( 'pre_get_ready_cron_jobs', null ) );
+		update_option( Restores::ACTIVE, 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N', true );
+		wp_cache_flush();
+		$this->assertSame( array(), apply_filters( 'pre_get_ready_cron_jobs', null ), 'no cron event is ready' );
+		$this->assertSame( 0, apply_filters( 'action_scheduler_queue_runner_concurrent_batches', 5 ), 'Action Scheduler runs no batch' );
+		$this->assertFalse( apply_filters( 'action_scheduler_allow_async_request_runner', true ) );
+		$this->assertStringContainsString( 'restore', (string) \ManagedWord\Plugin\Pause\Pause::held_why() );
+		delete_option( Restores::ACTIVE );
+		wp_cache_flush();
+		$this->assertNull( apply_filters( 'pre_get_ready_cron_jobs', null ) );
+		$this->assertNull( \ManagedWord\Plugin\Pause\Pause::held_why() );
+	}
+
 	public function test_a_restore_while_a_plugin_fatals_on_load_goes_through_restore_php_and_the_site_answers_again(): void {
 		$backup = $this->backup();
 		$plugin = WP_PLUGIN_DIR . '/mw-test-fatal';

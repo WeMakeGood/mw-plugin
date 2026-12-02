@@ -23,7 +23,7 @@
  *   plugin's signed route, stream.php and its fallback get through, so the destination's final pull and site.get still
  *   work. Its time is set so WordPress honours it until the pause's end exactly and not a second after, with nothing
  *   renewing it; a request that runs the plugin while paused puts it back if something removed it;
- * - scheduled tasks don't run: wp-cron.php is behind the gate, requests let through never spawn it (the gate's
+ * - scheduled tasks don't run (nor while a restore is applying or stopped part-way: held_why()): wp-cron.php is behind the gate, requests let through never spawn it (the gate's
  *   DISABLE_WP_CRON), no event is ever ready (pre_get_ready_cron_jobs, which wp cron event run --due-now and other
  *   runners ask), and WP-CLI's wp cron event run is refused outright;
  * - Action Scheduler doesn't run (no batch allowed, no async request, wp action-scheduler run refused);
@@ -71,15 +71,15 @@ final class Pause {
 	public static function register( Ops $ops ): void {
 		$ops->add( 'site.pause', array( 'hosting' ), static fn( array $a, array $r ): array => self::pause( ! empty( $a['moved'] ) ? null : (int) $a['until'], isset( $a['reason'] ) ? (string) $a['reason'] : null, isset( $r['by'] ) ? (string) $r['by'] : null ) );
 		$ops->add( 'site.resume', array( 'hosting' ), static fn( array $a, array $r ): array => self::resume( isset( $r['by'] ) ? (string) $r['by'] : null ) );
-		add_filter( 'pre_get_ready_cron_jobs', static fn( $pre ) => self::paused() ? array() : $pre, PHP_INT_MAX );
-		add_filter( 'action_scheduler_queue_runner_concurrent_batches', static fn( $n ) => self::paused() ? 0 : $n, PHP_INT_MAX );
-		add_filter( 'action_scheduler_allow_async_request_runner', static fn( $ok ) => self::paused() ? false : $ok, PHP_INT_MAX );
+		add_filter( 'pre_get_ready_cron_jobs', static fn( $pre ) => null !== self::held_why() ? array() : $pre, PHP_INT_MAX );
+		add_filter( 'action_scheduler_queue_runner_concurrent_batches', static fn( $n ) => null !== self::held_why() ? 0 : $n, PHP_INT_MAX );
+		add_filter( 'action_scheduler_allow_async_request_runner', static fn( $ok ) => null !== self::held_why() ? false : $ok, PHP_INT_MAX );
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( '\WP_CLI' ) ) {
 			foreach ( array( 'cron event run', 'action-scheduler run' ) as $command ) {
 				\WP_CLI::add_hook( "before_invoke:{$command}", static function () use ( $command ): void {
-					$now = self::state( true );
-					if ( null !== $now ) {
-						\WP_CLI::error( 'The site is paused ' . self::how_long( $now ) . ", so {$command} doesn't run." );
+					$why = self::held_why( true );
+					if ( null !== $why ) {
+						\WP_CLI::error( "{$why}, so {$command} doesn't run." );
 					}
 				} );
 			}
@@ -123,6 +123,21 @@ final class Pause {
 
 	public static function paused( bool $fresh = false ): bool {
 		return null !== self::state( $fresh );
+	}
+
+	/**
+	 * Why the site is held, so no scheduled task or queued action runs, or null: paused, or a restore applying or stopped
+	 * part-way (Restore\Restores::ACTIVE names it: its database and files are the backup's, or on their way to it, and
+	 * nothing may write meanwhile). Both are autoloaded, so asking costs nothing; $fresh reads the database itself.
+	 */
+	public static function held_why( bool $fresh = false ): ?string {
+		$now = self::state( $fresh );
+		if ( null !== $now ) {
+			return 'The site is paused ' . self::how_long( $now );
+		}
+		global $wpdb;
+		$restore = $fresh ? $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", \ManagedWord\Plugin\Restore\Restores::ACTIVE ) ) : get_option( \ManagedWord\Plugin\Restore\Restores::ACTIVE );
+		return is_string( $restore ) && preg_match( \ManagedWord\Plugin\Restore\Restores::ID_RE, $restore ) ? "The site is being restored from a backup ({$restore})" : null;
 	}
 
 	/** @return array<string, mixed> The pause as the contracts give it: until, or moved for a moved site's; since, reason. */

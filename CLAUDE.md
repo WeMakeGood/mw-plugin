@@ -151,7 +151,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   by the next boot (`Restore\Recovery`: failed `stopped`, nothing changed, working tables dropped, maintenance and
   the autoloaded marker cleared). A stop after the swap leaves it
   `applying`, in maintenance, named `blocked_by` (site.get; release.apply, update.apply, reservation.create, pull.create
-  and site.pause refuse busy through `Restores::refuse`); restore.apply again resumes from its step (the dump never
+  and site.pause refuse busy through `Restores::refuse`; no cron event is ready and Action Scheduler and WP-CLI's
+  `cron event run`/`action-scheduler run` don't run, as while paused: `Pause::held_why`); restore.apply again resumes from its step (the dump never
   loaded twice: `RestorePoint::repair`), and within a root from its recorded cursor (`progress`, written every 500 entries
   or 10 s: the key of the last entry made; everything up to it is passed over unread); a failure on the same entry as
   the last is counted in why. Known limits: two names differing only by case on a case-insensitive
