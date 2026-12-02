@@ -357,6 +357,9 @@ final class History {
 	/** Releases applied whose recording stopped (a process that died part-way): recorded again whole, a few a run. */
 	public static function recover(): int {
 		$done = 0;
+		if ( ! \ManagedWord\Plugin\Schema::current() ) {
+			return 0; // the tables are behind this code: a later run records them
+		}
 		try {
 			$db    = \ManagedWord\Plugin\Release\Db::open();
 			$store = new Store( $db, $GLOBALS['wpdb']->prefix );

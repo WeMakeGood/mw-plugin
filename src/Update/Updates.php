@@ -38,6 +38,9 @@ final class Updates {
 
 	/** @param ?string $by The person behind it (the request's by): its changes are theirs in the site's history. */
 	public static function apply( string $id, string $key, ?string $by = null ): array {
+		if ( ! \ManagedWord\Plugin\Schema::current() ) {
+			throw new Refusal( 'busy', "The plugin's tables are being brought up to date: try again shortly." );
+		}
 		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		ignore_user_abort( true ); // a caller that hangs up doesn't stop it part-way
 		return Releases::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $by ): array {

@@ -96,6 +96,9 @@ final class Drift {
 
 	/** The latest entry of the site's history that touched the row, when there is one (History::latest). */
 	private function history( string $table, string $key, ?array $values ): array {
+		if ( ! \ManagedWord\Plugin\Schema::current() ) {
+			return array(); // the history's table is behind this code
+		}
 		$e = History::latest( $table, $key, $values, $this->db ); // in the same snapshot as the row
 		return null === $e ? array() : array( 'history' => $e );
 	}

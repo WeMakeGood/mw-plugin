@@ -345,6 +345,10 @@ final class Journal {
 			self::$again = true;
 			register_shutdown_function( array( self::class, 'flush' ) );
 		}
+		if ( ! \ManagedWord\Plugin\Schema::current() ) {
+			self::forget(); // the tables are behind this code: nothing is written into them until they're brought up to date
+			return;
+		}
 		self::$writing = true;
 		$db            = null;
 		$own           = false;

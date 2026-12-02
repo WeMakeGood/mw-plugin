@@ -56,6 +56,8 @@ final class HistoryTest extends \WP_UnitTestCase {
 		}
 		$c->query( $wpdb->prepare( "DELETE FROM {$wpdb->prefix}options WHERE option_name IN (%s, %s, %s, %s) OR option_name LIKE %s OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw\\_nonce\\_%', 'mw\\_test\\_%' ) );
 		$c->query( "DELETE u, m FROM {$wpdb->users} u LEFT JOIN {$wpdb->usermeta} m ON m.user_id = u.ID WHERE u.user_login = 'eddie'" );
+		// A test that set the schema version back may have had it committed by the DDL it ran: this code's again.
+		$c->query( "UPDATE {$wpdb->options} SET option_value = '" . \ManagedWord\Plugin\Schema::VERSION . "' WHERE option_name = '" . \ManagedWord\Plugin\Schema::OPTION . "'" );
 		$c->close();
 		$this->wipe();
 		exec( 'rm -rf ' . escapeshellarg( WP_CONTENT_DIR . '/plugins/' . self::PLUGIN ) );
@@ -318,6 +320,22 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$c->query( "DELETE FROM {$GLOBALS['wpdb']->options} WHERE option_name = '" . Journal::PROBLEM . "'" );
 		$c->close();
 		$this->assertStringContainsString( 'The test said so.', (string) $got );
+	}
+
+	public function test_while_the_tables_are_behind_the_code_the_history_waits_and_releases_are_busy(): void {
+		$this->link();
+		$schema = \ManagedWord\Plugin\Schema::class;
+		update_option( $schema::OPTION, $schema::VERSION - 1 ); // another request is bringing them up to date
+		try {
+			update_option( 'mw_test_behind', 1 );
+			Journal::flush();
+			[ $status, $r ] = $this->call( 'staging', 'release.apply', array( 'release' => Ids::make( 'rel' ) ) );
+			$this->assertSame( 0, History::recover() );
+		} finally {
+			update_option( $schema::OPTION, $schema::VERSION );
+		}
+		$this->assertSame( array(), $this->of( 'option:mw_test_behind' ), 'nothing written into tables behind the code' );
+		$this->assertSame( array( 409, 'busy', true ), array( $status, $r['refused'] ?? null, $r['passes'] ?? null ), wp_json_encode( $r ) );
 	}
 
 	public function test_past_its_cap_a_request_counts_what_it_cannot_hold(): void {

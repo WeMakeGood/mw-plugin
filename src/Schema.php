@@ -76,6 +76,14 @@ final class Schema {
 		return $GLOBALS['wpdb']->prefix . 'mw_' . $which;
 	}
 
+	/**
+	 * Whether the stored tables are this code's version. While they're behind (an upgrade not yet done, or done by
+	 * another request now), the history doesn't write and releases and updates answer busy.
+	 */
+	public static function current(): bool {
+		return (int) get_option( self::OPTION, 0 ) >= self::VERSION;
+	}
+
 	/** Brings the tables up to this version, if they aren't already. */
 	public static function upgrade(): void {
 		if ( (int) get_option( self::OPTION, 0 ) >= self::VERSION ) {

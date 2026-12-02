@@ -75,6 +75,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   auto-drafts and the post meta in `Hooks::BOOKKEEPING`. A status changed outside `wp_insert_post` (`wp_publish_post`,
   a scheduled post publishing) is caught by `transition_post_status`. Counts WordPress derives and writes straight to
   its own tables (a post's `comment_count`, a term's `count`) aren't recorded: they follow from changes that are.
+  While the stored schema version is behind the code's (`Schema::current()`, an upgrade not yet done or under way in
+  another request, which holds `GET_LOCK`), the history writes nothing, drift.get gives no history, `recover()` waits,
+  and release.apply and update.apply answer busy.
   `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
   (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin;
   `tests/Measure/history-release.php` records a large release under a 128M limit (the suite runs it at 63,360 changes).
