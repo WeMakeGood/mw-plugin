@@ -271,6 +271,18 @@ final class Journal {
 		if ( self::$writing ) {
 			return;
 		}
+		if ( self::$profiling ) {
+			$t0 = hrtime( true );
+			try {
+				self::$profiling = false;
+				self::record( $entity, $action, $parts, $source, $who );
+			} finally {
+				self::$profiling = true;
+				self::$profile['record'] += hrtime( true ) - $t0;
+				++self::$profile['records'];
+			}
+			return;
+		}
 		$now = Entry::now();
 		if ( null !== $who ) {
 			[ $type, $actor, $login, $release ] = $who;
@@ -311,6 +323,17 @@ final class Journal {
 	 */
 	public static function flush(): void {
 		if ( self::$writing || ( ! self::$buffer && 0 === self::$dropped ) ) {
+			return;
+		}
+		if ( self::$profiling ) {
+			$t0 = hrtime( true );
+			try {
+				self::$profiling = false;
+				self::flush();
+			} finally {
+				self::$profiling = true;
+				self::$profile['flush'] += hrtime( true ) - $t0;
+			}
 			return;
 		}
 		self::$writing = true;
@@ -515,6 +538,32 @@ final class Journal {
 		if ( function_exists( 'wp_cache_delete' ) ) {
 			wp_cache_delete( self::PROBLEM, 'options' );
 			wp_cache_delete( 'notoptions', 'options' );
+		}
+	}
+
+	/** Measuring (tests/Measure/history.php): the time spent recording and writing, in nanoseconds. */
+	private static bool $profiling = false;
+
+	/** @var array<string, int> */
+	private static array $profile = array( 'record' => 0, 'records' => 0, 'flush' => 0, 'query' => 0, 'queries' => 0 );
+
+	/** Starts measuring, or (false) stops; returns what was measured. */
+	public static function profile( bool $on ): array {
+		$was             = self::$profile;
+		self::$profiling = $on;
+		self::$profile   = array( 'record' => 0, 'records' => 0, 'flush' => 0, 'query' => 0, 'queries' => 0 );
+		return $was;
+	}
+
+	public static function profiling(): bool {
+		return self::$profiling;
+	}
+
+	/** Measuring: the query filter's time, added by Hooks::query. */
+	public static function profiled( int $ns ): void {
+		if ( self::$profiling ) {
+			self::$profile['query'] += $ns;
+			++self::$profile['queries'];
 		}
 	}
 

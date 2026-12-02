@@ -334,6 +334,18 @@ final class Hooks {
 		if ( ! is_string( $sql ) || Journal::writing() ) {
 			return $sql;
 		}
+		if ( ! Journal::profiling() ) {
+			return self::look( $sql );
+		}
+		$t0 = hrtime( true );
+		try {
+			return self::look( $sql );
+		} finally {
+			Journal::profiled( hrtime( true ) - $t0 );
+		}
+	}
+
+	private static function look( string $sql ): string {
 		$w = Queries::parse( $sql );
 		if ( null === $w ) {
 			return $sql;

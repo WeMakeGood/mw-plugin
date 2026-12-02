@@ -1,9 +1,12 @@
 <?php
 /**
- * What the history costs. Run inside WordPress, once with the plugin and once without it:
- *   wp eval-file tests/Measure/history.php
- *   wp eval-file tests/Measure/history.php --skip-plugins=managedword
- * Prints JSON, in milliseconds: a post save (one save a request: the history written at its end, as a request's
+ * What the history costs. Run inside WordPress, once with the plugin and once without it, with WordPress's own query
+ * log on:
+ *   wp eval-file tests/Measure/history.php --exec="define( 'SAVEQUERIES', true );"
+ *   wp eval-file tests/Measure/history.php --exec="define( 'SAVEQUERIES', true );" --skip-plugins=managedword
+ * Each case gives the medians, in milliseconds, of its whole time, the site's queries (how many, and their time, from
+ * SAVEQUERIES), and with the plugin, the history's own parts: recording (Journal::record, and how many calls), the
+ * query filter (Hooks::query) and writing (Journal::flush, on its own connection). The cases: a post save (one save a request: the history written at its end, as a request's
  * shutdown writes it), the same post saved again (joined to its entry) and a new post's first update (a new entry); a
  * write-heavy request (500 meta updates on one post, then written); and a read-heavy page (WP_Query and each post's
  * meta and terms, with the object cache emptied first, so every read is a query through $wpdb's query filter), and a
@@ -18,19 +21,38 @@ $flush = static function () use ( $on ): void {
 		Journal::flush(); // what the request's end does
 	}
 };
-$stats = static function ( array $ms ): array {
-	sort( $ms );
-	$n = count( $ms );
-	return array( 'median' => round( $ms[ intdiv( $n, 2 ) ], 3 ), 'min' => round( $ms[0], 3 ), 'max' => round( $ms[ $n - 1 ], 3 ), 'runs' => $n );
+$median = static function ( array $v ): float {
+	sort( $v );
+	return $v[ intdiv( count( $v ), 2 ) ];
+};
+$stats = static function ( array $runs ) use ( $median ): array {
+	$ms  = array_column( $runs, 'ms' );
+	$out = array( 'median' => round( $median( $ms ), 3 ), 'min' => round( min( $ms ), 3 ), 'max' => round( max( $ms ), 3 ), 'runs' => count( $ms ) );
+	foreach ( array( 'queries', 'query_ms', 'record_ms', 'records', 'filter_ms', 'filtered', 'flush_ms' ) as $k ) {
+		if ( isset( $runs[0][ $k ] ) ) {
+			$out[ $k ] = round( $median( array_column( $runs, $k ) ), 3 );
+		}
+	}
+	return $out;
 };
 $admin = (int) ( get_users( array( 'role' => 'administrator', 'number' => 1, 'fields' => 'ID' ) )[0] ?? 1 );
 wp_set_current_user( $admin );
 $made = array();
-$time = static function ( callable $fn ) use ( $flush ): float {
+$time = static function ( callable $fn ) use ( $flush, $on ): array {
+	global $wpdb;
+	$wpdb->queries = array();
+	if ( $on ) {
+		Journal::profile( true );
+	}
 	$t = hrtime( true );
 	$fn();
 	$flush();
-	return ( hrtime( true ) - $t ) / 1e6;
+	$out = array( 'ms' => ( hrtime( true ) - $t ) / 1e6, 'queries' => count( (array) $wpdb->queries ), 'query_ms' => 1000 * array_sum( array_map( static fn( $q ) => (float) $q[1], (array) $wpdb->queries ) ) );
+	if ( $on ) {
+		$p    = Journal::profile( false );
+		$out += array( 'record_ms' => $p['record'] / 1e6, 'records' => $p['records'], 'filter_ms' => $p['query'] / 1e6, 'filtered' => $p['queries'], 'flush_ms' => $p['flush'] / 1e6 );
+	}
+	return $out;
 };
 
 // Warm up: autoloads, the first query of each kind.
@@ -78,7 +100,6 @@ for ( $r = 0; $r < 15; $r++ ) {
 			get_permalink( $p );
 		}
 	} );
-	$queries = get_num_queries() - $q0;
 }
 
 global $wpdb;
@@ -104,6 +125,6 @@ echo wp_json_encode( array(
 	'post_save_same_post'        => $stats( $same ),
 	'post_save_new_entry'        => $stats( $fresh ),
 	'meta_500_one_request'       => $stats( $meta ),
-	'read_page_20_posts'         => $stats( $page ) + array( 'queries' => $queries ),
+	'read_page_20_posts'         => $stats( $page ),
 	'read_5000_selects'          => $stats( $reads ),
 ), JSON_PRETTY_PRINT ) . "\n";
