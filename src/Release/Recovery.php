@@ -78,6 +78,9 @@ final class Recovery {
 			}
 			return '';
 		}
+		if ( \ManagedWord\Plugin\Pause\Pause::paused( true ) ) {
+			return ''; // the site is paused (a move's final copy): it waits for the pause to end
+		}
 		$lease  = Lease::wordpress();
 		$holder = Lease::holder( $id );
 		if ( null !== $lease->held( time() ) ) {

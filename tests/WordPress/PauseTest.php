@@ -406,6 +406,31 @@ final class PauseTest extends \WP_UnitTestCase {
 		$this->assertFileDoesNotExist( ABSPATH . '.mw-maintenance', 'and goes with its own maintenance' );
 	}
 
+	/** A release or update stopped part-way, held or still being put back: no pause until it's dealt with. */
+	public function test_a_pause_waits_for_a_release_or_update_stopped_part_way_and_recovery_waits_for_the_pause(): void {
+		global $wpdb;
+		$id = 'upd_01JDX4A9R2T6Y8B3N5C7D1E0FG';
+		foreach ( array( 'held', 'applying', 'reversing' ) as $state ) {
+			$wpdb->query( "DELETE FROM {$wpdb->prefix}mw_release_list" );
+			$wpdb->insert( $wpdb->prefix . 'mw_release_list', array( 'release_id' => $id, 'owner_key' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'state' => $state, 'manifest_hash' => str_repeat( '0', 64 ), 'units' => '[]', 'created' => gmdate( 'Y-m-d H:i:s' ), 'kind' => 'update', 'why' => 'It stopped part-way.' ) );
+			update_option( Releases::ACTIVE, $id, true );
+			[ $status, $r ] = $this->op( 'hosting', 'site.pause', array( 'until' => 600 ) );
+			$this->assertSame( array( 409, 'busy' ), array( $status, $r['refused'] ), "{$state}: " . wp_json_encode( $r ) );
+			$this->assertSame( $id, $r['blocked_by']['release'] ?? null, "{$state}: the release named" );
+			$this->assertNull( Pause::state( true ) );
+			$this->assertFileDoesNotExist( Maintenance::path() );
+		}
+
+		// Paused first (as if it had stopped since): Recovery leaves it until the pause ends.
+		delete_option( Releases::ACTIVE );
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
+		update_option( Releases::ACTIVE, $id, true );
+		$this->assertSame( '', \ManagedWord\Plugin\Release\Recovery::run(), 'nothing put back while paused' );
+		$this->assertNull( Lease::wordpress()->held( time() ), 'nor the lease taken' );
+		$this->assertSame( 'reversing', $wpdb->get_var( "SELECT state FROM {$wpdb->prefix}mw_release_list" ) );
+		delete_option( Releases::ACTIVE );
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );

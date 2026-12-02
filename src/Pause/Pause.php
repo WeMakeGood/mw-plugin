@@ -23,7 +23,9 @@
  * - Action Scheduler doesn't run (no batch allowed, no async request, wp action-scheduler run refused);
  * - release.apply, update.apply and reservation.create are refused as busy, the pause named (refuse()); pulls run, and
  *   take the site's lease as usual. The pause itself never holds the lease: it refuses to start while a release, an
- *   update, a recovery or a reservation holds it, or while an update's or another tool's maintenance is on.
+ *   update, a recovery or a reservation holds it, while a release or update that stopped part-way is still named
+ *   (held, or still to be put back: refused with blocked_by), or while an update's or another tool's maintenance is on.
+ *   Recovery waits while the site is paused, and runs once it resumes or the pause runs out.
  * Starting a pause and taking the lease for a change race safely: each writes its own record first and reads the
  *   other's after (the pause its option, then the lease; a release or update the lease, then the option), so at least
  *   one of them sees the other and gives way.
@@ -43,6 +45,9 @@ use ManagedWord\Plugin\Lease;
 use ManagedWord\Plugin\Ops;
 use ManagedWord\Plugin\Pull\Failure;
 use ManagedWord\Plugin\Refusal;
+use ManagedWord\Plugin\Release\Db;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Release\Store;
 use ManagedWord\Plugin\Schema;
 use ManagedWord\Plugin\Update\Maintenance;
 
@@ -152,6 +157,7 @@ final class Pause {
 		$was = self::state( true );
 		if ( null === $was ) {
 			self::lease_free();
+			self::none_stopped();
 		}
 		$cur = Maintenance::current();
 		if ( '' === $cur || ( null !== $cur && Maintenance::PAUSE !== $cur ) ) {
@@ -277,6 +283,25 @@ final class Pause {
 		if ( null !== $held && ! in_array( (string) $held['op'], self::LETS_PAUSE, true ) ) {
 			throw new Refusal( 'busy', "The site is busy with {$held['op']} until " . gmdate( 'H:i:s', (int) $held['until'] ) . ' UTC, so it can\'t be paused yet.' );
 		}
+	}
+
+	/**
+	 * Refuses as busy, the release named (blocked_by), while a release or update that stopped part-way is still named
+	 * (Releases::ACTIVE): held for a person, or still to be put back. Recovery doesn't run while the site is paused, so
+	 * a pause now would leave it waiting.
+	 */
+	private static function none_stopped(): void {
+		global $wpdb;
+		$id = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Releases::ACTIVE ) );
+		if ( ! is_string( $id ) || ! preg_match( Releases::ID_RE, $id ) ) {
+			return;
+		}
+		$r = Releases::with( static fn( Db $db, Store $store ): ?array => $store->release( $id ) );
+		if ( null === $r || ! in_array( $r['state'], array( 'applying', 'reversing', 'held' ), true ) ) {
+			return;
+		}
+		$why = (string) ( $r['why'] ?? '' );
+		throw new Refusal( 'busy', ( str_starts_with( $id, 'upd_' ) ? 'An update' : 'A release' ) . " stopped part-way here and is {$r['state']}: the site can't be paused until it's dealt with.", array( 'blocked_by' => array( 'release' => $id, 'why' => '' !== $why ? substr( $why, 0, 900 ) : 'It stopped part-way, and is reversed the next time the plugin runs.' ) ) );
 	}
 
 	/** Writes the pause, checked: replacing $was (the stored value read) when there's one. */
