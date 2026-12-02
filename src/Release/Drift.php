@@ -4,7 +4,8 @@
  * mean. Read-only, and without the lease.
  * - rows (a table without the prefix, a key as fingerprints.json writes it): each row's fingerprint, by the pull's own
  *   rule (so it compares with fingerprints.json; a pull that left a column out fingerprinted it at its stand-in, so
- *   only a column left in compares), and its stored values as a release carries them; or absent. All read in one
+ *   only a column left in compares), and its stored values as a release carries them; or absent. With either, the
+ *   latest entry of the site's history that touched it (who, when, which code), so a rebase can prefer a person's edit. All read in one
  *   snapshot, on the release's connection, so they're one moment's.
  * - files (a root and a path): each file's size, modification and change time, and SHA-256; absent; or other (a
  *   folder, a link, a pipe, something unreadable, or a link on the way).
@@ -13,6 +14,7 @@
 
 namespace ManagedWord\Plugin\Release;
 
+use ManagedWord\Plugin\History\History;
 use ManagedWord\Plugin\Pull\Layout;
 use ManagedWord\Plugin\Pull\OwnCode;
 
@@ -84,11 +86,17 @@ final class Drift {
 		}
 		$now = $this->rows->read( $t, $key, false );
 		if ( null === $now ) {
-			return $base + array( 'absent' => true );
+			return $base + array( 'absent' => true ) + self::history( $table, $key, null );
 		}
 		if ( $this->rows->own_option( $t, $now[1] ) ) {
 			return $base + array( 'refused' => 'own_option' );
 		}
-		return $base + array( 'fingerprint' => $now[0], 'values' => (object) $now[1] );
+		return $base + array( 'fingerprint' => $now[0], 'values' => (object) $now[1] ) + self::history( $table, $key, $now[1] );
+	}
+
+	/** The latest entry of the site's history that touched the row, when there is one (History::latest). */
+	private static function history( string $table, string $key, ?array $values ): array {
+		$e = History::latest( $table, $key, $values );
+		return null === $e ? array() : array( 'history' => $e );
 	}
 }

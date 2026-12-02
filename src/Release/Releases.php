@@ -36,6 +36,8 @@
 namespace ManagedWord\Plugin\Release;
 
 use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\History\History;
+use ManagedWord\Plugin\History\Journal;
 use ManagedWord\Plugin\Lease;
 use ManagedWord\Plugin\Ops;
 use ManagedWord\Plugin\Plugin;
@@ -71,7 +73,7 @@ final class Releases {
 		$ops->add( 'reservation.create', $staging, static fn( array $a, array $r ): array => self::reserve( $a, (string) $r['key'] ) );
 		$ops->add( 'release.create', $staging, static fn( array $a, array $r ): array => self::create( $a, (string) $r['key'] ) );
 		$ops->add( 'release.get', $staging, static fn( array $a, array $r ): array => self::get( (string) $a['release'], (string) $r['key'], (int) ( $a['from'] ?? 0 ), ! empty( $a['read_token'] ), (int) ( $a['units_from'] ?? 0 ) ) );
-		$ops->add( 'release.apply', $staging, static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'] ) );
+		$ops->add( 'release.apply', $staging, static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'], isset( $r['by'] ) ? (string) $r['by'] : null ) );
 		$ops->add( 'release.update', $staging, static fn( array $a, array $r ): array => self::resolve( $a, (string) $r['key'] ) );
 		add_action( self::CRON, array( self::class, 'cleanup' ) );
 		add_action( 'init', static function (): void {
@@ -616,10 +618,11 @@ final class Releases {
 		return $out;
 	}
 
-	public static function apply( string $id, string $key ): array {
+	/** @param ?string $by The person behind it (the request's by): its changes are theirs in the site's history. */
+	public static function apply( string $id, string $key, ?string $by = null ): array {
 		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		ignore_user_abort( true ); // a caller that hangs up doesn't stop it part-way
-		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
+		return self::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $by ): array {
 			$was = self::mine( $store, $id, $key );
 			if ( 'update' === ( $was['kind'] ?? 'release' ) ) {
 				throw new Refusal( 'release_state', 'This is an update: update.apply applies it.' );
@@ -660,13 +663,14 @@ final class Releases {
 			do_action( 'mw_release_leased', $id );
 			$was = get_option( self::ACTIVE );
 			update_option( self::ACTIVE, $id, true ); // before anything changes: a stop part-way is reversed on the next run
-			if ( ! $store->set( $id, array( 'state' => 'applying', 'holder' => $holder ), array( 'created' ) ) ) {
+			if ( ! $store->set( $id, array( 'state' => 'applying', 'holder' => $holder, 'by_person' => $by ), array( 'created' ) ) ) {
 				if ( $was !== $id ) {
 					delete_option( self::ACTIVE );
 				}
 				$lease->release( $holder );
 				throw new Refusal( 'busy', 'The release is being applied by another request.' );
 			}
+			Journal::in_release( $id ); // what WordPress writes meanwhile (the after actions) is the release's
 			$apply = new Apply( $id, $db, $store, $rows, Layout::current(), $dir, self::private(), $lease, $holder );
 			try {
 				$problems = $apply->rows();
@@ -698,9 +702,22 @@ final class Releases {
 			if ( self::finish( $store, $id, 'applying', array( 'state' => 'applied' ) + ( '' === $why ? array() : array( 'why' => $why ) ), $holder ) ) {
 				PrivateDir::remove_tree( "{$dir}/in" );
 				self::done( $lease, $holder, $id );
+				self::history( $store, $id, $by );
 			}
 			return self::report( $store, (array) $store->release( $id ) );
 		} );
+	}
+
+	/**
+	 * A release or update applied, recorded in the site's history change by change. Never the release's failure: a
+	 * history that can't be written says so on its own screen.
+	 */
+	public static function history( Store $store, string $id, ?string $by ): void {
+		try {
+			History::record_release( $store, $id, $by );
+		} catch ( \Throwable $e ) {
+			Journal::problem( "A release's changes couldn't be recorded in the site's history: " . self::why( $e ) );
+		}
 	}
 
 	/**

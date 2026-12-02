@@ -12,6 +12,7 @@
 namespace ManagedWord\Plugin\Request;
 
 use ManagedWord\Plugin\Contracts;
+use ManagedWord\Plugin\History\Journal;
 use ManagedWord\Plugin\Keys;
 use ManagedWord\Plugin\Link;
 use ManagedWord\Plugin\Plugin;
@@ -38,11 +39,14 @@ final class Router {
 			$status = in_array( $out['refused'], array( 'unknown_op', 'malformed', 'too_large' ), true ) ? 400 : 403;
 			return new \WP_REST_Response( $out + array( 'passes' => Envelope::passes( $out['refused'] ) ), $status );
 		}
+		Journal::through( isset( $out['by'] ) ? (string) $out['by'] : null ); // what it changes is Managed Word's, by the person sent
 		try {
 			$result = Plugin::ops()->run( $out['op'], (array) $out['args'], $out );
 			return new \WP_REST_Response( array( 'op' => $out['op'], 'result' => (object) $result ), 200 );
 		} catch ( Refusal $r ) {
 			return new \WP_REST_Response( array( 'refused' => $r->refused, 'why' => $r->getMessage(), 'passes' => Envelope::passes( $r->refused ) ) + $r->more, 409 );
+		} finally {
+			Journal::done();
 		}
 	}
 

@@ -44,6 +44,16 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   off by it is taken up again by Recovery once its lease runs out). The update's own requests go to the site's own address through the Requests library itself, never WordPress's
   HTTP API (no plugin's hook sees their pass or cookie); the filter `mw_update_loopback` sends them elsewhere (tests, a
   host that can't reach itself) and sees only their address.
+- The history (`src/History/`): every change on the site, who made it and which code, 90 days, in `{prefix}mw_journal`
+  (the plugin's own: never released, restored or pulled with rows). `Hooks` hears WordPress (posts, meta, options,
+  terms, users, comments, links, code) and plugins' own tables through `$wpdb`'s `query` filter (as whole tables);
+  `Journal` works out who (`actor()`: Managed Word's request, release or update first, with the request's `by`; then
+  queue, cron, cli, the signed-in user, rest, visitor) and which code (`source()`: a bounded backtrace), gathers a
+  request's writes and joins them to entries begun within ten minutes (`Entry`). Values are never recorded. Releases and
+  updates write through their own connection, unseen by the hooks: each records its applied changes itself
+  (`History::record_release`, with `by_person` from its record); an update rolled back has its entries removed.
+  `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
+  (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin.
 - `tests/WordPress/UpdateTest.php` drives real updates whose own requests wp-env's web server (Apache) answers, so the
   test process waits out that server's compiled-code revalidation after each swap, and each test's plugin has a folder
   name of its own. Its core test fetches WordPress's packages from wordpress.org into the container's `/tmp/mw-core`

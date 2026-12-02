@@ -32,6 +32,7 @@
 namespace ManagedWord\Plugin\Update;
 
 use ManagedWord\Plugin\Changes;
+use ManagedWord\Plugin\History\History;
 use ManagedWord\Plugin\Lease;
 use ManagedWord\Plugin\Pull\Failure;
 use ManagedWord\Plugin\Pull\Layout;
@@ -213,6 +214,7 @@ final class Run {
 			PrivateDir::remove_tree( "{$this->dir}/in" );
 			Releases::done( $this->lease, $this->holder, $this->id );
 			$this->maintenance->off();
+			Releases::history( $this->store, $this->id, $this->store->release( $this->id )['by_person'] ?? null );
 			do_action( 'mw_update_applied', $this->id );
 		} catch ( \Throwable $e ) {
 			if ( $this->rolling ) {
@@ -368,6 +370,7 @@ final class Run {
 			$this->point->remove();
 			PrivateDir::remove_tree( "{$this->dir}/in" );
 			Releases::done( $this->lease, $this->holder, $this->id );
+			History::forget_release( $this->id ); // what it wrote (its migration's requests) is undone
 			do_action( 'mw_update_rolled_back', $this->id );
 		} finally {
 			try {

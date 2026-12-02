@@ -16,8 +16,8 @@ trait Signing {
 		return array( 'secret' => sodium_crypto_sign_secretkey( $kp ), 'public' => base64_encode( sodium_crypto_sign_publickey( $kp ) ) );
 	}
 
-	protected function send( string $op, array $args, string $key, string $secret, ?string $site = null, ?int $at = null, ?string $nonce = null ): \WP_REST_Response {
-		$body = (string) wp_json_encode( array_filter( array( 'site' => $site ?? self::$site, 'op' => $op, 'args' => (object) $args, 'at' => $at ?? time(), 'nonce' => $nonce ?? bin2hex( random_bytes( 16 ) ) ), static fn( $v ) => null !== $v ) );
+	protected function send( string $op, array $args, string $key, string $secret, ?string $site = null, ?int $at = null, ?string $nonce = null, ?string $by = null ): \WP_REST_Response {
+		$body = (string) wp_json_encode( array_filter( array( 'site' => $site ?? self::$site, 'op' => $op, 'args' => (object) $args, 'at' => $at ?? time(), 'nonce' => $nonce ?? bin2hex( random_bytes( 16 ) ), 'by' => $by ), static fn( $v ) => null !== $v ) );
 		$req  = new \WP_REST_Request( 'POST', '/managedword/v1/request' );
 		$req->set_body( $body );
 		$req->set_header( 'x-mw-key', $key );
@@ -28,7 +28,7 @@ trait Signing {
 	/** Links the site for care, with keys for care and the pull's three callers. */
 	protected function link(): void {
 		$ids  = array( 'care' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'staging' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'backups' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'hosting' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WT' );
-		$ops  = array( 'care' => array( 'site.link', 'key.create', 'key.delete', 'site.get' ), 'staging' => array( 'site.get', 'pull.create', 'pull.get', 'pull.delete', 'drift.get', 'reservation.create', 'release.create', 'release.get', 'release.apply', 'update.apply', 'release.update' ), 'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create' ), 'hosting' => array( 'site.link', 'pull.create', 'pull.get', 'pull.delete' ) );
+		$ops  = array( 'care' => array( 'site.link', 'key.create', 'key.delete', 'site.get', 'history.list' ), 'staging' => array( 'site.get', 'pull.create', 'pull.get', 'pull.delete', 'drift.get', 'reservation.create', 'release.create', 'release.get', 'release.apply', 'update.apply', 'release.update' ), 'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create' ), 'hosting' => array( 'site.link', 'pull.create', 'pull.get', 'pull.delete' ) );
 		$keys = array();
 		foreach ( $ids as $caller => $id ) {
 			$this->callers[ $caller ] = array( 'key' => $id ) + $this->pair();

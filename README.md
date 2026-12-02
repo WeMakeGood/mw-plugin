@@ -19,6 +19,12 @@ site's admin instead of running.
 2. Go to **Settings → Managed Word** and choose **Make a code**.
 3. Enter the code in your Managed Word account within an hour.
 
+## The site's history
+
+The plugin keeps a 90-day history of every change on the site: what changed (never its values), when, who made it
+(the site's own user, by login, or the person at Managed Word behind a release) and which plugin's or theme's code made
+it. Administrators see it under **Tools → Site history**, and can export it as CSV.
+
 ## Licence
 
 GPL-2.0-or-later. See `LICENSE`.

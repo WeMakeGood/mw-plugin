@@ -16,6 +16,7 @@
 
 namespace ManagedWord\Plugin\Update;
 
+use ManagedWord\Plugin\History\Journal;
 use ManagedWord\Plugin\Lease;
 use ManagedWord\Plugin\Ops;
 use ManagedWord\Plugin\Pull\Out;
@@ -31,14 +32,15 @@ use ManagedWord\Plugin\Release\Store;
 final class Updates {
 
 	public static function register( Ops $ops ): void {
-		$ops->add( 'update.apply', array( 'staging' ), static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'] ) );
+		$ops->add( 'update.apply', array( 'staging' ), static fn( array $a, array $r ): array => self::apply( (string) $a['release'], (string) $r['key'], isset( $r['by'] ) ? (string) $r['by'] : null ) );
 		Migrate::register();
 	}
 
-	public static function apply( string $id, string $key ): array {
+	/** @param ?string $by The person behind it (the request's by): its changes are theirs in the site's history. */
+	public static function apply( string $id, string $key, ?string $by = null ): array {
 		@set_time_limit( 0 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		ignore_user_abort( true ); // a caller that hangs up doesn't stop it part-way
-		return Releases::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key ): array {
+		return Releases::with( static function ( Db $db, Store $store, Rows $rows ) use ( $id, $key, $by ): array {
 			$was = Releases::mine( $store, $id, $key );
 			if ( 'update' !== ( $was['kind'] ?? 'release' ) ) {
 				throw new Refusal( 'release_state', 'This is a release: release.apply applies it.' );
@@ -88,7 +90,7 @@ final class Updates {
 				do_action( 'mw_update_leased', $id );
 				$prev = get_option( Releases::ACTIVE );
 				update_option( Releases::ACTIVE, $id, true ); // before anything changes: a stop part-way is rolled back on the next run
-				if ( ! $store->set( $id, array( 'state' => 'applying', 'holder' => $holder ), array( 'created' ) ) ) {
+				if ( ! $store->set( $id, array( 'state' => 'applying', 'holder' => $holder, 'by_person' => $by ), array( 'created' ) ) ) {
 					if ( $prev !== $id ) {
 						delete_option( Releases::ACTIVE );
 					}
@@ -99,6 +101,7 @@ final class Updates {
 				$lease->release( $holder );
 				throw $e;
 			}
+			Journal::in_release( $id ); // what WordPress writes meanwhile (the after actions) is the update's
 			( new Run( $id, $db, $store, $rows, $r, $lease, $holder ) )->apply();
 			return Releases::report( $store, (array) $store->release( $id ) );
 		} );

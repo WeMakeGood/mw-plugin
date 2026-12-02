@@ -1,0 +1,448 @@
+<?php
+namespace ManagedWord\Tests\WordPress;
+
+use ManagedWord\Plugin\Contracts;
+use ManagedWord\Plugin\History\Entry;
+use ManagedWord\Plugin\History\History;
+use ManagedWord\Plugin\History\Journal;
+use ManagedWord\Plugin\History\Screen;
+use ManagedWord\Plugin\Ids;
+use ManagedWord\Plugin\Lease;
+use ManagedWord\Plugin\Link;
+use ManagedWord\Plugin\Pull\Export;
+use ManagedWord\Plugin\Pull\PrivateDir;
+use ManagedWord\Plugin\Release\Releases;
+use ManagedWord\Plugin\Stream\Push;
+
+/**
+ * The site's history against a real WordPress: who and which code made each change, coalescing, what's left out, the
+ * plugins' own tables, code, releases through the signed route, history.list, drift.get, retention and the admin
+ * screen. What a test commits (a release, WP-CLI, a table made) is removed by hand afterwards, the history with it.
+ */
+final class HistoryTest extends \WP_UnitTestCase {
+
+	use Signing;
+
+	const PERSON = 'person_01JDX4A9R2T6Y8B3N5C7D1E0FG';
+	const PLUGIN = 'mw-test-tables';
+
+	/** @var int[] posts the test committed */
+	private array $committed = array();
+
+	public function set_up(): void {
+		$this->wipe();
+		parent::set_up();
+		Journal::reset();
+	}
+
+	public function tear_down(): void {
+		global $wpdb;
+		Journal::forget();
+		remove_all_filters( 'wp_doing_cron' );
+		remove_all_filters( 'mw_history_export_exits' );
+		$_GET     = array();
+		$_REQUEST = array();
+		parent::tear_down();
+		$c = $this->db();
+		foreach ( $this->committed as $id ) {
+			$c->query( "DELETE FROM {$wpdb->prefix}postmeta WHERE post_id = {$id}" );
+			$c->query( "DELETE FROM {$wpdb->prefix}posts WHERE ID = {$id}" );
+		}
+		$c->query( "DROP TABLE IF EXISTS {$wpdb->prefix}acme_hist" );
+		foreach ( array( 'mw_release_list', 'mw_releases', 'mw_reservations', 'mw_release_items', 'mw_release_units', 'mw_keys' ) as $t ) {
+			$c->query( "DELETE FROM {$wpdb->prefix}{$t}" );
+		}
+		$c->query( $wpdb->prepare( "DELETE FROM {$wpdb->prefix}options WHERE option_name IN (%s, %s, %s, %s) OR option_name LIKE %s OR option_name LIKE %s", Releases::ACTIVE, Lease::OPTION, 'mw_link', 'mw_link_code', 'mw\\_nonce\\_%', 'mw\\_test\\_%' ) );
+		$c->query( "DELETE u, m FROM {$wpdb->users} u LEFT JOIN {$wpdb->usermeta} m ON m.user_id = u.ID WHERE u.user_login = 'eddie'" );
+		$c->close();
+		$this->wipe();
+		exec( 'rm -rf ' . escapeshellarg( WP_CONTENT_DIR . '/plugins/' . self::PLUGIN ) );
+		$base = PrivateDir::path( false );
+		foreach ( '' === $base ? array() : ( glob( "{$base}/release-*" ) ?: array() ) as $d ) {
+			PrivateDir::remove_tree( $d );
+		}
+		wp_cache_flush();
+	}
+
+	private function db(): \mysqli {
+		$c = new \mysqli( DB_HOST, DB_USER, DB_PASSWORD, DB_NAME );
+		Export::prepare( $c );
+		return $c;
+	}
+
+	/** The history emptied, committed (outside the test's transaction). */
+	private function wipe(): void {
+		$c = $this->db();
+		$c->query( 'DELETE FROM ' . $GLOBALS['wpdb']->prefix . 'mw_journal' );
+		$c->close();
+	}
+
+	/** Every entry, oldest first, as history.list gives them. */
+	private function entries( array $filters = array() ): array {
+		[ $rows ] = History::rows( $filters, false, 0, 500 );
+		return array_map( array( History::class, 'entry' ), $rows );
+	}
+
+	/** The entries of one thing. */
+	private function of( string $entity ): array {
+		return array_values( array_filter( $this->entries(), static fn( $e ) => $e['entity'] === $entity ) );
+	}
+
+	private function editor(): \WP_User {
+		$id = self::factory()->user->create( array( 'role' => 'editor', 'user_login' => 'eddie', 'user_email' => 'eddie@example.org', 'display_name' => 'Eddie Editor' ) );
+		return get_userdata( $id );
+	}
+
+	/* ------------------------------------------------------------------------------------------ who and which code */
+
+	public function test_a_signed_in_editors_post_save_is_theirs_with_the_columns_it_changed_and_wordpress_as_its_code(): void {
+		$editor = $this->editor();
+		$post   = self::factory()->post->create( array( 'post_title' => 'Our hours' ) );
+		wp_set_current_user( $editor->ID );
+		wp_update_post( array( 'ID' => $post, 'post_title' => 'Our winter hours' ) );
+		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'person' === $e['actor_type'] ) );
+		$this->assertCount( 1, $mine, wp_json_encode( $this->of( "post:{$post}" ) ) );
+		$e = $mine[0];
+		$this->assertSame( array( 'update', "user:{$editor->ID}", 'eddie', 'wordpress' ), array( $e['action'], $e['actor'], $e['login'], $e['source'] ) );
+		$this->assertContains( 'post_title', $e['parts'] );
+		$this->assertNotContains( 'post_content', $e['parts'], 'only what changed' );
+		$this->assertStringNotContainsString( 'eddie@example.org', (string) wp_json_encode( $this->entries() ), 'never an email' );
+		$this->assertMatchesRegularExpression( '/^hist_[0-7][0-9A-HJKMNP-TV-Z]{25}$/', $e['id'] );
+		$this->assertTrue( Contracts::get()->check( 'roles/live/history.list.response', array( 'entries' => $this->entries() ) )['ok'] );
+	}
+
+	public function test_an_order_of_many_meta_writes_is_one_entry(): void {
+		$post = self::factory()->post->create();
+		wp_set_current_user( $this->editor()->ID );
+		for ( $i = 1; $i <= 500; $i++ ) {
+			update_post_meta( $post, "field_{$i}", $i );
+		}
+		wp_update_post( array( 'ID' => $post, 'post_excerpt' => 'Sold' ) );
+		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'person' === $e['actor_type'] ) );
+		$this->assertCount( 1, $mine );
+		$this->assertSame( 501, $mine[0]['count'] );
+		$this->assertCount( Entry::MAX_PARTS, $mine[0]['parts'] );
+		$this->assertSame( 'meta:field_1', $mine[0]['parts'][0] );
+		$this->assertGreaterThanOrEqual( 500 + 1 - Entry::MAX_PARTS, $mine[0]['parts_more'], 'the other fields and the post columns past fifty are counted' );
+	}
+
+	public function test_a_later_request_joins_the_entry_within_ten_minutes_and_begins_a_new_one_after(): void {
+		global $wpdb;
+		wp_set_current_user( $this->editor()->ID );
+		update_option( 'mw_test_joined', 'a' );
+		Journal::flush();
+		Journal::reset(); // a new request
+		update_option( 'mw_test_joined', 'b' );
+		Journal::flush();
+		$this->assertCount( 1, $this->of( 'option:mw_test_joined' ) );
+		$this->assertSame( 2, $this->of( 'option:mw_test_joined' )[0]['count'] );
+		$wpdb->query( $wpdb->prepare( 'UPDATE ' . Journal::table() . ' SET first_at = %s WHERE entity = %s', Entry::now( microtime( true ) - Entry::WINDOW - 1 ), 'option:mw_test_joined' ) );
+		update_option( 'mw_test_joined', 'c' );
+		$this->assertCount( 2, $this->of( 'option:mw_test_joined' ), 'past ten minutes from its first write: a new entry' );
+	}
+
+	public function test_scheduled_tasks_and_a_queue_running_a_job_are_recorded_as_such(): void {
+		add_filter( 'wp_doing_cron', '__return_true' );
+		update_option( 'mw_test_cron_wrote', 1 );
+		remove_all_filters( 'wp_doing_cron' );
+		do_action( 'action_scheduler_before_execute', 7, 'WP Cron' );
+		update_option( 'mw_test_queue_wrote', 1 );
+		do_action( 'action_scheduler_after_execute', 7, null, 'WP Cron' );
+		update_option( 'mw_test_after_queue', 1 );
+		do_action( 'action_scheduler_before_execute', 8, 'WP Cron' );
+		do_action( 'action_scheduler_failed_execution', 8, new \Exception( 'x' ), 'WP Cron' );
+		update_option( 'mw_test_after_failed', 1 );
+		$this->assertSame( 'cron', $this->of( 'option:mw_test_cron_wrote' )[0]['actor_type'] );
+		$this->assertSame( 'queue', $this->of( 'option:mw_test_queue_wrote' )[0]['actor_type'] );
+		$this->assertSame( 'visitor', $this->of( 'option:mw_test_after_queue' )[0]['actor_type'], 'after the job, the request is its own again' );
+		$this->assertSame( 'visitor', $this->of( 'option:mw_test_after_failed' )[0]['actor_type'], 'a failed job ends too' );
+	}
+
+	public function test_a_write_through_wp_cli_is_the_command_lines(): void {
+		global $wpdb;
+		$wpdb->query( 'COMMIT' );
+		exec( 'wp plugin is-active managedword 2>/dev/null', $o, $active );
+		if ( 0 !== $active ) {
+			exec( 'wp plugin activate managedword 2>&1', $o, $code );
+			$this->assertSame( 0, $code, implode( "\n", $o ) );
+		}
+		exec( 'wp option update mw_test_cli "from the command line" 2>&1', $out, $code );
+		if ( 0 !== $active ) {
+			exec( 'wp plugin deactivate managedword 2>&1' );
+		}
+		$this->assertSame( 0, $code, implode( "\n", $out ) );
+		$wpdb->query( 'COMMIT' ); // a fresh snapshot: the command's process committed its own
+		$e = $this->of( 'option:mw_test_cli' );
+		$this->assertCount( 1, $e, wp_json_encode( $this->entries() ) );
+		$this->assertSame( array( 'cli', 'insert', 'wordpress' ), array( $e[0]['actor_type'], $e[0]['action'], $e[0]['source'] ) );
+	}
+
+	/* ------------------------------------------------------------------------------------------ what's recorded, and what isn't */
+
+	public function test_a_plugins_own_table_is_recorded_as_a_whole_with_the_plugin_as_its_code(): void {
+		global $wpdb;
+		remove_filter( 'query', array( $this, '_create_temporary_tables' ) );
+		remove_filter( 'query', array( $this, '_drop_temporary_tables' ) );
+		wp_mkdir_p( WP_CONTENT_DIR . '/plugins/' . self::PLUGIN );
+		$file = WP_CONTENT_DIR . '/plugins/' . self::PLUGIN . '/' . self::PLUGIN . '.php';
+		file_put_contents( $file, "<?php\n// Plugin Name: Tables (test)\nfunction mw_test_tables_write() {\n\tglobal \$wpdb;\n\t\$wpdb->query( \"CREATE TABLE IF NOT EXISTS {\$wpdb->prefix}acme_hist ( id int NOT NULL AUTO_INCREMENT PRIMARY KEY, v varchar(20) )\" );\n\t\$wpdb->insert( \$wpdb->prefix . 'acme_hist', array( 'v' => 'secret value' ) );\n\t\$wpdb->query( \"UPDATE {\$wpdb->prefix}acme_hist SET v = 'other' WHERE id = 1\" );\n\t\$wpdb->get_results( \"SELECT * FROM {\$wpdb->prefix}acme_hist\" );\n}\n" );
+		require_once $file;
+		\mw_test_tables_write();
+		$wpdb->query( 'INSERT INTO ' . $wpdb->prefix . 'acme_hist (v) VALUES (\'from the test\')' );
+		$e = $this->of( 'table:acme_hist' );
+		$this->assertCount( 2, $e, wp_json_encode( $e ) );
+		$this->assertSame( array( 'insert', 'plugin:' . self::PLUGIN, 3 ), array( $e[0]['action'], $e[0]['source'], $e[0]['count'] ), 'made, written to and changed by the plugin: one entry (its update after an insert stays insert); its read not counted' );
+		$this->assertSame( 'wordpress', $e[1]['source'], 'the same table written by other code: an entry of its own' );
+		$this->assertStringNotContainsString( 'secret value', (string) wp_json_encode( $this->entries() ), 'never a value' );
+		$this->assertEmpty( array_filter( $this->entries(), static fn( $x ) => str_starts_with( $x['entity'], 'table:mw_' ) ), "the plugin's own tables never" );
+	}
+
+	public function test_scratch_data_and_the_plugins_own_options_are_left_out(): void {
+		$user = $this->editor();
+		set_transient( 'mw_test_t', 1 );
+		set_site_transient( 'mw_test_st', 1 );
+		wp_schedule_single_event( time() + 3600, 'mw_test_hook' );
+		update_option( 'rewrite_rules', array( 'x' => 'y' ) );
+		update_user_meta( $user->ID, 'session_tokens', array( 'x' => array() ) );
+		Link::new_code( time() );
+		update_option( 'mw_test_kept', 1 );
+		$entities = array_column( $this->entries(), 'entity' );
+		$this->assertContains( 'option:mw_test_kept', $entities );
+		foreach ( $entities as $entity ) {
+			$this->assertDoesNotMatchRegularExpression( '/^option:(_transient_|_site_transient_|cron$|rewrite_rules$|mw_link_code$)/', $entity );
+		}
+		$user_entries = $this->of( "user:{$user->ID}" );
+		$this->assertEmpty( array_filter( $user_entries, static fn( $e ) => in_array( 'meta:session_tokens', $e['parts'], true ) ) );
+	}
+
+	public function test_terms_users_comments_and_links_are_recorded(): void {
+		$post = self::factory()->post->create();
+		wp_set_current_user( $this->editor()->ID ); // what follows is theirs, apart from the post's making
+		$term = wp_insert_term( 'Winter', 'category' );
+		wp_set_object_terms( $post, array( (int) $term['term_id'] ), 'category' );
+		wp_set_object_terms( $post, array( (int) $term['term_id'] ), 'category' ); // the same again: no change
+		update_term_meta( (int) $term['term_id'], 'colour', 'blue' );
+		$user = self::factory()->user->create();
+		wp_update_user( array( 'ID' => $user, 'display_name' => 'Someone Else' ) );
+		$comment = self::factory()->comment->create( array( 'comment_post_ID' => $post ) );
+		wp_set_comment_status( $comment, 'hold' );
+		$link = wp_insert_link( array( 'link_url' => 'https://example.org', 'link_name' => 'Example' ) );
+		$theirs = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'person' === $e['actor_type'] ) );
+		$this->assertSame( array( 'terms:category' ), $theirs[0]['parts'] ?? array(), wp_json_encode( $this->of( "post:{$post}" ) ) );
+		$this->assertSame( 2, $theirs[0]['count'], 'its category set (the old one removed, the new one added); set to the same again is no change' );
+		$this->assertSame( array( 'insert' ), array_column( $this->of( "term:{$term['term_id']}" ), 'action' ) );
+		$this->assertContains( 'meta:colour', $this->of( "term:{$term['term_id']}" )[0]['parts'] );
+		$this->assertContains( 'display_name', $this->of( "user:{$user}" )[0]['parts'] );
+		$this->assertContains( 'comment_approved', $this->of( "comment:{$comment}" )[0]['parts'] );
+		$this->assertSame( 'insert', $this->of( "link:{$link}" )[0]['action'] );
+	}
+
+	public function test_plugins_activated_and_deactivated_and_the_theme_switched_are_recorded(): void {
+		$was = get_stylesheet();
+		activate_plugin( 'hello.php' );
+		deactivate_plugins( 'hello.php' );
+		$to = 'twentytwentyfour' === $was ? 'twentytwentyfive' : 'twentytwentyfour';
+		switch_theme( $to );
+		$this->assertSame( array( 'activate', 'deactivate' ), array_column( $this->of( 'plugin:hello' ), 'action' ), 'activated, then deactivated: each its own entry' );
+		$this->assertSame( 'activate', $this->of( "theme:{$to}" )[0]['action'] );
+		$this->assertSame( 'deactivate', $this->of( "theme:{$was}" )[0]['action'] );
+		switch_theme( $was );
+	}
+
+	/* ------------------------------------------------------------------------------------------ through Managed Word */
+
+	public function test_a_release_applied_through_the_signed_route_records_its_rows_with_its_id_and_the_person_behind_it(): void {
+		global $wpdb;
+		$post              = (int) wp_insert_post( array( 'post_title' => 'Our hours', 'post_status' => 'publish' ) );
+		$this->committed[] = $post;
+		$this->link();
+		$wpdb->query( 'COMMIT' );
+		$row  = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
+		$id   = Ids::make( 'rel' );
+		$this->release( $id, array( 'rows' => array( array( 'n' => 1, 'table' => 'posts', 'key' => (string) $post, 'op' => 'update', 'expect' => $row['fingerprint'], 'values' => array( 'post_title' => 'Our winter hours' ) ) ) ) );
+		$wpdb->query( 'COMMIT' );
+		$r    = $this->send( 'release.apply', array( 'release' => $id ), $this->callers['staging']['key'], $this->callers['staging']['secret'], null, null, null, self::PERSON );
+		$got  = json_decode( (string) wp_json_encode( $r->get_data() ), true );
+		$this->assertSame( 'applied', $got['result']['state'] ?? null, wp_json_encode( $got ) );
+		$e = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $x ) => 'plugin:managedword' === $x['source'] ) );
+		$this->assertCount( 1, $e, wp_json_encode( $this->of( "post:{$post}" ) ) );
+		$this->assertSame( array( 'person', self::PERSON, $id, 'update', array( 'post_title' ) ), array( $e[0]['actor_type'], $e[0]['actor'], $e[0]['release'], $e[0]['action'], $e[0]['parts'] ) );
+		$drift = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ) ) ) )['rows'][0];
+		$this->assertSame( $e[0]['id'], $drift['history']['id'] ?? null, "drift.get gives the row's latest entry: the release's" );
+		$this->assertSame( $id, $this->entries( array( 'release' => $id ) )[0]['release'] );
+	}
+
+	/** Calls an operation as Staging; returns its result, checked against its contract. */
+	private function staging( string $op, array $args ): array {
+		$GLOBALS['wpdb']->query( 'COMMIT' );
+		$r    = $this->send( $op, $args, $this->callers['staging']['key'], $this->callers['staging']['secret'] );
+		$json = (string) wp_json_encode( $r->get_data() );
+		$this->assertSame( 200, $r->get_status(), "{$op}: {$json}" );
+		$check = Contracts::get()->check( "roles/live/{$op}.response", json_decode( $json )->result );
+		$this->assertTrue( $check['ok'], $check['errors'] . ' ' . $json );
+		return json_decode( $json, true )['result'];
+	}
+
+	/** A release made and its manifest pushed (a manifest of rows only: no files). */
+	private function release( string $id, array $manifest ): void {
+		$bytes = (string) wp_json_encode( $manifest, JSON_UNESCAPED_SLASHES );
+		$made  = $this->staging( 'release.create', array( 'release' => $id, 'summary' => array( 'size' => strlen( $bytes ), 'sha256' => hash( 'sha256', $bytes ), 'rows' => count( $manifest['rows'] ), 'files' => 0, 'code' => 0 ) ) );
+		$body  = Push::MAGIC . wp_json_encode( array( 'push' => array( 'release' => $id ) ) ) . "\n"
+			. wp_json_encode( array( 'part' => array( 'n' => 0, 'offset' => 0, 'length' => strlen( $bytes ) ) ) ) . "\n" . $bytes
+			. wp_json_encode( array( 'sum' => array( 'crc32' => hash( 'crc32b', $bytes ) ) ) ) . "\n{\"end\":{}}\n";
+		$status = 0;
+		$GLOBALS['wpdb']->query( 'COMMIT' ); // the push reads the release through wpdb, as stream.php does
+		( new Push( static function ( int $s ) use ( &$status ): void {
+			$status = $s;
+		}, static function ( string $b ): void {} ) )->serve( $body, $made['token'] );
+		$this->assertSame( 200, $status );
+		$got = $this->staging( 'release.get', array( 'release' => $id ) );
+		$this->assertSame( 'created', $got['state'], wp_json_encode( $got ) );
+	}
+
+	public function test_drift_gives_each_row_the_latest_entry_that_touched_it(): void {
+		global $wpdb;
+		$this->link();
+		$post              = (int) wp_insert_post( array( 'post_title' => 'Prices', 'post_status' => 'publish' ) ); // a visitor's, here
+		$this->committed[] = $post;
+		$editor            = $this->editor();
+		wp_set_current_user( $editor->ID );
+		$meta = (int) add_post_meta( $post, '_price', '12.00' );
+		update_post_meta( $post, '_edit_lock', time() . ':' . $editor->ID );
+		wp_set_current_user( 0 );
+		Journal::flush();
+		$rows = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'posts', 'key' => (string) $post ), array( 'table' => 'postmeta', 'key' => (string) $meta ), array( 'table' => 'posts', 'key' => '999999999' ) ) ) )['rows'];
+		$this->assertSame( array( 'visitor', 'insert' ), array( $rows[0]['history']['actor_type'], $rows[0]['history']['action'] ), "the post's own columns were last written when it was made: the editor wrote only its meta" );
+		$this->assertSame( array( 'person', 'eddie' ), array( $rows[1]['history']['actor_type'], $rows[1]['history']['login'] ), "the meta row: the editor's" );
+		$this->assertArrayNotHasKey( 'history', $rows[2], 'nothing in the history touched it' );
+	}
+
+	/* ------------------------------------------------------------------------------------------ history.list */
+
+	public function test_history_list_filters_and_pages_stably_while_the_history_grows(): void {
+		$this->link();
+		for ( $i = 1; $i <= 7; $i++ ) {
+			update_option( "mw_test_page_{$i}", $i );
+		}
+		$editor = $this->editor();
+		wp_set_current_user( $editor->ID );
+		$post = self::factory()->post->create();
+		wp_set_current_user( 0 );
+		Journal::flush();
+		$all  = array_column( $this->entries(), 'id' );
+		$seen = array();
+		$args = array( 'limit' => 2 );
+		$page = 0;
+		do {
+			[ $status, $r ] = $this->call( 'care', 'history.list', $args );
+			$this->assertSame( 200, $status, wp_json_encode( $r ) );
+			$this->assertTrue( Contracts::get()->check( 'roles/live/history.list.response', json_decode( (string) wp_json_encode( $r['result'] ) ) )['ok'] );
+			foreach ( $r['result']['entries'] as $e ) {
+				$seen[] = $e['id'];
+			}
+			// Meanwhile: a new entry, and one already read written to again.
+			update_option( 'mw_test_page_new_' . ( ++$page ), 1 );
+			update_option( 'mw_test_page_1', 100 + $page );
+			Journal::flush();
+			$args = array( 'limit' => 2, 'after' => $r['result']['next'] ?? '' );
+		} while ( isset( $r['result']['next'] ) );
+		$this->assertSame( array_reverse( $all ), array_slice( $seen, 0, count( $all ) ), 'every entry once, newest first, none missed or repeated' );
+		$this->assertSame( count( array_unique( $seen ) ), count( $seen ) );
+		$by_kind = $this->call( 'care', 'history.list', array( 'kind' => 'post' ) )[1]['result']['entries'];
+		$this->assertSame( array( 'post' ), array_values( array_unique( array_map( static fn( $e ) => explode( ':', $e['entity'] )[0], $by_kind ) ) ) );
+		$people = $this->call( 'care', 'history.list', array( 'actor_type' => 'person' ) )[1]['result']['entries'];
+		$this->assertNotEmpty( $people );
+		$this->assertSame( array( 'eddie' ), array_values( array_unique( array_column( $people, 'login' ) ) ) );
+		$one = $this->call( 'care', 'history.list', array( 'entity' => 'option:mw_test_page_3', 'order' => 'oldest' ) )[1]['result']['entries'];
+		$this->assertSame( array( 'option:mw_test_page_3' ), array_column( $one, 'entity' ) );
+		$this->assertSame( array(), $this->call( 'care', 'history.list', array( 'since' => gmdate( 'c', time() + 3600 ) ) )[1]['result']['entries'] );
+		$this->assertSame( array(), $this->call( 'care', 'history.list', array( 'until' => '2001-01-01T00:00:00Z' ) )[1]['result']['entries'] );
+		$this->assertCount( count( $this->entries() ), $this->call( 'care', 'history.list', array( 'since' => gmdate( 'c', time() - 60 ), 'limit' => 500 ) )[1]['result']['entries'] );
+		$this->assertSame( array(), $this->call( 'care', 'history.list', array( 'source' => 'plugin:nothing' ) )[1]['result']['entries'] );
+		[ $status ] = $this->call( 'staging', 'history.list', array() );
+		$this->assertSame( 403, $status, 'care only' );
+	}
+
+	/* ------------------------------------------------------------------------------------------ retention */
+
+	public function test_entries_older_than_90_days_go_and_past_the_cap_the_oldest_go_and_that_is_recorded(): void {
+		global $wpdb;
+		$old = Entry::now( microtime( true ) - 91 * DAY_IN_SECONDS );
+		foreach ( array( 'option:old_a', 'option:old_b' ) as $entity ) {
+			$wpdb->insert( Journal::table(), array( 'entry' => Ids::make( 'hist' ), 'first_at' => $old, 'at' => $old, 'kind' => 'option', 'entity' => $entity, 'parts' => '[]', 'action' => 'update', 'actor_type' => 'cron', 'source' => 'wordpress' ) );
+		}
+		for ( $i = 1; $i <= 5; $i++ ) {
+			update_option( "mw_test_keep_{$i}", 1 );
+		}
+		Journal::flush();
+		$this->assertSame( 2, History::prune() );
+		$this->assertSame( array( 'option:mw_test_keep_1', 'option:mw_test_keep_2', 'option:mw_test_keep_3', 'option:mw_test_keep_4', 'option:mw_test_keep_5' ), array_values( array_filter( array_column( $this->entries(), 'entity' ), static fn( $e ) => str_starts_with( $e, 'option:mw_test_keep_' ) || str_starts_with( $e, 'option:old_' ) ) ) );
+		$this->assertSame( 0, History::prune() );
+		$before = count( $this->entries() );
+		$this->assertSame( $before - 3, History::prune( null, 3 ) );
+		$left = $this->entries();
+		$this->assertCount( 4, $left, 'three kept, and the pruning recorded' );
+		$this->assertSame( array( 'history', 'delete', $before - 3 ), array( $left[3]['entity'], $left[3]['action'], $left[3]['count'] ) );
+	}
+
+	/* ------------------------------------------------------------------------------------------ the admin screen */
+
+	public function test_the_screen_shows_the_history_to_an_administrator_and_exports_it(): void {
+		$admin = self::factory()->user->create( array( 'role' => 'administrator', 'user_login' => 'ada', 'user_email' => 'ada@example.org', 'display_name' => 'Ada Admin' ) );
+		wp_set_current_user( $admin );
+		update_option( 'blogdescription', 'Fresh' );
+		update_option( 'mw_test_formula', '=1' );
+		Journal::flush();
+		ob_start();
+		Screen::page();
+		$html = (string) ob_get_clean();
+		$this->assertStringContainsString( 'option:blogdescription', $html );
+		$this->assertStringContainsString( 'Ada Admin (ada)', $html );
+		$this->assertStringNotContainsString( 'ada@example.org', $html );
+		$_GET = array( 'who' => 'person', 'kind' => 'option' );
+		ob_start();
+		Screen::page();
+		$filtered = (string) ob_get_clean();
+		$this->assertStringContainsString( 'option:blogdescription', $filtered );
+		$this->assertStringNotContainsString( "user:{$admin}<", $filtered );
+
+		$_GET      = array( 'kind' => 'option', 'action' => Screen::EXPORT, '_wpnonce' => wp_create_nonce( Screen::EXPORT ) );
+		$_REQUEST  = $_GET;
+		add_filter( 'mw_history_export_exits', '__return_false' );
+		ob_start();
+		Screen::export_request();
+		$csv  = (string) ob_get_clean();
+		$rows = array_map( static fn( $l ) => str_getcsv( $l, ',', '"', '' ), array_filter( explode( "\n", $csv ) ) );
+		$this->assertSame( Screen::CSV, $rows[0] );
+		$entities = array_column( array_slice( $rows, 1 ), 4 );
+		$this->assertContains( 'option:blogdescription', $entities );
+		$this->assertSame( array( 'option' ), array_values( array_unique( array_map( static fn( $e ) => explode( ':', $e )[0], $entities ) ) ), 'as filtered' );
+		$this->assertStringNotContainsString( 'ada@example.org', $csv );
+		$this->assertSame( "'=1", Screen::cell( '=1' ), 'a cell a spreadsheet would take as a formula is quoted' );
+	}
+
+	public function test_the_screen_and_its_export_are_refused_to_an_editor(): void {
+		wp_set_current_user( $this->editor()->ID );
+		try {
+			ob_start();
+			Screen::page();
+			$this->fail( 'shown to an editor' );
+		} catch ( \WPDieException $e ) {
+			$this->assertStringContainsString( 'not allowed', $e->getMessage() );
+		} finally {
+			ob_end_clean();
+		}
+		$_GET     = array( '_wpnonce' => wp_create_nonce( Screen::EXPORT ) );
+		$_REQUEST = $_GET;
+		$this->expectException( \WPDieException::class );
+		Screen::export_request();
+	}
+
+	public function test_the_export_needs_its_nonce(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		$_GET     = array( '_wpnonce' => 'nope' );
+		$_REQUEST = $_GET;
+		$this->expectException( \WPDieException::class );
+		Screen::export_request();
+	}
+}

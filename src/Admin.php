@@ -43,6 +43,7 @@ final class Admin {
 		if ( null !== $code ) {
 			echo '<p style="font-size:2em;font-family:monospace;letter-spacing:.1em">' . esc_html( $code ) . '</p><p>This code works once, for an hour.</p>';
 		}
+		echo '<p>Every change on this site in the last 90 days, and who made it: <a href="' . esc_url( History\Screen::url() ) . '">Tools → Site history</a>.</p>';
 		echo '<form method="post">';
 		wp_nonce_field( 'mw_new_code' );
 		echo '<p><button class="button button-primary" name="mw_new_code" value="1">Make a code</button></p></form></div>';

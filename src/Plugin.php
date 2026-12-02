@@ -24,6 +24,7 @@ final class Plugin {
 		Pull\Pull::register( $ops );
 		Release\Releases::register( $ops );
 		Update\Updates::register( $ops );
+		History\History::register( $ops );
 		Changes::register();
 		Admin::register();
 		add_action( 'rest_api_init', array( Request\Router::class, 'routes' ) );

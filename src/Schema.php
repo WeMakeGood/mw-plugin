@@ -8,14 +8,16 @@
  * - {prefix}mw_release_list, {prefix}mw_releases, {prefix}mw_reservations: releases, one row each; their changes, one
  *   row per change; and the IDs set aside for them (Release\Store). InnoDB, always: a release's plan and its rows are
  *   written in one transaction. An update is a release of kind update: its items and checks, how far it got (step),
- *   its pass's SHA-256 while it's in maintenance, its outcome and its checks' answers are kept on its row.
+ *   its pass's SHA-256 while it's in maintenance, its outcome and its checks' answers are kept on its row; and the
+ *   person behind a release or an update (by_person, from the request that applied it);
+ * - {prefix}mw_journal: the site's history (History\Journal), one row per entry.
  */
 
 namespace ManagedWord\Plugin;
 
 final class Schema {
 
-	const VERSION = 15;
+	const VERSION = 16;
 	const OPTION  = 'mw_schema';
 
 	/** Why the last upgrade didn't take, shown on the plugin's admin page; absent when the tables are as they should be. */
@@ -32,7 +34,7 @@ final class Schema {
 			'indexes' => array( 'PRIMARY' => true, 'created' => false, 'request' => true ),
 		),
 		'release_list' => array(
-			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names' ),
+			'columns' => array( 'release_id', 'owner_key', 'state', 'manifest', 'manifest_hash', 'units', 'token_hash', 'created', 'finished', 'why', 'code', 'refusals', 'holder', 'read_token_hash', 'read_token_until', 'summary', 'checked', 'after_actions', 'kind', 'items', 'step', 'pass_hash', 'outcome', 'checks', 'resolution', 'restored_names', 'by_person' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
 		),
 		'releases' => array(
@@ -50,6 +52,10 @@ final class Schema {
 		'reservations' => array(
 			'columns' => array( 'release_id', 'tbl', 'start_id', 'count_ids', 'owner_key', 'created' ),
 			'indexes' => array( 'PRIMARY' => true, 'created' => false ),
+		),
+		'journal' => array(
+			'columns' => array( 'id', 'entry', 'first_at', 'at', 'kind', 'entity', 'parts', 'parts_more', 'count', 'action', 'actor_type', 'actor', 'login', 'source', 'release_id' ),
+			'indexes' => array( 'PRIMARY' => true, 'entry' => true, 'first_at' => false, 'entity' => false, 'kind' => false, 'release_id' => false ),
 		),
 	);
 
@@ -157,6 +163,7 @@ final class Schema {
   checks text NULL,
   resolution text NULL,
   restored_names longtext NULL,
+  by_person varchar(40) NULL,
   PRIMARY KEY  (release_id),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );
@@ -201,6 +208,29 @@ final class Schema {
   PRIMARY KEY  (release_id,tbl),
   KEY created (created)
 ) ENGINE=InnoDB {$charset};" );
+		dbDelta( 'CREATE TABLE ' . self::table( 'journal' ) . " (
+  id bigint unsigned NOT NULL AUTO_INCREMENT,
+  entry varchar(40) NOT NULL,
+  first_at datetime(6) NOT NULL,
+  at datetime(6) NOT NULL,
+  kind varchar(20) NOT NULL,
+  entity varchar(191) NOT NULL,
+  parts text NOT NULL,
+  parts_more int unsigned NOT NULL DEFAULT 0,
+  count int unsigned NOT NULL DEFAULT 1,
+  action varchar(12) NOT NULL,
+  actor_type varchar(8) NOT NULL,
+  actor varchar(64) NOT NULL DEFAULT '',
+  login varchar(60) NOT NULL DEFAULT '',
+  source varchar(191) NOT NULL DEFAULT '',
+  release_id varchar(40) NOT NULL DEFAULT '',
+  PRIMARY KEY  (id),
+  UNIQUE KEY entry (entry),
+  KEY first_at (first_at),
+  KEY entity (entity,id),
+  KEY kind (kind,id),
+  KEY release_id (release_id,id)
+) {$charset};" );
 		// dbDelta changes a column's type, never its collation: a request key compares exactly (abc and ABC are two keys).
 		$col = $wpdb->get_row( $wpdb->prepare( 'SHOW FULL COLUMNS FROM `' . self::pulls() . '` LIKE %s', 'request_key' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL
 		if ( is_array( $col ) && 'ascii_bin' !== $col['Collation'] ) {
