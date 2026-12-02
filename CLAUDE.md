@@ -84,6 +84,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   A known limit: a release's entries are stamped at the end of the second it finished (`.999999`) and drift.get ranks
   by `at`, so a live write made after the release's rows committed but within that same second ranks below the
   release, and drift.get reports the release as the row's latest.
+  Another: drift.get reads a row's history on the history's own connection, outside the snapshot the row was read in,
+  so a write committed between the two can appear in the history but not in the row (it errs toward a newer actor).
+  A name that isn't valid UTF-8 (possible only on a latin1 site) is stored and found, but can't be used as a
+  `history.list` filter, since JSON carries it as `?`.
   `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
   (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin;
   `tests/Measure/history-release.php` records a large release under a 128M limit (the suite runs it at 63,360 changes).
