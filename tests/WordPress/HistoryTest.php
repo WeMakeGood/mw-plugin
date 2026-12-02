@@ -273,8 +273,8 @@ final class HistoryTest extends \WP_UnitTestCase {
 			update_option( "mw_test_many_{$i}", 1 );
 		}
 		$this->assertSame( Journal::CAP, Journal::held() );
-		$dropped = $this->entries( array( 'entity' => 'history' ) );
-		$this->assertSame( array( array( 'dropped' ), 25 ), array( $dropped[0]['parts'] ?? null, $dropped[0]['count'] ?? null ), wp_json_encode( $dropped ) );
+		$dropped = $this->entries( array( 'entity' => 'table:options' ) );
+		$this->assertSame( array( array( 'dropped' ), 25 ), array( $dropped[0]['parts'] ?? null, $dropped[0]['count'] ?? null ), 'a marker on the table written past the cap: ' . wp_json_encode( $dropped ) );
 	}
 
 	public function test_automatic_writes_are_upserted_into_their_window_with_their_first_parts(): void {
@@ -288,7 +288,7 @@ final class HistoryTest extends \WP_UnitTestCase {
 		update_post_meta( $post, 'size', 'large' );
 		$mine = array_values( array_filter( $this->of( "post:{$post}" ), static fn( $e ) => 'visitor' === $e['actor_type'] && 'update' === $e['action'] ) );
 		$this->assertCount( 1, $mine, wp_json_encode( $this->of( "post:{$post}" ) ) );
-		$this->assertSame( array( array( 'meta:colour' ), 2 ), array( $mine[0]['parts'], $mine[0]['count'] ), 'joined by one statement: counted, its parts the first writer\'s' );
+		$this->assertSame( array( array( 'meta:colour' ), 2, 1 ), array( $mine[0]['parts'], $mine[0]['count'], $mine[0]['parts_more'] ?? 0 ), 'joined by one statement: counted, its parts the first writer\'s, the other writer\'s counted' );
 	}
 
 	public function test_an_automatic_entry_written_late_keeps_the_earliest_first_write(): void {

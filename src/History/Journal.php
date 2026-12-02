@@ -45,7 +45,8 @@ final class Journal {
 	private static array $buffer = array();
 
 	/** Writes this request couldn't hold (CAP), counted. */
-	private static int $dropped = 0;
+	/** @var array<string, int> writes this request couldn't hold (CAP), counted by the table they went to */
+	private static array $dropped = array();
 
 	/** While the history writes itself, nothing it does is recorded. */
 	private static bool $writing = false;
@@ -301,7 +302,8 @@ final class Journal {
 			return;
 		}
 		if ( count( self::$buffer ) >= self::CAP ) {
-			++self::$dropped; // memory is bounded: what can't be held is counted
+			$table                   = self::table_of( $entity );
+			self::$dropped[ $table ] = ( self::$dropped[ $table ] ?? 0 ) + 1; // memory is bounded: what can't be held is counted
 			return;
 		}
 		if ( isset( self::$buffer[ $key ] ) ) {
@@ -321,7 +323,7 @@ final class Journal {
 	 * Word's are joined exactly to the entry they continue (join()), found by one lookup for all of them.
 	 */
 	public static function flush(): void {
-		if ( self::$writing || ( ! self::$buffer && 0 === self::$dropped ) ) {
+		if ( self::$writing || ( ! self::$buffer && ! self::$dropped ) ) {
 			return;
 		}
 		if ( self::$profiling ) {
@@ -342,7 +344,7 @@ final class Journal {
 			$buffer        = self::$buffer;
 			$dropped       = self::$dropped;
 			self::$buffer  = array();
-			self::$dropped = 0;
+			self::$dropped = array();
 			$entries       = array();
 			foreach ( $buffer as $e ) {
 				if ( -1 !== $e['uid'] ) {
@@ -355,11 +357,14 @@ final class Journal {
 					$entries[ isset( $entries[ $key ] ) ? $key . "\0" . count( $entries ) : $key ] = $e;
 				}
 			}
-			if ( $dropped > 0 ) {
+			if ( $dropped ) {
+				// A marker for each table written past the cap: something changed there, no one knows which rows.
 				[ $type, $uid, $actor, $release ] = self::facts();
 				[ $type, $actor, $login ]         = self::resolve( $type, $uid, $actor );
 				$now                              = Entry::now();
-				$entries[]                        = array( 'entity' => 'history', 'action' => 'update', 'parts' => array( 'dropped' ), 'more' => 0, 'count' => $dropped, 'first_at' => $now, 'at' => $now, 'actor_type' => $type, 'actor' => $actor, 'login' => $login, 'source' => 'plugin:managedword', 'release' => $release );
+				foreach ( $dropped as $table => $n ) {
+					$entries[] = array( 'entity' => '' === $table ? 'history' : Entity::fit( "table:{$table}" ), 'action' => 'update', 'parts' => array( 'dropped' ), 'more' => 0, 'count' => $n, 'first_at' => $now, 'at' => $now, 'actor_type' => $type, 'actor' => $actor, 'login' => $login, 'source' => 'plugin:managedword', 'release' => $release );
+				}
 			}
 			[ $db, $own ] = self::writer();
 			$exact = array();
@@ -496,7 +501,8 @@ final class Journal {
 	/**
 	 * Automatic actors' entries: each upserted into the entry of its fixed ten-minute window, by one atomic statement
 	 * (a batch of them a statement): its count added, its latest write moved on, its action merged; its parts are the
-	 * first writer's (later parts in the same window aren't added: approximate, for automatic writes only).
+	 * first writer's (later parts in the same window aren't added, only counted in parts_more, and cols is 1 if any
+	 * writer wrote a column: approximate, never under-reported, for automatic writes only).
 	 */
 	private static function upsert( Db $db, array $entries ): void {
 		$t     = self::table();
@@ -511,7 +517,10 @@ final class Journal {
 				$rows[] = self::values( $db, $e, (string) $key );
 			}
 			$db->q( "INSERT INTO `{$t}` (" . self::COLUMNS . ') VALUES ' . implode( ',', $rows )
-				. " ON DUPLICATE KEY UPDATE first_at = LEAST(first_at, VALUES(first_at)), `at` = GREATEST(`at`, VALUES(`at`)), count = count + VALUES(count), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))" );
+				. ' ON DUPLICATE KEY UPDATE first_at = LEAST(first_at, VALUES(first_at)), `at` = GREATEST(`at`, VALUES(`at`)), count = count + VALUES(count),'
+				// Parts other than the first writer's aren't kept, but counted (each of a set that differs, perhaps again).
+				. " parts_more = parts_more + IF(VALUES(parts) = parts, 0, VALUES(parts_more) + IF(VALUES(parts) = '[]', 0, (LENGTH(VALUES(parts)) - LENGTH(REPLACE(VALUES(parts), '\",\"', ''))) DIV 3 + 1)),"
+				. " cols = GREATEST(cols, VALUES(cols)), action = IF(VALUES(action) = 'update' AND action = 'insert', 'insert', VALUES(action))" );
 		}
 	}
 
@@ -656,7 +665,16 @@ final class Journal {
 	/** This request's entries not yet written, dropped (tests; a request whose changes were all rolled back). */
 	public static function forget(): void {
 		self::$buffer  = array();
-		self::$dropped = 0;
+		self::$dropped = array();
+	}
+
+	/** The table a thing's writes go to (without the prefix), or '' when it isn't one (code, files, WordPress itself). */
+	private static function table_of( string $entity ): string {
+		$kind = Entity::kind( $entity );
+		if ( 'table' === $kind ) {
+			return substr( $entity, 6 );
+		}
+		return array( 'post' => 'posts', 'user' => 'users', 'term' => 'terms', 'comment' => 'comments', 'link' => 'links', 'option' => 'options' )[ $kind ] ?? '';
 	}
 
 	/** Forgets what was found about the request (tests: one process plays several requests). */
