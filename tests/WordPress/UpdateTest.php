@@ -460,6 +460,51 @@ final class UpdateTest extends \WP_UnitTestCase {
 		$this->assert_ended( $id );
 	}
 
+	public function test_a_rollback_runs_once_and_ends_maintenance_only_after_its_record(): void {
+		$id    = $this->plugin_update( 3 );
+		$times = 0;
+		$on    = null;
+		add_action( 'mw_update_rolling_back', static function () use ( &$times ): void {
+			++$times;
+		} );
+		add_action( 'mw_update_rolled_back', static function () use ( &$on ): void {
+			clearstatcache();
+			$on = is_file( Maintenance::path() );
+			throw new \RuntimeException( 'The test: something fails once the rollback is recorded.' );
+		} );
+		$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		$this->assertSame( 1, $times, 'rolled back once' );
+		$this->assertTrue( $on, 'still in maintenance when its outcome was recorded' );
+		$this->assertSame( array( 'failed', 'check_failed', 'rolled_back' ), array( $got['state'], $got['code'], $got['outcome'] ?? null ), wp_json_encode( $got ) );
+		$this->assert_ended( $id );
+	}
+
+	public function test_a_rollback_whose_record_cant_be_written_is_left_in_maintenance_for_recovery(): void {
+		$before = $this->tables();
+		$code   = OwnCode::hash( $this->folder )['hash'];
+		$id     = $this->plugin_update( 3 );
+		$times  = 0;
+		add_action( 'mw_update_rolling_back', static function () use ( &$times ): void {
+			++$times;
+		} );
+		add_action( 'mw_update_rollback_recording', static function (): void {
+			throw new \RuntimeException( 'The test: the record can\'t be written.' );
+		} );
+		$got = $this->ok( 'update.apply', array( 'release' => $id ) );
+		remove_all_actions( 'mw_update_rollback_recording' );
+		$this->assertSame( 1, $times, 'never rolled back a second time' );
+		$this->assertSame( 'applying', $got['state'], wp_json_encode( $got ) );
+		clearstatcache();
+		$this->assertFileExists( Maintenance::path(), 'still in maintenance, for Recovery' );
+		$this->assertSame( $code, OwnCode::hash( $this->folder )['hash'], 'its code was put back all the same' );
+		$held = Lease::wordpress()->held( time() );
+		Lease::wordpress()->take( $held['holder'], 'update.apply', 1, time() - 100 );
+		$this->assertSame( 'reversed', Recovery::run() );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables() );
+		$this->assert_ended( $id );
+	}
+
 	public function test_an_update_whose_migration_fails_is_rolled_back(): void {
 		$before = $this->tables();
 		$code   = OwnCode::hash( $this->folder )['hash'];

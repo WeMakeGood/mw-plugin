@@ -208,6 +208,9 @@ final class Run {
 			$this->maintenance->off();
 			do_action( 'mw_update_applied', $this->id );
 		} catch ( \Throwable $e ) {
+			if ( $this->rolling ) {
+				return; // a rollback that has begun is never begun again: it recorded how it ended, or left it to Recovery
+			}
 			if ( $this->applied ) {
 				try {
 					$this->maintenance->off(); // ended anyway, or by WordPress's ten minutes and the sweep: nothing names it now
@@ -279,11 +282,6 @@ final class Run {
 			}
 			$this->apply->tick( true );
 			After::run( Releases::after_actions( $this->r ) );
-			try {
-				$this->maintenance->off();
-			} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
-				// left to WordPress's ten minutes and the sweep: the update is no longer active once it's recorded
-			}
 		} catch ( \Throwable $e ) {
 			if ( 'lease_lost' !== Failure::code( $e ) ) {
 				Changes::raise();
@@ -296,19 +294,34 @@ final class Run {
 		$what  = $swapped ? "{$why} The update was rolled back: its code swapped back and the database restored from the restore point.{$still}" : "Nothing was changed: {$why}";
 		$state = $recovery ? ( $n['changed_since'] ? 'partly_reversed' : 'reversed' ) : 'failed';
 		$done  = array_filter( array( 'checks' => $checks, 'rollback_checks' => $again['checks'] ?? null, 'failed_check' => $failed ), static fn( $v ) => null !== $v );
-		$ok    = Releases::finish( $this->store, $this->id, $from, array(
-			'state'     => $state,
-			'code'      => $code,
-			'why'       => substr( $what, 0, 900 ),
-			'pass_hash' => null,
-			'checks'    => $done ? Out::json( $done ) : null,
-		) + ( $swapped ? array( 'outcome' => 'rolled_back' ) : array() ), $this->holder );
-		if ( ! $ok ) {
-			return '';
+		// Its outcome recorded (as this process's only) while maintenance is still on; then maintenance off.
+		try {
+			do_action( 'mw_update_rollback_recording', $this->id );
+			$ok = Releases::finish( $this->store, $this->id, $from, array(
+				'state'     => $state,
+				'code'      => $code,
+				'why'       => substr( $what, 0, 900 ),
+				'pass_hash' => null,
+				'checks'    => $done ? Out::json( $done ) : null,
+			) + ( $swapped ? array( 'outcome' => 'rolled_back' ) : array() ), $this->holder );
+		} catch ( \Throwable $e ) {
+			return ''; // not recorded: still active, and in maintenance, for Recovery to finish (rolling back again does no harm)
 		}
-		$this->point->remove();
-		PrivateDir::remove_tree( "{$this->dir}/in" );
-		Releases::done( $this->lease, $this->holder, $this->id );
+		if ( ! $ok ) {
+			return ''; // another process has the update now: it's that one's to finish
+		}
+		try {
+			$this->point->remove();
+			PrivateDir::remove_tree( "{$this->dir}/in" );
+			Releases::done( $this->lease, $this->holder, $this->id );
+			do_action( 'mw_update_rolled_back', $this->id );
+		} finally {
+			try {
+				$this->maintenance->off();
+			} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement
+				// left to WordPress's ten minutes and the sweep: nothing names the update as running any more
+			}
+		}
 		return $state;
 	}
 }
