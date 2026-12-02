@@ -11,5 +11,8 @@
 	"manifest": {
 		"complete": true,
 		"checked": true
-	}
+	},
+	"passed_over": [
+		"uploads:staging-copy/"
+	]
 }

@@ -7,8 +7,8 @@
  * A path that isn't valid UTF-8 (a file name in another encoding) is carried as {"base64": the path's bytes}.
  *
  * What's left out is the caller's to say, as glob patterns on a root (leave_out_files). The plugin itself leaves out
- * only its own private folder (and any folder named as one, wherever it is), a folder holding another WordPress or on
- * another device than its root (not_walked, each named in the manifest: apart()), symbolic links (a link can point anywhere
+ * only its own private folder (and any folder named as one, wherever it is), a folder holding another WordPress or that
+ * is a mount point (not_walked, each named in the manifest: apart(); never WordPress's own folders), symbolic links (a link can point anywhere
  * on the server, and is never followed), sockets, pipes and devices, and a root inside another (walked as itself). A
  * file or folder it can't read, or that goes away while it's read, is left out too; what can't be read is counted as
  * unreadable, and a folder with something unreadable in it is never listed as empty.
@@ -55,9 +55,10 @@ final class FileList {
 		$out        = array();
 		$unreadable = array();
 		$not_walked = array();
+		$own        = self::own_folders( $walk );
 		foreach ( $walk as $role => $w ) {
 			$mine = array_filter( $patterns, static fn( $p ) => '*' === $p['root'] || $role === $p['root'] );
-			[ $entries, $size, $why ] = self::root( $role, $w['path'], $w['skip'], $mine, $private, $skipped, $matched, $tick, $not_walked );
+			[ $entries, $size, $why ] = self::root( $role, $w['path'], $w['skip'], $mine, $private, $skipped, $matched, $tick, $not_walked, $own );
 			if ( null !== $why ) {
 				$unreadable[ $role ] = $why;
 			}
@@ -87,7 +88,7 @@ final class FileList {
 	 *
 	 * @return array{0: array<int, array>, 1: int, 2: ?string} The entries, the files' size, and why the root couldn't be read.
 	 */
-	private static function root( string $role, string $root, array $skip, array $patterns, array $private, array &$skipped, array &$matched, ?\Closure $tick, array &$not_walked = array() ): array {
+	private static function root( string $role, string $root, array $skip, array $patterns, array $private, array &$skipped, array &$matched, ?\Closure $tick, array &$not_walked = array(), array $own = array() ): array {
 		$count   = static function ( string $why ) use ( &$skipped ): void {
 			$skipped[ $why ] = ( $skipped[ $why ] ?? 0 ) + 1;
 		};
@@ -150,7 +151,7 @@ final class FileList {
 						$count( 'private' );
 						continue;
 					}
-					if ( self::apart( $p, $st, $rst ) ) {
+					if ( self::apart( $p, $st, $own ) ) {
 						$count( 'not_walked' );
 						$not_walked[] = "{$role}:{$rel}/";
 						continue;
@@ -213,17 +214,45 @@ final class FileList {
 	}
 
 	/**
-	 * Whether a folder inside a root is another's, never walked (nor restored into): another WordPress (its
-	 * wp-config.php, or its wp-load.php beside a wp-includes folder), or another device than its root's (a mount: a
-	 * network share, another disk). $st is the folder's lstat, $root its root's stat (false: unknown).
+	 * Whether a folder inside a root is another's, never walked (nor restored into): another WordPress, by real
+	 * evidence (its wp-settings.php and its wp-includes/version.php: a stray wp-config.php is no evidence), or a mount
+	 * point (its device differs from its parent folder's: a network share, another disk). WordPress's own folders
+	 * ($own: own_folders()) are never another's, whatever they hold and wherever they're mounted. $st is the folder's
+	 * lstat.
 	 *
-	 * @param array|false $root
+	 * @param string[] $own
 	 */
-	public static function apart( string $abs, array $st, $root ): bool {
-		if ( false !== $root && (int) $st['dev'] !== (int) $root['dev'] ) {
+	public static function apart( string $abs, array $st, array $own ): bool {
+		if ( in_array( $abs, $own, true ) ) {
+			return false;
+		}
+		$parent = @stat( dirname( $abs ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( false !== $parent && (int) $st['dev'] !== (int) $parent['dev'] ) {
 			return true;
 		}
-		return @is_file( "{$abs}/wp-config.php" ) || ( @is_file( "{$abs}/wp-load.php" ) && @is_dir( "{$abs}/wp-includes" ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		return @is_file( "{$abs}/wp-settings.php" ) && @is_file( "{$abs}/wp-includes/version.php" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+	}
+
+	/**
+	 * WordPress's own folders, never another's (apart()): WordPress's wp-admin and wp-includes; the content folder and
+	 * its plugins, themes, mu-plugins, languages and upgrade; the uploads folder. Absolute, from the roots (role =>
+	 * path, as Layout::roots or a walk gives them).
+	 *
+	 * @return string[]
+	 */
+	public static function own_folders( array $roots ): array {
+		$out = array();
+		foreach ( $roots as $role => $r ) {
+			$path = is_array( $r ) ? ( $r['path'] ?? null ) : $r;
+			if ( ! is_string( $path ) ) {
+				continue;
+			}
+			$names = array( 'wordpress' => array( 'wp-admin', 'wp-includes' ), 'content' => array( '', 'plugins', 'themes', 'mu-plugins', 'languages', 'upgrade' ), 'uploads' => array( '' ) )[ $role ] ?? array();
+			foreach ( $names as $n ) {
+				$out[] = '' === $n ? $path : "{$path}/{$n}";
+			}
+		}
+		return $out;
 	}
 
 	/**

@@ -40,5 +40,8 @@
 	},
 	"leave_alone": [
 		"content:cache/"
+	],
+	"not_walked": [
+		"uploads:staging-copy/"
 	]
 }

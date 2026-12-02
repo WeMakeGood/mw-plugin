@@ -45,8 +45,8 @@ final class Tree {
 	/** Folders walked (device and inode), so a folder reached twice (a bind mount looping back) is walked once. */
 	private array $seen = array();
 
-	/** The root's own stat (its device), looked at once. @var array|false|null */
-	private $root_stat = null;
+	/** The folders passed over as another's ("root:path/"): another WordPress, a mount, or the backup's not_walked. */
+	public array $passed_over = array();
 
 	/** The path being made now, for a failure's record. */
 	private string $at = '';
@@ -78,7 +78,9 @@ final class Tree {
 		private \Closure $tick,
 		private ?string $cursor = null,
 		private ?\Closure $done = null,
-		private bool $blind = false
+		private bool $blind = false,
+		private array $own = array(),
+		private array $not_walked = array()
 	) {
 		if ( $this->blind ) { // the root ignores case: what's kept is matched whatever its case
 			$this->kept  = array_map( array( self::class, 'fold' ), $this->kept );
@@ -166,8 +168,9 @@ final class Tree {
 		}
 		if ( $dir ) {
 			$st = @lstat( $abs ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			if ( false !== $st && 0040000 === ( $st['mode'] & 0170000 ) && FileList::apart( $abs, $st, $this->root_stat ??= @stat( $this->root ) ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-				return true; // another WordPress, or another device: never the backup's to make
+			if ( in_array( $p, $this->not_walked, true ) || ( false !== $st && 0040000 === ( $st['mode'] & 0170000 ) && FileList::apart( $abs, $st, $this->own ) ) ) {
+				$this->passed_over[] = "{$this->role}:{$p}/"; // another WordPress, a mount, or left out as one by the backup: never the backup's to make
+				return true;
 			}
 		}
 		return null !== FileList::match( $this->patterns, $p, $dir );

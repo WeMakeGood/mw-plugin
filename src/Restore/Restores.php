@@ -278,6 +278,10 @@ final class Restores {
 		if ( is_array( $resolution ) ) {
 			$out['resolution'] = $resolution;
 		}
+		$over = (array) ( json_decode( (string) ( $r['checks'] ?? '' ), true )['passed_over'] ?? ( is_array( $progress ) ? ( $progress['passed_over'] ?? array() ) : array() ) );
+		if ( $over ) {
+			$out['passed_over'] = array_values( $over );
+		}
 		foreach ( (array) json_decode( (string) ( $r['checks'] ?? '' ), true ) as $k => $v ) {
 			if ( 'checks' === $k ) {
 				$out['checks'] = (object) $v;

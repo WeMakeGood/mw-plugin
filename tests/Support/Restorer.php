@@ -59,7 +59,7 @@ final class Restorer {
 		unset( $l );
 		$dump = "{$cas}/dump-{$pull}.sql.gz";
 		copy( "{$dir}/database.sql.gz", $dump );
-		return array( 'dump' => $dump, 'lists' => $lists, 'layout' => $layout, 'cas' => $cas, 'prefix' => (string) $manifest['prefix'], 'roots' => $roots, 'leave_alone' => (array) $manifest['leave_out_files'] );
+		return array( 'dump' => $dump, 'lists' => $lists, 'layout' => $layout, 'cas' => $cas, 'prefix' => (string) $manifest['prefix'], 'roots' => $roots, 'leave_alone' => (array) $manifest['leave_out_files'], 'not_walked' => (array) ( $manifest['not_walked'] ?? array() ) );
 	}
 
 	/** An entry's place in a restore list's order (Lists::entry's key). */
@@ -93,7 +93,7 @@ final class Restorer {
 			'layout'      => $backup['layout'],
 			'lists'       => (object) $lists,
 			'leave_alone' => $backup['leave_alone'],
-		);
+		) + ( empty( $backup['not_walked'] ) ? array() : array( 'not_walked' => $backup['not_walked'] ) );
 		return array( json_encode( $m, JSON_UNESCAPED_SLASHES ), $bytes );
 	}
 

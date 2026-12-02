@@ -483,7 +483,8 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$other        = wp_upload_dir()['basedir'] . '/mw-other-site';
 		$this->made[] = $other;
 		mkdir( "{$other}/wp-includes", 0755, true );
-		file_put_contents( "{$other}/wp-load.php", "<?php\n" );
+		file_put_contents( "{$other}/wp-settings.php", "<?php\n" ); // the evidence of another install: both of these
+		file_put_contents( "{$other}/wp-includes/version.php", "<?php\n\$wp_version = '6.7';\n" );
 		file_put_contents( "{$other}/index.php", "<?php // another site\n" );
 		$made   = Pull::create( array( 'level' => 'backup' ), $this->callers['backups']['key'], 'backups', false );
 		$dir    = Pull::dir( $made['pull'], false );
@@ -503,9 +504,47 @@ final class RestoreTest extends \WP_UnitTestCase {
 		[ , $done ] = $r->apply( $id );
 		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
 		$this->assertFileExists( "{$other}/later.php", 'another site inside a root is never touched' );
+		$this->assertContains( 'uploads:mw-other-site/', $done['result']['passed_over'] ?? array(), 'and the restore says it passed it over: ' . wp_json_encode( $done ) );
 		$this->assertFileExists( "{$other}/index.php" );
 		$this->assertFileExists( $env, 'a .env beside wp-config.php is never touched' );
 		$this->assertFileExists( ABSPATH . 'wp-config.php' );
+	}
+
+	public function test_a_stray_wp_config_php_in_wordpress_own_folder_never_shields_it_from_the_restore(): void {
+		$backup = $this->backup();
+		// Malware leaves an empty wp-config.php in wp-includes and changes a file there: wp-includes is WordPress's own,
+		// never another install's, so it's made as the backup held it, and the stray file goes.
+		$stray        = ABSPATH . WPINC . '/wp-config.php';
+		$this->made[] = $stray;
+		file_put_contents( $stray, '' );
+		$file                 = ABSPATH . WPINC . '/class-wp-error.php';
+		$this->saved[ $file ] = (string) file_get_contents( $file );
+		file_put_contents( $file, $this->saved[ $file ] . "\n// injected\n" );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertFileDoesNotExist( $stray );
+		$this->assertSame( $this->saved[ $file ], file_get_contents( $file ), 'wp-includes is restored' );
+		$this->assertArrayNotHasKey( 'passed_over', $done['result'] );
+	}
+
+	public function test_a_folder_the_backup_left_out_as_another_install_is_never_removed_even_once_it_no_longer_looks_like_one(): void {
+		$other        = wp_upload_dir()['basedir'] . '/mw-other-site-b';
+		$this->made[] = $other;
+		mkdir( "{$other}/wp-includes", 0755, true );
+		file_put_contents( "{$other}/wp-settings.php", "<?php\n" );
+		file_put_contents( "{$other}/wp-includes/version.php", "<?php\n" );
+		file_put_contents( "{$other}/data.txt", 'its own' );
+		$backup = $this->backup();
+		$this->assertContains( 'uploads:mw-other-site-b/', $backup['not_walked'] );
+		unlink( "{$other}/wp-settings.php" ); // no longer looks like an install: still not the backup's to remove
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assertSame( 'restored', $done['result']['state'] ?? null, wp_json_encode( $done ) );
+		$this->assertFileExists( "{$other}/data.txt" );
+		$this->assertContains( 'uploads:mw-other-site-b/', $done['result']['passed_over'] ?? array() );
 	}
 
 	public function test_a_database_a_restore_couldnt_put_back_exactly_is_refused_before_maintenance_with_nothing_changed(): void {

@@ -310,8 +310,9 @@ final class Run {
 			}
 		}
 		$files = self::kept_files( $this->env->abspath );
-		$rst   = @stat( $root ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		$apart = array(); // folders looked at: another WordPress's, or another device's
+		$own   = FileList::own_folders( $roots );
+		$not   = (array) ( $items['not_walked'][ $role ] ?? array() );
+		$apart = array(); // folders looked at: another WordPress's, or a mount
 		$blind = Files::case_blind( $root );
 		$fold  = static fn( string $x ): string => $blind ? Tree::fold( $x ) : $x;
 		$fkept = array_map( $fold, $kept );
@@ -323,7 +324,9 @@ final class Run {
 			'patterns' => $patterns,
 			'files'    => $files,
 			'blind'    => $blind,
-			'kept'     => static function ( string $p, bool $dir ) use ( $root, $fkept, $patterns, $ffile, $rst, &$apart, $fold, $i ): bool {
+			'own'      => $own,
+			'not'      => $not,
+			'kept'     => static function ( string $p, bool $dir ) use ( $root, $fkept, $patterns, $ffile, $own, $not, &$apart, $fold, $i ): bool {
 				$base  = basename( $p );
 				$parts = explode( '/', $p );
 				foreach ( $parts as $i => $part ) { // a path under a kept folder is kept
@@ -338,7 +341,7 @@ final class Run {
 					if ( $folder ) {
 						if ( ! isset( $apart[ $at ] ) ) {
 							$st           = @lstat( "{$root}/{$at}" ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-							$apart[ $at ] = false !== $st && 0040000 === ( $st['mode'] & 0170000 ) && FileList::apart( "{$root}/{$at}", $st, $rst );
+							$apart[ $at ] = in_array( $at, $not, true ) || ( false !== $st && 0040000 === ( $st['mode'] & 0170000 ) && FileList::apart( "{$root}/{$at}", $st, $own ) );
 							if ( count( $apart ) > 100000 ) {
 								$apart = array( $at => $apart[ $at ] ); // bounded: the list's order asks the newest next
 							}
@@ -478,10 +481,14 @@ final class Run {
 				$n      = Restores::LIST_UNIT[ $role ] + Restores::FILES;
 				$cursor = ( $this->progress['root'] ?? null ) === $role ? base64_decode( (string) ( $this->progress['key'] ?? '' ), true ) : null;
 				$this->tree_role = $role;
-				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['files'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ), $k['blind'] );
-				$this->tree->sync();
+				$this->tree      = new Tree( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['folders'], $k['patterns'], $k['files'], fn() => $this->tick(), false === $cursor ? null : $cursor, $this->recorder( $role ), $k['blind'], $k['own'], $k['not'] );
+				try {
+					$this->tree->sync();
+				} finally {
+					$this->passed_over( $this->tree->passed_over );
+				}
 				$this->tree     = null;
-				$this->progress = array_intersect_key( $this->progress, array( 'failed' => 1 ) );
+				$this->progress = array_intersect_key( $this->progress, array( 'failed' => 1, 'passed_over' => 1 ) );
 				$this->set( array( 'step' => "files:{$role}", 'progress' => $this->progress ? Out::json( $this->progress ) : null ) );
 				if ( function_exists( 'do_action' ) ) {
 					do_action( 'mw_restore_root', $this->id, $role );
@@ -502,7 +509,7 @@ final class Run {
 			$ok = $this->store->set( $this->id, array(
 				'state'      => 'restored',
 				'outcome'    => null === $checks['failed'] ? 'restored' : 'checks_failed',
-				'checks'     => Out::json( array_filter( array( 'checks' => $checks['checks'], 'failed_check' => $checks['failed'] ) ) ),
+				'checks'     => Out::json( array_filter( array( 'checks' => $checks['checks'], 'failed_check' => $checks['failed'], 'passed_over' => $this->progress['passed_over'] ?? null ) ) ),
 				'step'       => null,
 				'progress'   => null,
 				'finished'   => gmdate( 'Y-m-d H:i:s' ),
@@ -533,6 +540,23 @@ final class Run {
 		return is_array( $v ) && ( $v['restore'] ?? null ) === $this->id ? (array) ( $v['restored'] ?? array() ) : null;
 	}
 
+	/** The most folders passed over that are named. */
+	const PASSED_OVER = 100;
+
+	/** Folders a root's walk passed over as another's, added to what the restore reports (progress, then checks). */
+	private function passed_over( array $found ): void {
+		$all = (array) ( $this->progress['passed_over'] ?? array() );
+		foreach ( array_unique( $found ) as $f ) {
+			$named = FileList::path( $f );
+			if ( count( $all ) < self::PASSED_OVER && ! in_array( $named, $all, true ) ) {
+				$all[] = $named;
+			}
+		}
+		if ( $all ) {
+			$this->progress['passed_over'] = $all;
+		}
+	}
+
 	/** Entries made between records of how far a root's walk got, and seconds at most. */
 	const RECORD_EVERY   = 500;
 	const RECORD_SECONDS = 10;
@@ -552,7 +576,7 @@ final class Run {
 				return; // only ever forward (and an unchanged record would read as another process's)
 			}
 			$last           = time();
-			$this->progress = array( 'root' => $role, 'f' => $f, 'key' => base64_encode( $key ) ) + array_intersect_key( $this->progress, array( 'failed' => 1 ) );
+			$this->progress = array( 'root' => $role, 'f' => $f, 'key' => base64_encode( $key ) ) + array_intersect_key( $this->progress, array( 'failed' => 1, 'passed_over' => 1 ) );
 			$this->set( array( 'progress' => Out::json( $this->progress ) ) );
 			if ( function_exists( 'do_action' ) ) {
 				do_action( 'mw_restore_progress', $this->id, $role, $f );

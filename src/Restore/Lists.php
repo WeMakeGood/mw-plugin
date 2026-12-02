@@ -7,7 +7,8 @@
  * The manifest (unit 0, files/restore-manifest): at most Restores::MANIFEST_MAX bytes, read whole; its contract; this
  * restore's ID; this site's table prefix; the roots laid out now as the backup's were (its layout, exactly as
  * Layout::plan() gives this site's now); a list for each root that was walked and for no other; and leave_alone's
- * patterns. Then units 1 (the dump) and 2 to 4 (the lists) are listed, and step is listing.
+ * patterns; its not_walked (what the backup's pull left out as another's: never removed). Then units 1 (the dump) and
+ * 2 to 4 (the lists) are listed, and step is listing.
  *
  * The lists (files/restore-list), each read a line at a time, never whole: each line an entry the contract allows,
  * every path one a release could name (no leading /, no . or .. part, no empty part, no NUL), in a depth-first walk's
@@ -62,7 +63,7 @@ final class Lists {
 					$units[] = array( 'n' => Restores::LIST_UNIT[ $role ], 'size' => $l['size'], 'sha256' => $l['sha256'] );
 				}
 				$store->add_units( $id, $units );
-				$items = array( 'lists' => $m['lists'], 'leave_alone' => $m['leave_alone'], 'roots' => $env->roots() );
+				$items = array( 'lists' => $m['lists'], 'leave_alone' => $m['leave_alone'], 'roots' => $env->roots(), 'not_walked' => array_values( (array) ( $m['not_walked'] ?? array() ) ) );
 				$store->set( $id, array( 'step' => 'listing', 'items' => Out::json( $items ) ), array( 'created' ) );
 			} );
 			$r = (array) $store->release( $id );
@@ -106,7 +107,14 @@ final class Lists {
 	/** What a checked restore keeps of its manifest: lists, leave_alone, and the roots it was checked against. */
 	public static function items( array $r ): array {
 		$v = json_decode( (string) ( $r['items'] ?? '' ), true );
-		return array( 'lists' => (array) ( $v['lists'] ?? array() ), 'leave_alone' => (array) ( $v['leave_alone'] ?? array() ), 'roots' => (array) ( $v['roots'] ?? array() ) );
+		$not = array();
+		foreach ( (array) ( $v['not_walked'] ?? array() ) as $spec ) { // "root:path/", as the backup's pull named them
+			$b = FileList::bytes( $spec );
+			if ( null !== $b && preg_match( '#^(wordpress|content|uploads):(.+)/$#s', $b, $m ) ) {
+				$not[ $m[1] ][] = $m[2];
+			}
+		}
+		return array( 'lists' => (array) ( $v['lists'] ?? array() ), 'leave_alone' => (array) ( $v['leave_alone'] ?? array() ), 'roots' => (array) ( $v['roots'] ?? array() ), 'not_walked' => $not );
 	}
 
 	private static function fail( Store $store, string $id, string $in, array $problem ): array {

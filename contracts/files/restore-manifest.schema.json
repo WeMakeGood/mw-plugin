@@ -2,7 +2,7 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://managedword.com/contracts/mw-plugin/files/restore-manifest/v1",
 	"title": "restore-manifest",
-	"description": "A restore's manifest, pushed as its unit 0 (restore.create gives its size and SHA-256): what the site is made, exactly. database: the dump (unit 1), in the pull's database.sql.gz format (Pull\\Export: DROP TABLE IF EXISTS and CREATE TABLE per table, then INSERTs), of this site's tables (prefix: its table prefix, which must be the site's); its size and SHA-256. The plugin's own tables in it (its keys, pulls, releases and history) are passed over, and live's kept, with the plugin's own options. layout: the site's roots as the pull the backup came from found them (its manifest.json's roots, exactly): the restore is refused unless the site's roots are laid out the same way now. lists: one per root that layout says was walked (an empty object, or within another root), and none for any other: each root's complete file list (files/restore-list, one entry per line, its size, SHA-256 and number of entries), pushed as unit 2 (wordpress), 3 (content) or 4 (uploads). leave_alone: \"root:glob\" patterns, as a pull's leave_out_files (the pull's own, so what the backup never held is never removed): what they match is neither written nor removed.",
+	"description": "A restore's manifest, pushed as its unit 0 (restore.create gives its size and SHA-256): what the site is made, exactly. database: the dump (unit 1), in the pull's database.sql.gz format (Pull\\Export: DROP TABLE IF EXISTS and CREATE TABLE per table, then INSERTs), of this site's tables (prefix: its table prefix, which must be the site's); its size and SHA-256. The plugin's own tables in it (its keys, pulls, releases and history) are passed over, and live's kept, with the plugin's own options. layout: the site's roots as the pull the backup came from found them (its manifest.json's roots, exactly): the restore is refused unless the site's roots are laid out the same way now. lists: one per root that layout says was walked (an empty object, or within another root), and none for any other: each root's complete file list (files/restore-list, one entry per line, its size, SHA-256 and number of entries), pushed as unit 2 (wordpress), 3 (content) or 4 (uploads). leave_alone: \"root:glob\" patterns, as a pull's leave_out_files (the pull's own, so what the backup never held is never removed): what they match is neither written nor removed. not_walked: what the backup's pull left out as another's (its manifest's not_walked: another WordPress, or a mount point), as \"root:path/\": the restore never writes or removes anything there, even once it no longer looks like one.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -417,6 +417,31 @@
 				"type": "string",
 				"pattern": "^(wordpress|content|uploads|\\*):[^/].*$",
 				"maxLength": 500
+			}
+		},
+		"not_walked": {
+			"type": "array",
+			"maxItems": 10000,
+			"items": {
+				"oneOf": [
+					{
+						"type": "string",
+						"pattern": "^(wordpress|content|uploads):.+/$"
+					},
+					{
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"base64"
+						],
+						"properties": {
+							"base64": {
+								"type": "string",
+								"minLength": 1
+							}
+						}
+					}
+				]
 			}
 		}
 	}
