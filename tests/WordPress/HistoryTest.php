@@ -389,6 +389,33 @@ final class HistoryTest extends \WP_UnitTestCase {
 		$this->assertSame( array( 'table:postmeta' ), array_values( array_filter( array_column( $this->entries(), 'entity' ), static fn( $e ) => str_starts_with( $e, 'table:' ) ) ), 'nothing else at table level' );
 	}
 
+	public function test_a_direct_write_naming_its_row_is_recorded_as_that_thing_and_one_to_transients_not_at_all(): void {
+		$post = self::factory()->post->create();
+		Journal::flush();
+		$this->plugin( "function mw_test_named( \$post ) {\n\tglobal \$wpdb;\n\t\$wpdb->update( \$wpdb->postmeta, array( 'meta_value' => '9' ), array( 'post_id' => \$post, 'meta_key' => '_price' ) );\n\t\$wpdb->update( \$wpdb->options, array( 'option_value' => 'x' ), array( 'option_name' => 'blogdescription' ) );\n\t\$wpdb->query( \"DELETE FROM {\$wpdb->options} WHERE option_name LIKE '\\\\_transient\\\\_%'\" );\n}" );
+		\mw_test_named( $post );
+		$this->assertSame( array( 'meta:_price' ), $this->of( "post:{$post}" )[1]['parts'] ?? null, wp_json_encode( $this->entries() ) );
+		$this->assertSame( 'plugin:' . self::PLUGIN, $this->of( "post:{$post}" )[1]['source'] );
+		$this->assertSame( 'plugin:' . self::PLUGIN, $this->of( 'option:blogdescription' )[0]['source'] ?? null );
+		$this->assertSame( array(), $this->of( 'table:options' ), 'clearing transients is no change' );
+		$this->assertSame( array(), $this->of( 'table:postmeta' ) );
+	}
+
+	public function test_a_direct_write_older_than_a_rows_own_entry_is_not_given_for_it(): void {
+		$this->link();
+		$post              = (int) wp_insert_post( array( 'post_title' => 'Prices', 'post_status' => 'publish' ) );
+		$this->committed[] = $post;
+		wp_set_current_user( $this->editor()->ID );
+		$meta = (int) add_post_meta( $post, '_price', '12.00' );
+		wp_set_current_user( 0 );
+		Journal::flush();
+		$c = $this->db(); // a direct write recorded later (a late flush: a newer id) but made a minute before
+		$c->query( 'INSERT INTO ' . Journal::table() . " (entry, first_at, `at`, kind, entity, parts, action, actor_type, source) VALUES ('" . Ids::make( 'hist' ) . "', NOW(6) - INTERVAL 1 MINUTE, NOW(6) - INTERVAL 1 MINUTE, 'table', 'table:postmeta', '[]', 'update', 'cron', 'plugin:x')" );
+		$c->close();
+		$rows = $this->staging( 'drift.get', array( 'rows' => array( array( 'table' => 'postmeta', 'key' => (string) $meta ) ) ) )['rows'];
+		$this->assertSame( array( 'person', null ), array( $rows[0]['history']['actor_type'] ?? null, $rows[0]['history']['direct'] ?? null ), 'the person\'s edit is the newer' );
+	}
+
 	public function test_drift_finds_a_rows_latest_entry_however_many_others_came_after_and_a_direct_write_since(): void {
 		global $wpdb;
 		$this->link();

@@ -353,10 +353,14 @@ final class Hooks {
 		global $wpdb;
 		$hooked = self::hooked();
 		if ( isset( $hooked[ $w[1] ] ) ) {
-			// WordPress's own table: its functions' writes are heard by the hooks; one made around them is recorded whole.
+			// WordPress's own table: its functions' writes are heard by the hooks; one made around them is recorded as
+			// what it plainly names (an option, an object's meta key), or the table as a whole.
 			$source = self::direct();
 			if ( null !== $source ) {
-				Journal::record( 'table:' . $hooked[ $w[1] ], $w[0], array(), $source );
+				$named = Queries::named( $sql, $hooked[ $w[1] ] );
+				if ( null !== $named ) {
+					Journal::record( $named[0], str_starts_with( $named[0], 'table:' ) || null === $named[1] ? $w[0] : 'update', null === $named[1] ? array() : array( $named[1] ), $source );
+				}
 			}
 			return $sql;
 		}
@@ -374,10 +378,16 @@ final class Hooks {
 	 * from a short backtrace: the file the outermost of $wpdb's own frames was called from.
 	 */
 	public static function direct(): ?string {
-		$file = null;
-		$seen = false;
-		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 12 ) as $f ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions
-			if ( isset( $f['class'] ) && is_a( (string) $f['class'], 'wpdb', true ) ) {
+		$dropin = defined( 'WP_CONTENT_DIR' ) ? str_replace( '\\', '/', WP_CONTENT_DIR . '/db.php' ) : '';
+		$frames = debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 16 ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions
+		$file   = null;
+		$seen   = false;
+		foreach ( $frames as $k => $f ) {
+			// The database layer: wpdb's methods (a drop-in's class among them), and any function of the db.php drop-in
+			// (frame k's function is where frame k-1 was called from).
+			$layer = ( isset( $f['class'] ) && is_a( (string) $f['class'], 'wpdb', true ) )
+				|| ( $k > 0 && '' !== $dropin && str_replace( '\\', '/', (string) ( $frames[ $k - 1 ]['file'] ?? '' ) ) === $dropin );
+			if ( $layer ) {
 				$seen = true;
 				$file = isset( $f['file'] ) ? str_replace( '\\', '/', (string) $f['file'] ) : null;
 			} elseif ( $seen ) {
@@ -387,9 +397,10 @@ final class Hooks {
 		if ( null === $file ) {
 			return null;
 		}
-		$abs = str_replace( '\\', '/', ABSPATH );
-		if ( str_starts_with( $file, $abs . WPINC . '/' ) || str_starts_with( $file, $abs . 'wp-admin/' ) || dirname( $file ) . '/' === $abs ) {
-			return null; // WordPress's own
+		foreach ( self::roots() as $abs ) {
+			if ( str_starts_with( $file, $abs . WPINC . '/' ) || str_starts_with( $file, $abs . 'wp-admin/' ) || dirname( $file ) . '/' === $abs ) {
+				return null; // WordPress's own
+			}
 		}
 		$source = Journal::source_of( $file );
 		if ( 'managedword' === $source ) {
@@ -399,6 +410,19 @@ final class Hooks {
 			return $source;
 		}
 		return str_contains( $file, 'wp-cli' ) ? 'wp-cli' : 'unknown';
+	}
+
+	/** @var ?string[] WordPress's folder, as given and as it really is */
+	private static ?array $roots = null;
+
+	/** @return string[] */
+	private static function roots(): array {
+		if ( null === self::$roots ) {
+			$abs         = rtrim( str_replace( '\\', '/', ABSPATH ), '/' ) . '/';
+			$real        = realpath( ABSPATH );
+			self::$roots = array_values( array_unique( array( $abs, false === $real ? $abs : rtrim( str_replace( '\\', '/', $real ), '/' ) . '/' ) ) );
+		}
+		return self::$roots;
 	}
 
 	/** @return array<string, string> full names of WordPress's own tables the hooks record => their names without the prefix */

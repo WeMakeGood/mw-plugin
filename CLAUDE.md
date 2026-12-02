@@ -63,8 +63,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   history's connection, then `history_recorded` on its record; the daily cron's `History::recover` records again whole
   any applied release whose recording stopped); an update rolled back has its entries removed.
   A write to WordPress's own tables made around its functions (a plugin's own SQL through `$wpdb`, WP-CLI's
-  search-replace: `Hooks::direct()`, from the file that called `$wpdb`) is recorded as the whole table
-  (`table:postmeta`); drift.get gives it, `direct: true`, for any row of that table when it's newer than the row's own
+  search-replace: `Hooks::direct()`, from the file that called `$wpdb`) is recorded as what its WHERE clause
+  (or a one-row INSERT) plainly names (`Queries::named`: an option, an object's meta key) or else the whole table
+  (`table:postmeta`), and not at all when it touches only transients; the db.php drop-in's frames count as the
+  database layer; drift.get gives it, `direct: true`, for any row of that table when it's later (by `at`) than the row's own
   latest entry (found in SQL: `cols`, and the parts column matched with LIKE).
   Left out as WordPress's own scratch or bookkeeping: transients, `cron`, `rewrite_rules`, `session_tokens`, revisions,
   auto-drafts and the post meta in `Hooks::BOOKKEEPING`. A status changed outside `wp_insert_post` (`wp_publish_post`,

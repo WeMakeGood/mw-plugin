@@ -181,7 +181,7 @@ final class History {
 		}
 		if ( in_array( $table, Entity::HOOKED, true ) ) {
 			// A write to the row's table made around WordPress's functions, since: no one knows which rows it touched.
-			$direct = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( "table:{$table}" ) . ' AND id > ' . (int) ( $own['id'] ?? 0 ) . ' ORDER BY id DESC LIMIT 1' );
+			$direct = $db->all( 'SELECT ' . self::COLUMNS . " FROM `{$t}` WHERE entity = " . $db->str( "table:{$table}" ) . ( null === $own ? '' : ' AND `at` > ' . $db->str( (string) $own['at'] ) ) . ' ORDER BY `at` DESC, id DESC LIMIT 1' );
 			if ( $direct ) {
 				return self::entry( $direct[0] ) + array( 'direct' => true );
 			}

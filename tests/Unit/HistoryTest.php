@@ -109,6 +109,21 @@ final class HistoryTest extends TestCase {
 		$this->assertSame( array( 'post_title', 'post_excerpt' ), Entity::changed( array( 'ID' => 1, 'post_title' => 'a', 'post_excerpt' => null ), array( 'ID' => 1, 'post_title' => 'b', 'post_excerpt' => '' ) ) );
 	}
 
+	public function test_a_direct_write_that_names_its_row_plainly_is_named_precisely(): void {
+		$this->assertSame( array( 'post:812', 'meta:_price' ), Queries::named( "UPDATE `wp_postmeta` SET `meta_value` = '9.00' WHERE `post_id` = 812 AND `meta_key` = '_price'", 'postmeta' ) );
+		$this->assertSame( array( 'user:5', "meta:it's" ), Queries::named( "DELETE FROM wp_usermeta WHERE user_id = '5' AND meta_key = 'it\\'s'", 'usermeta' ) );
+		$this->assertSame( array( 'post:7', 'meta:_sku' ), Queries::named( "INSERT INTO `wp_postmeta` (`post_id`, `meta_key`, `meta_value`) VALUES (7, '_sku', 'A, (1)')", 'postmeta' ) );
+		$this->assertSame( array( 'table:postmeta', 'meta:_sku' ), Queries::named( "DELETE FROM wp_postmeta WHERE meta_key = '_sku'", 'postmeta' ), 'its key without its object: the table, with its part' );
+		$this->assertSame( array( 'table:postmeta', null ), Queries::named( "UPDATE wp_postmeta SET meta_value = 'x' WHERE meta_id = 5", 'postmeta' ) );
+		$this->assertSame( array( 'table:postmeta', null ), Queries::named( "UPDATE wp_postmeta SET meta_key = '_a', post_id = 3 WHERE meta_id = 5", 'postmeta' ), 'only what the WHERE names' );
+		$this->assertSame( array( 'table:postmeta', null ), Queries::named( "INSERT INTO wp_postmeta (post_id, meta_key) VALUES (1, 'a'), (2, 'b')", 'postmeta' ), 'many rows: the table' );
+		$this->assertSame( array( 'option:blogname', null ), Queries::named( "UPDATE `wp_options` SET `option_value` = 'x' WHERE `option_name` = 'blogname'", 'options' ) );
+		$this->assertNull( Queries::named( "DELETE FROM wp_options WHERE option_name LIKE '\\_transient\\_%' OR option_name LIKE '\\_site\\_transient\\_%'", 'options' ), 'transients only: left out' );
+		$this->assertNull( Queries::named( "DELETE FROM wp_options WHERE option_name = '_transient_timeout_x'", 'options' ) );
+		$this->assertSame( array( 'table:options', null ), Queries::named( "DELETE FROM wp_options WHERE option_name LIKE '_transient_%' OR option_name = 'blogname'", 'options' ) );
+		$this->assertSame( array( 'table:posts', null ), Queries::named( "UPDATE wp_posts SET post_title = 'x' WHERE ID = 3", 'posts' ) );
+	}
+
 	public function test_writes_are_told_from_reads_and_their_table_found(): void {
 		$cases = array(
 			'SELECT * FROM wp_wc_orders'                                     => null,
