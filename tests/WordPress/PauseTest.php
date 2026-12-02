@@ -431,6 +431,34 @@ final class PauseTest extends \WP_UnitTestCase {
 		delete_option( Releases::ACTIVE );
 	}
 
+	/** A pause whose end can't be set in the file keeps the end it had, and says it failed; a new one isn't made. */
+	public function test_a_pause_whose_maintenance_time_cant_be_set_keeps_its_end_and_boot_repairs_a_mismatch(): void {
+		$first = $this->ok( 'hosting', 'site.pause', array( 'until' => 1800 ) );
+		$until = Pause::state( true )['until'];
+		add_filter( 'mw_pause_touch', '__return_false' );
+		[ $status, $r ] = $this->op( 'hosting', 'site.pause', array( 'until' => 120 ) );
+		$this->assertSame( array( 409, 'failed' ), array( $status, $r['refused'] ), wp_json_encode( $r ) );
+		$this->assertSame( $until, Pause::state( true )['until'], 'the end it had' );
+		clearstatcache();
+		$this->assertSame( $until - Maintenance::LIFE, filemtime( Maintenance::path() ), 'and the file agrees' );
+		$this->assertSame( $first['paused'], $this->ok( 'hosting', 'site.get', array() )['paused'] );
+		$this->ok( 'hosting', 'site.resume', array() );
+		[ $status, $r ] = $this->op( 'hosting', 'site.pause', array( 'until' => 120 ) );
+		$this->assertSame( array( 409, 'failed' ), array( $status, $r['refused'] ) );
+		$this->assertNull( Pause::state( true ), 'a new pause not made' );
+		$this->assertFileDoesNotExist( Maintenance::path() );
+		remove_all_filters( 'mw_pause_touch' );
+
+		// The file's time no longer the pause's (set back by a restore, a copy, a clock): the next run puts it right.
+		$this->ok( 'hosting', 'site.pause', array( 'until' => 1800 ) );
+		touch( Maintenance::path(), time() - 3600 );
+		$this->assertSame( 200, $this->http( '/' )[0], 'WordPress no longer honours it' );
+		Pause::boot();
+		clearstatcache();
+		$this->assertSame( Pause::state( true )['until'] - Maintenance::LIFE, filemtime( Maintenance::path() ) );
+		$this->assertSame( 503, $this->http( '/' )[0], 'closed again' );
+	}
+
 	public function test_a_pause_never_travels_in_a_pull_and_a_staging_copy_is_never_paused(): void {
 		$this->ok( 'hosting', 'site.pause', array( 'until' => 600 ) );
 		$this->assertTrue( \ManagedWord\Plugin\Release\Rows::own_name( Pause::OPTION ) );

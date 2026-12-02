@@ -153,7 +153,9 @@ final class Maintenance {
 			self::put( self::path(), self::code( self::PAUSE ) );
 		}
 		clearstatcache( true, self::path() );
-		if ( ! @touch( self::path(), $until - self::LIFE ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$set = (bool) apply_filters( 'mw_pause_touch', true ) && @touch( self::path(), $until - self::LIFE ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- the filter: tests, a time that can't be set
+		clearstatcache( true, self::path() );
+		if ( ! $set || @filemtime( self::path() ) !== $until - self::LIFE ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			if ( null === $cur ) {
 				@unlink( self::path() ); // phpcs:ignore WordPress.PHP.NoSilencedErrors -- never a pause's maintenance without its end
 			}

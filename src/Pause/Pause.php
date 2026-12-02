@@ -185,6 +185,11 @@ final class Pause {
 					Maintenance::remove( Maintenance::PAUSE );
 				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement -- sweep() removes it once no pause names it
 				}
+			} else {
+				try {
+					self::write( $was['json'], $json ); // the end it had, which its file still says
+				} catch ( \Throwable $ignored ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement -- boot() puts the file right by the pause stored
+				}
 			}
 			throw $e instanceof Refusal ? $e : new Refusal( 'failed', self::why( $e ) );
 		}
@@ -225,7 +230,8 @@ final class Pause {
 
 	/**
 	 * On every run of the plugin: a pause that has run out is ended, and while one is on, its maintenance is put back
-	 * if something removed it (only a request the gate lets through, or WP-CLI, gets here then).
+	 * if something removed it, or its time set right if it no longer says the pause's end (a file restored or copied, a
+	 * time that couldn't be set). Only a request the gate lets through, or WP-CLI, gets here while it's in force.
 	 */
 	public static function boot(): void {
 		$s = self::stored();
@@ -236,7 +242,8 @@ final class Pause {
 			self::end_if_over();
 			return;
 		}
-		if ( null === Maintenance::current() ) {
+		$cur = Maintenance::current();
+		if ( null === $cur || ( Maintenance::PAUSE === $cur && Maintenance::pause_ends() !== $s['until'] ) ) {
 			try {
 				Maintenance::pause( $s['until'] );
 			} catch ( \Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement -- tried again by the next request
