@@ -1,0 +1,117 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://managedword.com/contracts/mw-plugin/roles/live/history.list.response/v1",
+	"title": "history.list.response",
+	"description": "A page of the site's history, in the order asked. Each entry is what one actor's code changed in one thing on the site within ten minutes: writes by the same actor and source to the same thing within ten minutes of the entry's first are one entry, so an order saved with dozens of fields is one. id is the entry's own, fixed when it's made; an entry still within its ten minutes may be read again later with more in it (a later at, a higher count, more parts), so a reader keeps entries by id. first_at and at: its first and latest write (UTC, to the microsecond); count: how many writes it holds. entity: the thing changed: post:<ID> (a post of any type, its meta and its terms), user:<ID>, term:<ID>, comment:<ID>, link:<ID>, option:<name>, table:<name> (a table of a plugin's own, without the site's prefix, recorded as a whole), plugin:<slug>, theme:<slug>, mu-plugin:<name>, code:<root>:<path> (other code a release changed), file:<root>:<path> (a file a release changed), wordpress (WordPress itself), or history (the plugin removing its own oldest entries once the history passed its size cap: count is how many). parts: what in it changed, without values: a column (post_title), a meta key (meta:_price), a taxonomy's terms (terms:category), a file in it (file:<path>), at most 50; parts_more counts the parts written beyond them (one written twice may count twice). action: insert, update, delete, ddl (a table's structure: made, altered, dropped, renamed), activate or deactivate; writes merged take the last action, except that an update after an insert stays insert. actor_type: person (someone signed in to the site: actor user:<ID> and their login; or the person behind a change made through Managed Word: actor their person ID), agent (Managed Word's agent, a change made through Managed Word with no person behind it), cron (WordPress's scheduled tasks), queue (a background job queue running a job), cli (WP-CLI, with the user it ran as, if any), rest (the REST API or XML-RPC with no one signed in), visitor (anyone else: a visitor to the site). source: the code that made the change (plugin:<slug>, theme:<slug>, mu-plugin:<name>, or wordpress for WordPress itself; plugin:managedword for a release's or an update's own changes). release: the release or update that made the change, or whose request it was made in. next: when more entries follow, what to send as after for the next page.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"entries"
+	],
+	"properties": {
+		"entries": {
+			"type": "array",
+			"maxItems": 500,
+			"items": {
+				"$ref": "#/$defs/entry"
+			}
+		},
+		"next": {
+			"type": "string",
+			"pattern": "^[1-9][0-9]{0,18}$"
+		}
+	},
+	"$defs": {
+		"entry": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"id",
+				"first_at",
+				"at",
+				"count",
+				"entity",
+				"parts",
+				"action",
+				"actor_type",
+				"source"
+			],
+			"properties": {
+				"id": {
+					"type": "string",
+					"pattern": "^hist_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+				},
+				"first_at": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"at": {
+					"type": "string",
+					"format": "date-time"
+				},
+				"count": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"entity": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 191
+				},
+				"parts": {
+					"type": "array",
+					"maxItems": 50,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 191
+					}
+				},
+				"parts_more": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"action": {
+					"enum": [
+						"insert",
+						"update",
+						"delete",
+						"ddl",
+						"activate",
+						"deactivate"
+					]
+				},
+				"actor_type": {
+					"enum": [
+						"person",
+						"agent",
+						"cron",
+						"queue",
+						"rest",
+						"cli",
+						"visitor"
+					]
+				},
+				"actor": {
+					"type": "string",
+					"pattern": "^(person_[0-7][0-9A-HJKMNP-TV-Z]{25}|user:[1-9][0-9]{0,19})$"
+				},
+				"login": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 60
+				},
+				"source": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 191
+				},
+				"release": {
+					"type": "string",
+					"pattern": "^(rel|upd)_[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,49 @@
+{
+	"entries": [
+		{
+			"id": "hist_01JDX9C4M4N6P8Q0R2S4T6V8WX",
+			"first_at": "2026-12-02T15:12:39.004511Z",
+			"at": "2026-12-02T15:12:41.204511Z",
+			"count": 34,
+			"entity": "post:812",
+			"parts": [
+				"post_title",
+				"post_modified",
+				"meta:_price",
+				"terms:product_cat"
+			],
+			"action": "update",
+			"actor_type": "person",
+			"actor": "user:5",
+			"login": "maria",
+			"source": "plugin:woocommerce"
+		},
+		{
+			"id": "hist_01JDX9C4M4N6P8Q0R2S4T6V8WY",
+			"first_at": "2026-12-02T15:00:00.000001Z",
+			"at": "2026-12-02T15:00:00.000001Z",
+			"count": 1,
+			"entity": "post:813",
+			"parts": [
+				"post_content"
+			],
+			"action": "update",
+			"actor_type": "person",
+			"actor": "person_01JDX4A9R2T6Y8B3N5C7D1E0FG",
+			"source": "plugin:managedword",
+			"release": "rel_01JDX8B3M4N6P8Q0R2S4T6V8WX"
+		},
+		{
+			"id": "hist_01JDX9C4M4N6P8Q0R2S4T6V8WZ",
+			"first_at": "2026-12-02T14:00:00Z",
+			"at": "2026-12-02T14:05:00Z",
+			"count": 120,
+			"entity": "table:actionscheduler_actions",
+			"parts": [],
+			"action": "update",
+			"actor_type": "queue",
+			"source": "plugin:woocommerce"
+		}
+	],
+	"next": "4511"
+}

@@ -1,0 +1,22 @@
+{
+	"rows": [
+		{
+			"table": "mw_keys",
+			"key": "x",
+			"refused": "own_table",
+			"history": {
+				"id": "hist_01JDX9C4M4N6P8Q0R2S4T6V8WY",
+				"first_at": "2026-12-02T15:00:00Z",
+				"at": "2026-12-02T15:00:00Z",
+				"count": 1,
+				"entity": "table:mw_keys",
+				"parts": [],
+				"action": "update",
+				"actor_type": "cron",
+				"source": "wordpress"
+			}
+		}
+	],
+	"files": [],
+	"own": {}
+}

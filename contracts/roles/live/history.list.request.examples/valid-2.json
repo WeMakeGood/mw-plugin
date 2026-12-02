@@ -1,0 +1,11 @@
+{
+	"since": "2026-11-01T00:00:00Z",
+	"until": "2026-12-01T00:00:00.5Z",
+	"kind": "post",
+	"actor_type": "person",
+	"source": "plugin:woocommerce",
+	"release": "rel_01JDX8B3M4N6P8Q0R2S4T6V8WX",
+	"order": "oldest",
+	"after": "4512",
+	"limit": 500
+}
