@@ -50,6 +50,17 @@ final class RestorePoint {
 	/** The SET lines the export writes at the top of a dump, and only these. */
 	const SETS = array( 'SET NAMES utf8mb4', "SET TIME_ZONE='+00:00'", 'SET FOREIGN_KEY_CHECKS=0', 'SET UNIQUE_CHECKS=0', "SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO'" );
 
+	/** The free disk a load keeps, in bytes: 1 GiB. */
+	const DISK_RESERVE = 1073741824;
+
+	/** Stops a load (before its swap: nothing changed) when the disk it loads on has less than $reserve free. */
+	private function room( int $reserve ): void {
+		$free = $reserve > 0 ? @disk_free_space( dirname( $this->path() ) ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		if ( false !== $free && $free < $reserve ) {
+			throw new Failure( 'disk_full', sprintf( 'Only %d bytes are free on the disk the copy loads on, under the %d kept: nothing was changed.', (int) $free, $reserve ) );
+		}
+	}
+
 	/** Statements between calls to the tick, and seconds of wall time at most. */
 	const TICK_EVERY   = 20;
 	const TICK_SECONDS = 2;
@@ -399,11 +410,17 @@ final class RestorePoint {
 		$passed  = null;    // a backup's table of the plugin's own, whose statements are passed over
 		$n       = 0;
 		$last    = microtime( true );
+		// The room kept free on the site's disk as the copy loads beside its tables (the site and the database are on one
+		// host here): below it, the load stops before the swap, with nothing changed.
+		// Only a restore of a copy (a backup's, a move's) is stopped: an update's roll-back to its restore point never is.
+		$reserve = null === $this->file ? 0 : ( function_exists( 'apply_filters' ) ? (int) apply_filters( 'mw_restore_disk_reserve', self::DISK_RESERVE ) : self::DISK_RESERVE );
+		$this->room( $reserve );
 		foreach ( Statements::read( $this->path() ) as $sql ) {
 			// Every TICK_EVERY statements, and every TICK_SECONDS of wall time whatever they hold (a slow statement).
 			if ( null !== $tick && ( 0 === ++$n % self::TICK_EVERY || microtime( true ) - $last >= self::TICK_SECONDS ) ) {
 				$tick();
 				$last = microtime( true );
+				$this->room( $reserve );
 			}
 			if ( in_array( $sql, self::SETS, true ) ) {
 				$q( $sql );

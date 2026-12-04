@@ -93,7 +93,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `tests/Measure/history-release.php` records a large release under a 128M limit (the suite runs it at 63,360 changes).
 - Moves: `site.link` for `hosting` on a site already linked as the same site, at its linked address, adds the move's keys
   and keeps the others and the link (a care site moving keeps care's keys); any other link starts afresh. Hosting's key
-  may remove itself with `key.delete`, and removes only hosting's keys; a key a `site.link` brings needn't be allowed
+  may remove itself with `key.delete`, and removes only hosting's keys and adds only hosting's keys, never under another caller's key's ID (`Keys::hosting_only`, in `key.create` and a move's keep-link); a key a `site.link` brings needn't be allowed
   `site.link` itself (a move's never is) (a move's key is the only key hosting holds, and revoking it ends the move), and
   `key.delete` is answered even after the site's address changed, since it only takes access away.
 - Pausing (`src/Pause/`): `site.pause` and `site.resume`, hosting only, for a move's final copy. The pause is the option
@@ -126,7 +126,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   verified request (our team restores by hand). `X-MW-WordPress` (`database`, `none`) is sent only once verified. Signed requests pass the signed route's own
   checks (`Request\Envelope`), with keys, link and one-use values read on the plugin's own connection. Everything a
   restore reads or writes goes through `Env` on `Release\Db`, never `$wpdb` or WordPress's caches; the lease through
-  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is its caller's (Backups', or hosting's): any key of that caller reads, applies, resumes or resolves it, and no other caller's (`owner_key` is `<caller>:<key>`; one without a caller is Backups'). Hosting restores only into a move's new install: linked for hosting and holding no other caller's key (`Restores::hosting_may`), a record of kind `restore` (ID `rst_`)
+  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is its caller's (Backups', or hosting's): any key of that caller reads, applies, resumes or resolves it, and no other caller's (`owner_key` is `<caller>:<key>`; one without a caller is Backups': hosting's restore operations never reached a released plugin before callers were recorded, so no hosting restore without one can exist). Hosting restores only into a move's new install: linked for hosting and holding no other caller's key (`Restores::hosting_may`), a record of kind `restore` (ID `rst_`)
   in the release tables, its folder `release-<id>` (cleaned up as a release's: `Releases::DIR_RE`). Its units: 0 the
   manifest (`files/restore-manifest`: prefix, layout, lists' sizes, `leave_alone`), 1 the dump (the pull's
   `database.sql.gz` format), 2 to 4 each walked root's list (`files/restore-list`, a line per entry, in a depth-first
@@ -142,7 +142,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   backup has a folder, and runs the update's `RestorePoint::preflight` (no trigger, trial creates) and `fits` (the dump's
   longest statement within `max_allowed_packet`), all before maintenance; then maintenance (the update's gate, written without WordPress through `Maintenance::place`),
   `Restores::ACTIVE` (an own option), the dump loaded beside the site's tables and swapped in by one RENAME
-  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in (each keeping its `option_id` where the backup leaves it free, and given a new one where a row of the backup holds it: a move's copy from another install), and live's `home` and `siteurl` written into the backup's own rows, their `option_id`s kept: a restore never changes the site's address, so the link still matches); a failure up to
+  (`RestorePoint::backup`: the plugin's own tables in it passed over, live's own options copied in (each keeping its `option_id` where the backup leaves it free, and given a new one where a row of the backup holds it: a move's copy from another install), and live's `home` and `siteurl` written into the backup's own rows, their `option_id`s kept: a restore never changes the site's address, so the link still matches; a restore of a copy stops before its swap when the disk it loads on falls under 1 GiB free, `RestorePoint::DISK_RESERVE`, filter `mw_restore_disk_reserve`, and an update's roll-back never stops for it); a failure up to
   the swap changes nothing and leaves the restore created with code and why. The lease is renewed (forced) immediately before the marker and the RENAME, and the loader ticks every 20 statements
   and every 2 s of wall time. Just before the RENAME, `mw_restore_swapped` (the restore's ID and what the swap leaves to repair) is written into
   the loaded options table, so the swap and its record are one act: a crash between them is read from live's options on

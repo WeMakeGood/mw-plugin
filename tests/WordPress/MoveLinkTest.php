@@ -62,6 +62,17 @@ final class MoveLinkTest extends \WP_UnitTestCase {
 		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/site.link.response', json_decode( (string) wp_json_encode( $r->get_data()['result'] ), true ) )['ok'] );
 	}
 
+	public function test_hosting_adds_only_hostings_keys_never_under_another_callers_id(): void {
+		$this->link_move( self::$site );
+		$k = array( 'key' => 'key_01JDX9M0V3K3Y8B3N5C7D1E0FB', 'caller' => 'care', 'public' => $this->callers['move']['public'], 'ops' => array( 'site.get' ) );
+		[ , $no ] = $this->call( 'move', 'key.create', array( 'keys' => array( $k ) ) );
+		$this->assertSame( 'not_allowed', $no['refused'] ?? null, 'not a care key' );
+		[ , $no ] = $this->call( 'move', 'key.create', array( 'keys' => array( array( 'caller' => 'hosting', 'key' => $this->callers['care']['key'] ) + $k ) ) );
+		$this->assertSame( 'not_allowed', $no['refused'] ?? null, 'not under care\'s key\'s ID' );
+		[ $status ] = $this->call( 'care', 'site.get', array() );
+		$this->assertSame( 200, $status, 'care\'s key is untouched' );
+	}
+
 	public function test_hostings_key_removes_itself_and_cares_cannot(): void {
 		$this->link_move( self::$site );
 		[ , $no ] = $this->call( 'care', 'key.delete', array( 'keys' => array( $this->callers['care']['key'] ) ) );

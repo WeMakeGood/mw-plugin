@@ -91,7 +91,9 @@ final class Link {
 		}
 		$had  = self::current();
 		$keep = 'hosting' === (string) $args['for'] && null !== $had && (string) $had['site'] === (string) $request['site'] && ! self::home_changed();
-		if ( ! $keep ) {
+		if ( $keep ) {
+			Keys::hosting_only( (array) $args['keys'], 'hosting' ); // the move's keys only, never another caller's replaced
+		} else {
 			Keys::clear();
 		}
 		Keys::put( (array) $args['keys'] );

@@ -372,6 +372,20 @@ final class RestoreTest extends \WP_UnitTestCase {
 		unset( $before );
 	}
 
+	public function test_a_restore_stops_before_its_swap_when_the_disk_falls_under_its_reserve_and_nothing_changes(): void {
+		$backup = $this->backup();
+		$this->change_the_site();
+		$before = $this->tables();
+		add_filter( 'mw_restore_disk_reserve', static fn() => PHP_INT_MAX );
+		$r            = $this->here();
+		[ $id, $got ] = $r->prepare( $backup );
+		[ , $done ]   = $r->apply( $id );
+		remove_all_filters( 'mw_restore_disk_reserve' );
+		$this->assertStringContainsString( 'free on the disk', wp_json_encode( $done ) );
+		wp_cache_flush();
+		$this->assertSame( $before, $this->tables(), 'nothing changed' );
+	}
+
 	public function test_a_restore_never_changes_the_sites_address_so_it_still_answers_signed_requests(): void {
 		global $wpdb;
 		$home    = (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'" );

@@ -55,8 +55,27 @@ final class Keys {
 		}
 	}
 
+	/**
+	 * Hosting adds only hosting's keys, and never under the ID of another caller's key (it can't replace care's, Staging's
+	 * or Backups'). Refused otherwise; other callers pass.
+	 *
+	 * @param array<int, array<string,mixed>> $keys
+	 */
+	public static function hosting_only( array $keys, string $caller ): void {
+		if ( 'hosting' !== $caller ) {
+			return;
+		}
+		foreach ( $keys as $k ) {
+			$had = self::get( (string) ( $k['key'] ?? '' ) );
+			if ( 'hosting' !== ( $k['caller'] ?? null ) || ( null !== $had && 'hosting' !== $had['caller'] ) ) {
+				throw new Refusal( 'not_allowed', 'Hosting adds only its own keys.' );
+			}
+		}
+	}
+
 	/** key.create: adds or replaces keys (a rotation is a new key, then the old one deleted). */
 	public static function create( array $args, array $request ): array {
+		self::hosting_only( (array) $args['keys'], (string) ( $request['caller'] ?? '' ) );
 		self::put( (array) $args['keys'] );
 		return array( 'keys' => array_keys( self::all() ) );
 	}
