@@ -476,7 +476,21 @@ final class RestorePoint {
 		}
 		$res->free();
 		if ( $own ) {
-			$q( "INSERT INTO {$loaded} (option_id, option_name, option_value, autoload) SELECT option_id, option_name, option_value, autoload FROM " . Sql::name( $options ) . ' WHERE option_id IN (' . implode( ',', $own ) . ')' );
+			// Each keeps its option_id where the loaded table has it free (a restore point, a backup of this same site);
+			// where a row of the copy holds it (a move's copy, from another install), it takes a new one.
+			$res = $db->query( "SELECT option_id FROM {$loaded} WHERE option_id IN (" . implode( ',', $own ) . ')' );
+			if ( false === $res ) {
+				throw new Failure( 'database', 'Putting the database back failed: ' . $db->error );
+			}
+			$taken = array_map( 'intval', array_column( $res->fetch_all( MYSQLI_NUM ), 0 ) );
+			$res->free();
+			$free = array_values( array_diff( $own, $taken ) );
+			if ( $free ) {
+				$q( "INSERT INTO {$loaded} (option_id, option_name, option_value, autoload) SELECT option_id, option_name, option_value, autoload FROM " . Sql::name( $options ) . ' WHERE option_id IN (' . implode( ',', $free ) . ')' );
+			}
+			if ( $taken ) {
+				$q( "INSERT INTO {$loaded} (option_name, option_value, autoload) SELECT option_name, option_value, autoload FROM " . Sql::name( $options ) . ' WHERE option_id IN (' . implode( ',', $taken ) . ')' );
+			}
 		}
 		if ( null !== $this->file ) {
 			// A restore never changes the site's address (a backup made at another one, or before a domain change): live's

@@ -336,6 +336,28 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( $keys, $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A ), 'the install\'s own keys are kept' );
 	}
 
+	public function test_a_copy_from_another_install_whose_rows_hold_the_ids_of_this_installs_own_options_is_loaded_and_they_take_new_ids(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$before = $this->tables();
+		// This install's link sits at the option_id the copy's blogname holds (as a move's new install's rows do).
+		$blogname = (int) $wpdb->get_var( "SELECT option_id FROM {$wpdb->options} WHERE option_name = 'blogname'" );
+		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name = 'blogname'" );
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_id = %d WHERE option_name = %s", $blogname, Link::OPTION ) );
+		wp_cache_flush();
+		$link = get_option( Link::OPTION );
+		$r            = $this->here( 'hosting' );
+		[ $id, $got ] = $r->prepare( $backup );
+		[ $status, $done ] = $r->apply( $id );
+		$this->assertSame( 200, $status, wp_json_encode( $done ) );
+		$this->assertSame( 'restored', $done['result']['state'], wp_json_encode( $done ) );
+		wp_cache_flush();
+		$this->assertSame( $blogname, (int) $wpdb->get_var( "SELECT option_id FROM {$wpdb->options} WHERE option_name = 'blogname'" ), 'the copy\'s row keeps its id' );
+		$this->assertNotSame( $blogname, (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_id FROM {$wpdb->options} WHERE option_name = %s", Link::OPTION ) ), 'the link took a new one' );
+		$this->assertSame( $link, get_option( Link::OPTION ), 'and is this install\'s, as it was' );
+		unset( $before );
+	}
+
 	public function test_a_restore_never_changes_the_sites_address_so_it_still_answers_signed_requests(): void {
 		global $wpdb;
 		$home    = (string) $wpdb->get_var( "SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'" );
