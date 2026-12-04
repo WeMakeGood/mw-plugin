@@ -103,7 +103,8 @@ final class Link {
 				'home'   => (string) home_url(),
 			), false );
 		}
-		return Site::report();
+		// What the site runs, as site.link answers it: not whether it's paused or blocked (site.get says that).
+		return array_diff_key( Site::report(), array_flip( array( 'paused', 'running', 'settle', 'blocked_by' ) ) );
 	}
 
 	private static function normal( string $url ): string {

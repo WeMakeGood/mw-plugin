@@ -54,6 +54,14 @@ final class MoveLinkTest extends \WP_UnitTestCase {
 		$this->assertSame( 200, $status, 'care\'s key still works' );
 	}
 
+	public function test_a_paused_site_links_for_a_move_with_an_answer_in_its_contract(): void {
+		update_option( \ManagedWord\Plugin\Pause\Pause::OPTION, wp_json_encode( array( 'since' => time(), 'until' => time() + 600, 'reason' => 'move' ) ), true );
+		$r = $this->link_move( self::$site );
+		delete_option( \ManagedWord\Plugin\Pause\Pause::OPTION );
+		$this->assertSame( 200, $r->get_status(), (string) wp_json_encode( $r->get_data() ) );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/site.link.response', json_decode( (string) wp_json_encode( $r->get_data()['result'] ), true ) )['ok'] );
+	}
+
 	public function test_hostings_key_removes_itself_and_cares_cannot(): void {
 		$this->link_move( self::$site );
 		[ , $no ] = $this->call( 'care', 'key.delete', array( 'keys' => array( $this->callers['care']['key'] ) ) );
