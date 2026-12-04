@@ -43,5 +43,6 @@ final class LinkTest extends TestCase {
 		$this->assertTrue( Link::refuses( 'pull.create' ) );
 		$this->assertFalse( Link::refuses( 'site.get' ) );
 		$this->assertFalse( Link::refuses( 'site.link' ) );
+		$this->assertFalse( Link::refuses( 'key.delete' ) ); // only takes access away: a move's key is revoked after the address changes
 	}
 }

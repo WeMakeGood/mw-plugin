@@ -49,9 +49,12 @@ final class Link {
 		return self::normal( $linked ) !== self::normal( $home );
 	}
 
-	/** Operations refused while the site's address differs from the one it was linked at. */
+	/**
+	 * Operations refused while the site's address differs from the one it was linked at. Removing a key never is: it only
+	 * takes access away (a move's key is revoked on the new install after its address has become the domain).
+	 */
 	public static function refuses( string $op ): bool {
-		return self::home_changed() && ! in_array( $op, array( 'site.get', 'site.link' ), true );
+		return self::home_changed() && ! in_array( $op, array( 'site.get', 'site.link', 'key.delete' ), true );
 	}
 
 	/** A new one-time code, shown once; only its hash is kept. */
@@ -75,19 +78,31 @@ final class Link {
 		return true;
 	}
 
-	/** site.link: checks the code, records the link at the site's current address, and stores the callers' keys. */
+	/**
+	 * site.link: checks the code, records the link at the site's current address, and stores the callers' keys.
+	 *
+	 * Linking for hosting (a move) a site already linked as this same site, at the address it was linked at, adds the
+	 * keys given (replacing any with the same IDs) and keeps the others and the link as they are: a care site moving
+	 * onto our hosting keeps care's keys. Any other link starts afresh, every key before it removed.
+	 */
 	public static function link( array $args, array $request ): array {
 		if ( ! self::use_code( (string) $args['code'], time() ) ) {
 			throw new Refusal( 'bad_code', 'The code is wrong, used, or older than an hour: make a new one in the site\'s admin.' );
 		}
-		Keys::clear();
+		$had  = self::current();
+		$keep = 'hosting' === (string) $args['for'] && null !== $had && (string) $had['site'] === (string) $request['site'] && ! self::home_changed();
+		if ( ! $keep ) {
+			Keys::clear();
+		}
 		Keys::put( (array) $args['keys'] );
-		update_option( self::OPTION, array(
-			'site'   => (string) $request['site'],
-			'linked' => gmdate( 'c' ),
-			'for'    => (string) $args['for'],
-			'home'   => (string) home_url(),
-		), false );
+		if ( ! $keep ) {
+			update_option( self::OPTION, array(
+				'site'   => (string) $request['site'],
+				'linked' => gmdate( 'c' ),
+				'for'    => (string) $args['for'],
+				'home'   => (string) home_url(),
+			), false );
+		}
 		return Site::report();
 	}
 

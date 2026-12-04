@@ -91,6 +91,10 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   `history.list` (care), drift.get's `history`, retention (`History::prune`, daily) and Tools → Site history
   (`Screen`, with its CSV export). `tests/Measure/history.php` measures its cost, with and without the plugin;
   `tests/Measure/history-release.php` records a large release under a 128M limit (the suite runs it at 63,360 changes).
+- Moves: `site.link` for `hosting` on a site already linked as the same site, at its linked address, adds the move's keys
+  and keeps the others and the link (a care site moving keeps care's keys); any other link starts afresh. Hosting's key
+  may remove itself with `key.delete` (a move's key is the only key hosting holds, and revoking it ends the move), and
+  `key.delete` is answered even after the site's address changed, since it only takes access away.
 - Pausing (`src/Pause/`): `site.pause` and `site.resume`, hosting only, for a move's final copy. The pause is the option
   `mw_pause` (never pulled or released); visitors get the update's own maintenance gate (`Maintenance::pause()`: no
   pass, the file's time set ten minutes before the pause ends, so WordPress honours it exactly until then with nothing
@@ -109,8 +113,8 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   pull also writes `config.json` (`Pull\Config`: wp-config.php tokenised, never run).
 - Restores (`src/Restore/`): `restore.create`, `restore.get`, `restore.apply`, `restore.update` (a stopped restore
   ended, `abandoned`, with a note and the step it stopped at; before the swap its working tables dropped, after it the
-  swap finished by `repair()` and the plugin kept active, then maintenance off, no longer named), Backups only (no other caller's key can
-  ever be allowed them), answered by `restore.php` beside `stream.php` and by the signed route where WordPress runs
+  swap finished by `repair()` and the plugin kept active, then maintenance off, no longer named), Backups and hosting (a
+  move's copy loaded into the new install on its own server) only (no other caller's key can ever be allowed them), answered by `restore.php` beside `stream.php` and by the signed route where WordPress runs
   whole. `restore.php` refuses a request without well-formed headers before WordPress is touched, then loads WordPress
   only under `SHORTINIT` (with `MW_PLUGIN_STREAM`); when even that fails (an error thrown, a fatal error, or WordPress
   ending the request while it loads, caught by a shutdown function with its output dropped), it answers with nothing of
@@ -121,7 +125,7 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   verified request (our team restores by hand). `X-MW-WordPress` (`database`, `none`) is sent only once verified. Signed requests pass the signed route's own
   checks (`Request\Envelope`), with keys, link and one-use values read on the plugin's own connection. Everything a
   restore reads or writes goes through `Env` on `Release\Db`, never `$wpdb` or WordPress's caches; the lease through
-  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is Backups' as a whole (any of its keys reads, applies, resumes or resolves it), a record of kind `restore` (ID `rst_`)
+  `DbLeaseStore` (the same row and JSON as `WordPressLeaseStore`). A restore is its callers' as a whole (any key allowed the restore's operations reads, applies, resumes or resolves it), a record of kind `restore` (ID `rst_`)
   in the release tables, its folder `release-<id>` (cleaned up as a release's: `Releases::DIR_RE`). Its units: 0 the
   manifest (`files/restore-manifest`: prefix, layout, lists' sizes, `leave_alone`), 1 the dump (the pull's
   `database.sql.gz` format), 2 to 4 each walked root's list (`files/restore-list`, a line per entry, in a depth-first

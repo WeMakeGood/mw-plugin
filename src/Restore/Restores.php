@@ -63,13 +63,13 @@ final class Restores {
 	const UNITS_PAGE = 1000;
 
 	/**
-	 * The operations, for Backups only, on the signed route ($env null: the site as WordPress gives it) or on
+	 * The operations, for Backups and hosting (a move's copy loaded into the new install on its own server), on the signed route ($env null: the site as WordPress gives it) or on
 	 * restore.php ($env: the site as it loaded there).
 	 */
 	public static function register( Ops $ops, ?\Closure $env = null ): void {
 		$own     = null === $env; // opened here for each operation, and closed after it
 		$env   ??= static fn(): Env => Env::wordpress();
-		$backups = array( 'backups' );
+		$backups = array( 'backups', 'hosting' );
 		$ops->add( 'restore.create', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::create( $e, $a, (string) $r['key'] ), $own ) );
 		$ops->add( 'restore.get', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::get( $e, (string) $a['restore'], (string) $r['key'], (int) ( $a['units_from'] ?? 0 ) ), $own ) );
 		$ops->add( 'restore.update', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::resolve( $e, $a, (string) $r['key'] ), $own ) );
@@ -121,9 +121,9 @@ final class Restores {
 	}
 
 	/**
-	 * The restore's record; otherwise unknown_restore. Any of Backups' keys reads, applies and resumes a restore another
-	 * of them made (a key rotated, another of its workers): only Backups' keys are ever allowed these operations (Ops),
-	 * so no other caller can reach one. $key is kept for the record (owner_key: the key that made it).
+	 * The restore's record; otherwise unknown_restore. Any key allowed these operations (Backups', or hosting's for a
+	 * move) reads, applies and resumes a restore another of them made (a key rotated, another of its workers): no other
+	 * caller can ever be allowed them (Ops). $key is kept for the record (owner_key: the key that made it).
 	 */
 	public static function mine( Store $store, string $id, string $key ): array {
 		$r = preg_match( self::ID_RE, $id ) ? $store->release( $id ) : null;

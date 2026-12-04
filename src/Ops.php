@@ -2,7 +2,8 @@
 /**
  * The operations this plugin answers: each with the callers it may ever be allowed to, and its handler. A caller's
  * key names the operations it's allowed; a key can never be allowed an operation its caller isn't listed for here, so
- * only Backups can ever restore, and only hosting can pause a site.
+ * only Backups and hosting (loading a move's copy into the new install) can ever restore, and only hosting can pause a
+ * site.
  */
 
 namespace ManagedWord\Plugin;

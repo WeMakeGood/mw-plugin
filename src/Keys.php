@@ -61,11 +61,14 @@ final class Keys {
 		return array( 'keys' => array_keys( self::all() ) );
 	}
 
-	/** key.delete: removes keys. The key that signed this request can't remove itself. */
+	/**
+	 * key.delete: removes keys. The key that signed this request can't remove itself, except hosting's: a move's key is
+	 * the only key hosting holds for the site, and revoking it is how the move ends.
+	 */
 	public static function delete( array $args, array $request ): array {
 		global $wpdb;
 		foreach ( (array) $args['keys'] as $id ) {
-			if ( $id === $request['key'] ) {
+			if ( $id === $request['key'] && 'hosting' !== ( $request['caller'] ?? '' ) ) {
 				throw new Refusal( 'not_allowed', 'A key cannot remove itself.' );
 			}
 		}

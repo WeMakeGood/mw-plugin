@@ -96,7 +96,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 			'care'    => array( 'site.link', 'site.get', 'history.list', 'restore.create', 'restore.get', 'restore.apply' ),
 			'staging' => array( 'site.get', 'pull.create', 'release.create', 'release.get', 'release.apply', 'update.apply', 'reservation.create', 'restore.create', 'restore.get', 'restore.apply' ),
 			'backups' => array( 'pull.create', 'pull.get', 'pull.delete', 'restore.create', 'restore.get', 'restore.apply', 'restore.update' ),
-			'hosting' => array( 'site.get', 'site.pause', 'site.resume', 'restore.create' ),
+			'hosting' => array( 'site.get', 'site.pause', 'site.resume', 'restore.create', 'restore.get', 'restore.apply', 'restore.update' ),
 		);
 		$ops['backups2'] = $ops['backups']; // a second key of Backups' (a rotation, another of its workers)
 		$ids  = array( 'care' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WZ', 'staging' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WX', 'backups' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WV', 'hosting' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WT', 'backups2' => 'key_01JDX7K2M4N6P8Q0R2S4T6V8WS' );
@@ -111,10 +111,10 @@ final class RestoreTest extends \WP_UnitTestCase {
 
 	/* ------------------------------------------------------------------------------------------ transports */
 
-	/** Backups in this process: the signed route, and pushes straight into Endpoint::push. */
-	private function here(): Restorer {
+	/** Backups (or hosting, loading a move's copy) in this process: the signed route, and pushes straight into Endpoint::push. */
+	private function here( string $caller = 'backups' ): Restorer {
 		return new Restorer(
-			fn( string $op, array $args ): array => $this->call( 'backups', $op, $args ),
+			fn( string $op, array $args ): array => $this->call( $caller, $op, $args ),
 			static function ( string $body, string $token ): array {
 				$out    = '';
 				$status = 0;
@@ -312,6 +312,28 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( 'restored', $r->get( $id )['state'] );
 		[ , $again ] = $this->call( 'backups', 'restore.create', array( 'restore' => $id, 'summary' => array( 'size' => 2, 'sha256' => str_repeat( 'a', 64 ) ) ) );
 		$this->assertSame( 'request_reused', $again['refused'] );
+	}
+
+	public function test_hostings_key_loads_a_moves_copy_as_backups_restores_a_backup(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$before = $this->tables();
+		$keys   = $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A );
+		$this->change_the_site();
+		$r            = $this->here( 'hosting' );
+		[ $id, $got ] = $r->prepare( $backup );
+		$this->assertSame( 'created', $got['state'] );
+		$restored = null;
+		add_action( 'mw_restore_checking', function () use ( &$restored ): void {
+			$restored = $this->tables();
+		} );
+		[ $status, $done ] = $r->apply( $id );
+		$this->assertSame( 200, $status, wp_json_encode( $done ) );
+		$this->assertSame( 'restored', $done['result']['state'], wp_json_encode( $done ) );
+		wp_cache_flush();
+		$this->assertSame( $before, $restored, 'every table is the copy\'s' );
+		$this->assert_files( $backup );
+		$this->assertSame( $keys, $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A ), 'the install\'s own keys are kept' );
 	}
 
 	public function test_a_restore_never_changes_the_sites_address_so_it_still_answers_signed_requests(): void {
@@ -927,10 +949,16 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertNull( Lease::wordpress()->held( time() ) );
 	}
 
-	public function test_only_backups_keys_can_restore_on_either_endpoint_and_a_push_needs_the_restores_own_token(): void {
+	public function test_only_backups_and_hostings_keys_can_restore_on_either_endpoint_and_a_push_needs_the_restores_own_token(): void {
 		$id   = 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N';
 		$args = array( 'restore' => $id, 'summary' => array( 'size' => 10, 'sha256' => str_repeat( 'a', 64 ) ) );
-		foreach ( array( 'care', 'staging', 'hosting' ) as $caller ) {
+		// Hosting's key, loading a move's copy into the new install, may be allowed them, on either endpoint.
+		$moved = array( 'restore' => 'rst_01JDXB2C4D6E8F0G2H4J6K8M0P', 'summary' => $args['summary'] );
+		[ $status, $made ] = $this->call( 'hosting', 'restore.create', $moved );
+		$this->assertSame( 200, $status, wp_json_encode( $made ) );
+		[ $status, $made ] = $this->http( 'hosting' )->call( 'restore.get', array( 'restore' => $moved['restore'] ) );
+		$this->assertSame( 200, $status, wp_json_encode( $made ) );
+		foreach ( array( 'care', 'staging' ) as $caller ) {
 			[ $status, $no ] = $this->call( $caller, 'restore.create', $args );
 			$this->assertSame( array( 403, 'not_allowed' ), array( $status, $no['refused'] ?? null ), $caller );
 			$r = $this->http( $caller );
