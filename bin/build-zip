@@ -1,0 +1,30 @@
+#!/bin/bash
+# The plugin as it's installed: dist/managedword.zip (a folder managedword/ with the plugin's code, its contracts'
+# schemas, the prefixed JSON Schema library and Composer's autoloader without the development packages), and its
+# SHA-256 in dist/managedword.zip.sha256. Built from what git tracks at HEAD, so uncommitted changes aren't in it;
+# hosting installs it on a move's new install (and on our old copy of a site moving between our servers).
+#   bin/build-zip
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -d vendor-prefixed ] || { echo "run composer install first (it builds vendor-prefixed)" >&2; exit 1; }
+B=$(mktemp -d)
+trap 'rm -rf "$B"' EXIT
+P=$B/managedword
+mkdir -p "$P"
+git archive HEAD managedword.php stream.php restore.php LICENSE README.md composer.json composer.lock src contracts | tar -x -C "$P"
+find "$P/contracts" -type d -name '*.examples' -prune -exec rm -rf {} +
+cp -R vendor-prefixed "$P/vendor-prefixed"
+# Composer's autoloader without the development packages and without running the prefixing again (vendor-prefixed is
+# already built); the autoloader requires vendor-prefixed's, as composer install's own script leaves it.
+(cd "$P" && composer install --no-dev --no-scripts --no-interaction --quiet --classmap-authoritative)
+grep -q "vendor-prefixed/autoload.php" "$P/vendor/autoload.php" || \
+	{ php -r '$f=$argv[1]; $s=file_get_contents($f); $s=str_replace("require_once __DIR__ . '"'"'/composer/autoload_real.php'"'"';", "if (file_exists(__DIR__ . '"'"'/../vendor-prefixed/autoload.php'"'"')) {\n    require_once __DIR__ . '"'"'/../vendor-prefixed/autoload.php'"'"';\n}\n\nrequire_once __DIR__ . '"'"'/composer/autoload_real.php'"'"';", $s); file_put_contents($f, $s);' "$P/vendor/autoload.php"; }
+rm -f "$P/composer.json" "$P/composer.lock"
+rm -rf "$P/vendor/opis"   # the prefixed copy is the one used
+mkdir -p dist
+rm -f dist/managedword.zip
+# Reproducible: names sorted, times fixed.
+find "$P" -exec touch -h -t 202601010000 {} +
+(cd "$B" && find managedword | LC_ALL=C sort | zip -q -X -D -@ "$OLDPWD/dist/managedword.zip")
+shasum -a 256 dist/managedword.zip | cut -d' ' -f1 >dist/managedword.zip.sha256
+echo "dist/managedword.zip $(cat dist/managedword.zip.sha256) $(wc -c <dist/managedword.zip) bytes"

@@ -181,6 +181,9 @@ previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP s
   makes a release (its manifest pushed as unit 0), pushes its file through `stream.php` and the fallback route,
   applies it, and undoes it with a second release, over HTTP; applies an update to a test plugin; and restores a backup
   of the site through `restore.php` (its pushes in bodies of 1 MB, nginx's default limit).
+- `bin/build-zip`: the plugin as installed, `dist/managedword.zip` (from git's HEAD; schemas without their examples,
+  the prefixed library, Composer's autoloader without development packages; reproducible), with its SHA-256 beside it.
+  Hosting installs it on a move's new install, and on our own old copy of a site moving between our servers.
 - `vendor/bin/phpunit`: the unit tests, no WordPress. `bin/check-wordpress`: WordPress's own suite under wp-env
   (needs Docker; `npm install` first).
 - Each piece of work is a branch off `main`, merged back fast-forward when tagged, then deleted.
