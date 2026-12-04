@@ -70,10 +70,13 @@ final class Restores {
 		$own     = null === $env; // opened here for each operation, and closed after it
 		$env   ??= static fn(): Env => Env::wordpress();
 		$backups = array( 'backups', 'hosting' );
-		$ops->add( 'restore.create', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::create( $e, $a, (string) $r['key'] ), $own ) );
-		$ops->add( 'restore.get', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::get( $e, (string) $a['restore'], (string) $r['key'], (int) ( $a['units_from'] ?? 0 ) ), $own ) );
-		$ops->add( 'restore.update', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::resolve( $e, $a, (string) $r['key'] ), $own ) );
-		$ops->add( 'restore.apply', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => self::apply( $e, (string) $a['restore'], (string) $r['key'], isset( $r['by'] ) ? (string) $r['by'] : null ), $own ) );
+		// Each operation is its caller's: the owner it records and checks is the caller with its key ("hosting:key_…").
+		$own_of = static fn( array $r ): string => (string) $r['caller'] . ':' . (string) $r['key'];
+		$guard  = static fn( Env $e, array $r ) => self::hosting_may( $e, (string) $r['caller'] );
+		$ops->add( 'restore.create', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => $guard( $e, $r ) ?? self::create( $e, $a, $own_of( $r ) ), $own ) );
+		$ops->add( 'restore.get', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => $guard( $e, $r ) ?? self::get( $e, (string) $a['restore'], $own_of( $r ), (int) ( $a['units_from'] ?? 0 ) ), $own ) );
+		$ops->add( 'restore.update', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => $guard( $e, $r ) ?? self::resolve( $e, $a, $own_of( $r ) ), $own ) );
+		$ops->add( 'restore.apply', $backups, static fn( array $a, array $r ): array => self::with( $env, static fn( Env $e ): array => $guard( $e, $r ) ?? self::apply( $e, (string) $a['restore'], $own_of( $r ), isset( $r['by'] ) ? (string) $r['by'] : null ), $own ) );
 	}
 
 	/**
@@ -121,13 +124,34 @@ final class Restores {
 	}
 
 	/**
-	 * The restore's record; otherwise unknown_restore. Any key allowed these operations (Backups', or hosting's for a
-	 * move) reads, applies and resumes a restore another of them made (a key rotated, another of its workers): no other
-	 * caller can ever be allowed them (Ops). $key is kept for the record (owner_key: the key that made it).
+	 * Hosting restores only into an install that is a move's new one: linked for hosting, and holding no other caller's
+	 * key (a care site, or one Backups keeps, is never restored by hosting). Null when the caller may go on.
 	 */
-	public static function mine( Store $store, string $id, string $key ): array {
+	public static function hosting_may( Env $env, string $caller ): ?array {
+		if ( 'hosting' !== $caller ) {
+			return null;
+		}
+		$link = $env->option_array( 'mw_link' ); // Link::OPTION, read without WordPress (restore.php may run bare)
+		if ( ! is_array( $link ) || 'hosting' !== ( $link['for'] ?? null ) ) {
+			throw new Refusal( 'not_allowed', 'Hosting restores only into a move\'s new install, linked for hosting.' );
+		}
+		foreach ( (array) $env->db->all( 'SELECT DISTINCT caller FROM `' . $env->prefix . 'mw_keys`' ) as $row ) {
+			if ( 'hosting' !== (string) ( $row['caller'] ?? '' ) ) {
+				throw new Refusal( 'not_allowed', 'Hosting restores only into a move\'s new install, which holds no other caller\'s key.' );
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The restore's record; otherwise unknown_restore. A restore is its caller's (Backups', or hosting's for a move): any
+	 * of that caller's keys reads, applies and resumes it (a key rotated, another of its workers), and no other caller's.
+	 * $owner is the caller and its key ("backups:key_…"), kept as owner_key; a record without a caller is Backups'.
+	 */
+	public static function mine( Store $store, string $id, string $owner ): array {
 		$r = preg_match( self::ID_RE, $id ) ? $store->release( $id ) : null;
-		if ( null === $r || 'restore' !== ( $r['kind'] ?? '' ) ) {
+		$of = static fn( string $o ): string => str_contains( $o, ':' ) ? strstr( $o, ':', true ) : 'backups';
+		if ( null === $r || 'restore' !== ( $r['kind'] ?? '' ) || $of( (string) $r['owner_key'] ) !== $of( $owner ) ) {
 			throw new Refusal( 'unknown_restore', 'No such restore: it was never made here, or was removed.' );
 		}
 		return $r;

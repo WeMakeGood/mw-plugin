@@ -88,7 +88,9 @@ final class Envelope {
 			// A held key relinking the site must be among the keys it brings, unchanged, so the link stores the key that signed it.
 			return self::no( 'bad_signature', "site.link isn't signed by a key it brings." );
 		}
-		if ( ! in_array( $op, (array) $key['ops'], true ) || ! $this->ops->allows( $op, (string) $key['caller'] ) ) {
+		// A key a site.link brings links the site by the owner's code, whatever operations it's then allowed: it needn't
+		// keep site.link (a move's key never does). A held key is allowed only its own operations.
+		if ( ( ! $linking && ! in_array( $op, (array) $key['ops'], true ) ) || ! $this->ops->allows( $op, (string) $key['caller'] ) ) {
 			return self::no( 'not_allowed', "That key isn't allowed {$op}." );
 		}
 		if ( ! $this->contracts->check( 'roles/live/request', $obj )['ok'] ) {

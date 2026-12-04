@@ -71,6 +71,11 @@ final class Keys {
 			if ( $id === $request['key'] && 'hosting' !== ( $request['caller'] ?? '' ) ) {
 				throw new Refusal( 'not_allowed', 'A key cannot remove itself.' );
 			}
+			// Hosting removes only hosting's keys (a move's): never care's, Staging's or Backups'.
+			$k = self::get( (string) $id );
+			if ( 'hosting' === ( $request['caller'] ?? '' ) && null !== $k && 'hosting' !== $k['caller'] ) {
+				throw new Refusal( 'not_allowed', 'Hosting removes only its own keys.' );
+			}
 		}
 		foreach ( (array) $args['keys'] as $id ) {
 			$wpdb->delete( Schema::keys(), array( 'key_id' => (string) $id ) );

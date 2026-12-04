@@ -30,7 +30,7 @@ final class MoveLinkTest extends \WP_UnitTestCase {
 
 	private function link_move( string $site ): \WP_REST_Response {
 		$this->callers['move'] = array( 'key' => self::MOVE ) + $this->pair();
-		$keys = array( array( 'key' => self::MOVE, 'caller' => 'hosting', 'public' => $this->callers['move']['public'], 'ops' => array( 'site.link', 'site.get', 'site.pause', 'site.resume', 'pull.create', 'pull.get', 'pull.delete', 'key.delete' ) ) );
+		$keys = array( array( 'key' => self::MOVE, 'caller' => 'hosting', 'public' => $this->callers['move']['public'], 'ops' => array( 'site.get', 'site.pause', 'site.resume', 'pull.create', 'pull.get', 'pull.delete', 'key.delete' ) ) ); // no site.link: a key it brings needn't keep it
 		return $this->send( 'site.link', array( 'code' => Link::new_code( time() ), 'for' => 'hosting', 'keys' => $keys ), self::MOVE, $this->callers['move']['secret'], $site );
 	}
 
@@ -66,6 +66,8 @@ final class MoveLinkTest extends \WP_UnitTestCase {
 		$this->link_move( self::$site );
 		[ , $no ] = $this->call( 'care', 'key.delete', array( 'keys' => array( $this->callers['care']['key'] ) ) );
 		$this->assertSame( 'not_allowed', $no['refused'] ?? null );
+		[ , $no ] = $this->call( 'move', 'key.delete', array( 'keys' => array( $this->callers['care']['key'] ) ) );
+		$this->assertSame( 'not_allowed', $no['refused'] ?? null, 'hosting removes only hosting\'s keys' );
 		// The site's address changed since it was linked (a move's new install answering at the domain now): removing a key is still answered.
 		add_filter( 'home_url', static fn() => 'https://alderstreet-moved.example' );
 		[ $status, $done ] = $this->call( 'move', 'key.delete', array( 'keys' => array( self::MOVE ) ) );

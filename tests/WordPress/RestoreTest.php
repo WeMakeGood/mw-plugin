@@ -109,6 +109,18 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( 200, $r->get_status(), (string) wp_json_encode( $r->get_data() ) );
 	}
 
+	/**
+	 * The site as a move's new install: linked for hosting, holding hosting's key alone (allowed the restore's
+	 * operations), as the move recipe leaves it.
+	 */
+	private function as_move_install(): void {
+		global $wpdb;
+		$wpdb->query( "DELETE FROM {$wpdb->prefix}mw_keys" );
+		update_option( Link::OPTION, array( 'site' => self::$site, 'linked' => gmdate( 'c' ), 'for' => 'hosting', 'home' => home_url() ), false );
+		\ManagedWord\Plugin\Keys::put( array( array( 'key' => $this->callers['hosting']['key'], 'caller' => 'hosting', 'public' => $this->callers['hosting']['public'], 'ops' => array( 'site.get', 'restore.create', 'restore.get', 'restore.apply', 'restore.update', 'key.delete' ) ) ) );
+		wp_cache_flush();
+	}
+
 	/* ------------------------------------------------------------------------------------------ transports */
 
 	/** Backups (or hosting, loading a move's copy) in this process: the signed route, and pushes straight into Endpoint::push. */
@@ -318,6 +330,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		global $wpdb;
 		$backup = $this->backup();
 		$before = $this->tables();
+		$this->as_move_install();
 		$keys   = $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A );
 		$this->change_the_site();
 		$r            = $this->here( 'hosting' );
@@ -343,6 +356,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		// This install's link sits at the option_id the copy's blogname holds (as a move's new install's rows do).
 		$blogname = (int) $wpdb->get_var( "SELECT option_id FROM {$wpdb->options} WHERE option_name = 'blogname'" );
 		$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name = 'blogname'" );
+		$this->as_move_install();
 		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_id = %d WHERE option_name = %s", $blogname, Link::OPTION ) );
 		wp_cache_flush();
 		$link = get_option( Link::OPTION );
@@ -974,12 +988,23 @@ final class RestoreTest extends \WP_UnitTestCase {
 	public function test_only_backups_and_hostings_keys_can_restore_on_either_endpoint_and_a_push_needs_the_restores_own_token(): void {
 		$id   = 'rst_01JDXB2C4D6E8F0G2H4J6K8M0N';
 		$args = array( 'restore' => $id, 'summary' => array( 'size' => 10, 'sha256' => str_repeat( 'a', 64 ) ) );
-		// Hosting's key, loading a move's copy into the new install, may be allowed them, on either endpoint.
+		// Hosting's key is refused them on a site linked for care, or holding other callers' keys.
 		$moved = array( 'restore' => 'rst_01JDXB2C4D6E8F0G2H4J6K8M0P', 'summary' => $args['summary'] );
+		[ , $no ] = $this->call( 'hosting', 'restore.create', $moved );
+		$this->assertSame( 'not_allowed', $no['refused'] ?? null, 'not on a care site' );
+		// Backups' restore is Backups' alone: hosting's key, even where it may restore, can't read it.
+		$theirs = array( 'restore' => 'rst_01JDXB2C4D6E8F0G2H4J6K8M0Q', 'summary' => $args['summary'] );
+		[ $status ] = $this->call( 'backups', 'restore.create', $theirs );
+		$this->assertSame( 200, $status );
+		$this->as_move_install();
+		[ , $no ] = $this->call( 'hosting', 'restore.get', array( 'restore' => $theirs['restore'] ) );
+		$this->assertSame( 'unknown_restore', $no['refused'] ?? null, 'a restore is its caller\'s' );
+		// On a move's new install, on either endpoint.
 		[ $status, $made ] = $this->call( 'hosting', 'restore.create', $moved );
 		$this->assertSame( 200, $status, wp_json_encode( $made ) );
 		[ $status, $made ] = $this->http( 'hosting' )->call( 'restore.get', array( 'restore' => $moved['restore'] ) );
 		$this->assertSame( 200, $status, wp_json_encode( $made ) );
+		$this->link_restore();
 		foreach ( array( 'care', 'staging' ) as $caller ) {
 			[ $status, $no ] = $this->call( $caller, 'restore.create', $args );
 			$this->assertSame( array( 403, 'not_allowed' ), array( $status, $no['refused'] ?? null ), $caller );
