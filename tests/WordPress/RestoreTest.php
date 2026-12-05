@@ -349,6 +349,28 @@ final class RestoreTest extends \WP_UnitTestCase {
 		$this->assertSame( $keys, $wpdb->get_results( "SELECT * FROM {$wpdb->prefix}mw_keys ORDER BY key_id", ARRAY_A ), 'the install\'s own keys are kept' );
 	}
 
+	public function test_a_moves_copy_loads_on_a_server_whose_sql_mode_is_mysql_8s_default_which_refuses_zero_dates(): void {
+		global $wpdb;
+		$backup = $this->backup();
+		$this->as_move_install();
+		$this->change_the_site();
+		// MySQL 8's default, as our servers have it: NO_ZERO_DATE refuses wp_comments' and wp_posts' own zero-date
+		// defaults on a connection that keeps it. Each new connection the restore opens takes it.
+		$was = (string) $wpdb->get_var( 'SELECT @@GLOBAL.sql_mode' );
+		$this->assertNotFalse( $wpdb->query( "SET GLOBAL sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'" ), 'the test sets the server\'s mode' );
+		try {
+			$this->assertStringContainsString( "'0000-00-00 00:00:00'", (string) $wpdb->get_row( "SHOW CREATE TABLE {$wpdb->comments}", ARRAY_N )[1], 'WordPress\'s own zero-date default' );
+			$r            = $this->here( 'hosting' );
+			[ $id, $got ] = $r->prepare( $backup );
+			$this->assertSame( 'created', $got['state'] );
+			[ $status, $done ] = $r->apply( $id );
+			$this->assertSame( 200, $status, wp_json_encode( $done ) );
+			$this->assertSame( 'restored', $done['result']['state'], wp_json_encode( $done ) );
+		} finally {
+			$wpdb->query( "SET GLOBAL sql_mode = '" . esc_sql( $was ) . "'" );
+		}
+	}
+
 	public function test_a_copy_from_another_install_whose_rows_hold_the_ids_of_this_installs_own_options_is_loaded_and_they_take_new_ids(): void {
 		global $wpdb;
 		$backup = $this->backup();

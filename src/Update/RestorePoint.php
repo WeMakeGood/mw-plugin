@@ -48,7 +48,10 @@ final class RestorePoint {
 	const FILE = 'restore.sql.gz';
 
 	/** The SET lines the export writes at the top of a dump, and only these. */
-	const SETS = array( 'SET NAMES utf8mb4', "SET TIME_ZONE='+00:00'", 'SET FOREIGN_KEY_CHECKS=0', 'SET UNIQUE_CHECKS=0', "SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO'" );
+	/** The SQL mode a restore point loads under (its dump says so): none of MySQL's strict or zero-date modes. */
+	const MODE = 'NO_AUTO_VALUE_ON_ZERO';
+
+	const SETS = array( 'SET NAMES utf8mb4', "SET TIME_ZONE='+00:00'", 'SET FOREIGN_KEY_CHECKS=0', 'SET UNIQUE_CHECKS=0', "SET SQL_MODE='" . self::MODE . "'" );
 
 	/** The free disk a load keeps, in bytes: 1 GiB. */
 	const DISK_RESERVE = 1073741824;
@@ -170,6 +173,9 @@ final class RestorePoint {
 			if ( null !== $row ) {
 				return "the table {$row[0]} has a trigger, which a restore point doesn't keep";
 			}
+			// Each CREATE tried under the SQL mode the restore makes it under, not the server's own: MySQL 8's default
+			// (NO_ZERO_DATE among it) refuses WordPress's own zero-date defaults, which the restore loads as they are.
+			$db->query( "SET SESSION sql_mode = '" . self::MODE . "'" );
 			$point = new self( "release-{$id}", $prefix );
 			$point->clear( $db, true ); // run under the update's lease: any other working table is a stopped restore's
 			$tag = self::tag( $id );
