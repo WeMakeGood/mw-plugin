@@ -5,5 +5,8 @@
 	"plugins": [],
 	"mappings": {
 		"wp-content/plugins/managedword": "."
+	},
+	"lifecycleScripts": {
+		"afterStart": "bin/db-mode"
 	}
 }

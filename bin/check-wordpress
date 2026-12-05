@@ -11,5 +11,6 @@ KEEP=0
 if [ "${1:-}" = --keep ]; then KEEP=1; shift; fi
 [ "${1:-}" = -- ] && shift
 npx wp-env start --auto-port
+bin/db-mode
 [ $KEEP = 1 ] || trap 'npx wp-env stop' EXIT
 npx wp-env run cli --env-cwd=wp-content/plugins/managedword vendor/bin/phpunit -c phpunit.wordpress.xml.dist "$@"

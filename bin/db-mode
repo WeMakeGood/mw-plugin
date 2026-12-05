@@ -1,0 +1,13 @@
+#!/bin/bash
+# wp-env's database under MySQL 8's default sql_mode, as our servers' MySQL runs: wp-env's own (MariaDB) leaves out
+# NO_ZERO_DATE and NO_ZERO_IN_DATE, under which a restore's preflight passed here and failed on a server. Set globally,
+# so every connection the plugin opens of its own takes it (WordPress's own connection drops the modes it can't use).
+# Run after every `wp-env start` (.wp-env.json's afterStart, and the checks that start wp-env call it too); it says
+# the mode it found and fails when it isn't this one.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+MODE=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+npx wp-env run cli wp db query "SET GLOBAL sql_mode = '$MODE'" >/dev/null 2>&1 || true
+got=$(npx wp-env run cli wp db query "SELECT @@GLOBAL.sql_mode" --skip-column-names 2>/dev/null | tr -d '\r' | tail -1)
+[ "$got" = "$MODE" ] || { echo "wp-env's database runs sql_mode '$got', not MySQL 8's default" >&2; exit 1; }
+echo "wp-env's database: sql_mode $got (MySQL 8's default)"
