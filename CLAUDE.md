@@ -7,6 +7,10 @@ GPL-2.0-or-later.
 Plugin, and the rules every piece follows. Where this repository and `System.md` differ, `System.md` is right. The
 previous plugin is `mw-plugin-archive-2026-11` (still installed in the LocalWP site `mw-fixture`): reference only.
 
+## Human review: nothing a person uses is done until a person has tried it
+
+Rule of the platform hub (Chris, 2026-12-08), binding here: any change whose behaviour a person meets (a customer, an owner, a developer or our team: a page, a checkout, an account screen, an email, a site or server set up, an app, a move, a release, an update, a report) isn't done, merged as finished or released until a person has tried it and answered. Purely synthetic coverage (a function consistently returns the right result) is exempt. The session that did the work prepares a human review in the hub's `Reviews/<what> human review <date>/`, from `Reviews/TEMPLATE human review.md`: the thing ready to try (never live or real money unless Chris chose that), a script of steps with what the reviewer should see, the questions it answers (each tied to `Design/Product.md`), and a place for the reviewer's response, which the session acts on. Until it's accepted, the work is "waiting on review"; a passing test is reported as what it is, never as "it works". The rule in full: `/Users/chris.frazier.wemakegood.org/Library/CloudStorage/GoogleDrive-chris.frazier@wemakegood.org/Shared drives/MG - Operations/Projects/2) Active/MW2611001 Managed Word Platform/CLAUDE.md` → Rules for all work on the platform.
+
 ## Working here
 - PHP 8.1 or later. The JSON Schema library is prefixed (`ManagedWord\Plugin\Vendor\…`) by Strauss on `composer install`.
 - `contracts/roles/live/`: the `live` role, owned here. Every operation's request and response is JSON Schema with
