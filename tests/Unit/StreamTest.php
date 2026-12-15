@@ -292,7 +292,8 @@ final class StreamTest extends TestCase {
 		file_put_contents( "{$this->root}/index.php", "<?php\n" ); // the same bytes, the same size
 		exec( 'TZ=UTC touch -m -t ' . gmdate( 'YmdHi.s', $was[3] ) . ' ' . escapeshellarg( "{$this->root}/index.php" ) ); // and its old mtime, as touch -r or rsync -t would
 		// Checked with the system's stat: under the unit suite's Patchwork stream wrapper, PHP's filemtime can be stale.
-		$this->assertSame( "{$was[2]} {$was[3]}", trim( (string) shell_exec( 'stat -f "%z %m" ' . escapeshellarg( "{$this->root}/index.php" ) . ' 2>/dev/null || stat -c "%s %Y" ' . escapeshellarg( "{$this->root}/index.php" ) ) ), 'the same size and modification time as listed' );
+		// GNU's -c first: GNU takes BSD's -f too (filesystem status), so BSD's spelling first would answer wrongly on Linux.
+		$this->assertSame( "{$was[2]} {$was[3]}", trim( (string) shell_exec( 'stat -c "%s %Y" ' . escapeshellarg( "{$this->root}/index.php" ) . ' 2>/dev/null || stat -f "%z %m" ' . escapeshellarg( "{$this->root}/index.php" ) ) ), 'the same size and modification time as listed' );
 		$r = new StreamReader();
 		$r->read( $this->answer( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array( array( $i, $i ) ), 'seconds' => 100 ) ) );
 		$this->assertSame( array( array( 'changed' => array( 'list' => 'files', 'i' => $i ) ), array( 'end' => array() ) ), $r->frames );

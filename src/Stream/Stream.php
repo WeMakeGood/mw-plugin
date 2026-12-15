@@ -13,14 +13,18 @@
  * (Layout::resolve); otherwise it's answered as gone. It must be a regular file when looked at (lstat), and it's opened
  * without blocking (the "n" mode, O_NONBLOCK), so a named pipe swapped in for a listed file can't hold the answer open
  * waiting for a writer. PHP can't open a file without following links (no O_NOFOLLOW), so it's checked again after
- * the open: the path must still resolve inside its root, through no link, to the very file that was opened (the same
- * device and inode), and that must be a regular file. A folder swapped for a link between a check and the open would
- * otherwise serve whatever the link points at.
+ * the open: the file opened must be the one lstat saw (the same device and inode), a regular file, and the path must
+ * still resolve inside its root, through no link, to it. Those checks look at paths, so a folder swapped for a link and
+ * back between them can pass them all while the open went through the link; what settles it is the open file itself:
+ * it must be the very file the pull listed (files.json's device and inode, found by the pull's walk, which follows no
+ * link), or it's answered as changed before a byte of it is sent. A kept file or a pull's output, in the plugin's own
+ * private folder, has no listing: it's held to its lstat alone.
  *
- * A file that is no longer as files.json lists it (another size, modification time or change time) is answered as
- * changed, before its first part and before each later one, in an answer and on resume: its bytes would no longer be
- * the ones the pull listed. Each part is checked again after its bytes are read, and a file written to meanwhile is
- * answered changed in place of the part's sum, so a torn read is never delivered as complete. Times are whole
+ * A file that is no longer as files.json lists it (another size, modification time or change time, or another file:
+ * another device or inode) is answered as changed, before its first part and before each later one, in an answer and
+ * on resume: its bytes would no longer be the ones the pull listed. Each part is checked again after its bytes are
+ * read, and a file written to meanwhile is answered changed in place of the part's sum, so a torn read is never
+ * delivered as complete. Times are whole
  * seconds, as PHP gives them: a write in the same second as the check, that leaves the size unchanged, can't be seen. A pull made before the site's change mark moved (Changes) is refused as site_changed.
  *
  * A release's kept files (what its file changes replaced) are read the same way, with the read token release.get
@@ -312,18 +316,19 @@ final class Stream {
 					$this->frame( 'gone', $base );
 					continue;
 				}
-				if ( ( 'files' === $list && ! self::same( $fh, (string) $root, (string) $rel ) ) || 0100000 !== ( fstat( $fh )['mode'] & 0170000 ) ) {
+				$opened = fstat( $fh );
+				if ( false === $opened || 0100000 !== ( $opened['mode'] & 0170000 ) || $opened['dev'] !== $lst['dev'] || $opened['ino'] !== $lst['ino'] || ( 'files' === $list && ! self::same( $fh, (string) $root, (string) $rel ) ) ) {
 					fclose( $fh );
 					$this->frame( 'gone', $base );
 					continue;
 				}
 				stream_set_blocking( $fh, true ); // a regular file now: read it as one
-				$listed = 'files' === $list ? array( (int) $entry[2], (int) $entry[3], (int) $entry[5] ) : null; // size, mtime, ctime
+				$listed = 'files' === $list ? array( (int) $entry[2], (int) $entry[3], (int) $entry[5], (int) $entry[6], (int) $entry[7] ) : null; // size, mtime, ctime, inode, device
 				do {
 					clearstatcache();
 					$st   = fstat( $fh );
 					$size = (int) $st['size'];
-					$now  = array( $size, (int) $st['mtime'], (int) $st['ctime'] );
+					$now  = array( $size, (int) $st['mtime'], (int) $st['ctime'], (int) $st['ino'], (int) $st['dev'] ); // the open file's own: no path can stand in for it
 					if ( ( null !== $listed && $now !== $listed ) || $off > $size ) {
 						$this->frame( 'changed', $base ); // no longer the file the pull listed
 						break;
@@ -354,7 +359,7 @@ final class Stream {
 					}
 					clearstatcache();
 					$after = fstat( $fh );
-					if ( array( (int) $after['size'], (int) $after['mtime'], (int) $after['ctime'] ) !== $now ) {
+					if ( array( (int) $after['size'], (int) $after['mtime'], (int) $after['ctime'], (int) $after['ino'], (int) $after['dev'] ) !== $now ) {
 						$this->frame( 'changed', $base ); // written to while the part was read: a torn read is never delivered as complete
 						break;
 					}
@@ -389,7 +394,10 @@ final class Stream {
 		return $out;
 	}
 
-	/** Whether an open file is a regular file that its path still resolves to, inside its root, through no link. */
+	/**
+	 * Whether an open file is a regular file that its path still resolves to, inside its root, through no link. Path
+	 * checks only: a swap and a swap back between them can pass, so the open file is also held to the pull's listing.
+	 */
 	private static function same( $fh, string $root, string $rel ): bool {
 		$resolved = Layout::resolve( $root, $rel ); // clears the stat and realpath caches first
 		$open     = fstat( $fh );
