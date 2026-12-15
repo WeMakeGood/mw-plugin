@@ -1,0 +1,39 @@
+# A release: pushing a version tag (v0.1.0) runs the unit tests, builds the plugin as it's installed
+# (bin/build-zip: dist/managedword.zip, a folder managedword/) and publishes it with its SHA-256 as the
+# GitHub release for that tag. Owners download the latest from
+# https://github.com/WeMakeGood/mw-plugin/releases/latest/download/managedword.zip
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          tools: composer:v2
+
+      - name: The tag matches the plugin's version
+        run: |
+          v=$(sed -n 's/^ \* Version: *//p' managedword.php)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "managedword.php says $v, the tag is $GITHUB_REF_NAME" >&2; exit 1; }
+
+      - run: composer install --no-interaction --no-progress
+
+      - run: vendor/bin/phpunit -c phpunit.xml.dist
+
+      - run: bin/build-zip
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/managedword.zip dist/managedword.zip.sha256 --title "$GITHUB_REF_NAME" --generate-notes
