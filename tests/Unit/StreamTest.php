@@ -360,43 +360,22 @@ final class StreamTest extends TestCase {
 		$this->assertNull( Stream::invalid( array( 'pull' => self::PULL, 'list' => 'files', 'want' => array_fill( 0, 100, array( 0, 0 ) ) ) ) );
 	}
 
-	/** The review's probe: a folder swapped back and forth for a link out of the root while files are streamed. */
+	/**
+	 * The review's probe: a folder swapped back and forth for a link out of the root while its file is streamed. Run in
+	 * a PHP process of its own (tests/Support/link-race.php), outside the suite's Patchwork, whose stream wrapper makes
+	 * every file call so slow that a leak of one answer in thousands is never reached: there the old path-only checks
+	 * leak within a few thousand answers every run (and within one in 155,000 at worst seen: hence several readers).
+	 */
 	public function test_a_folder_swapped_for_a_link_never_serves_what_the_link_points_at(): void {
 		if ( ! function_exists( 'pcntl_fork' ) ) {
 			$this->markTestSkipped( 'Needs pcntl to swap the folder while streaming.' );
 		}
-		$t = "{$this->tmp}/race";
-		mkdir( "{$t}/secret", 0755, true );
-		mkdir( "{$t}/wp/a", 0755, true );
-		mkdir( "{$t}/pd" );
-		file_put_contents( "{$t}/secret/f.txt", 'OUTSIDE!' );
-		file_put_contents( "{$t}/wp/a/f.txt", 'inside!!' );
-		touch( "{$t}/secret/f.txt", 1700000000 );
-		touch( "{$t}/wp/a/f.txt", 1700000000 );
-		$roots = Layout::roots( "{$t}/wp", "{$t}/none", "{$t}/none" );
-		FilesIndex::write( "{$t}/pd/files.json", "{$t}/pd/files.idx", FileList::walk( Layout::plan( $roots )['walk'] )[0] );
-		symlink( "{$t}/secret", "{$t}/lnk" );
-		$pid = pcntl_fork();
-		if ( 0 === $pid ) {
-			$end = microtime( true ) + 3;
-			while ( microtime( true ) < $end ) {
-				rename( "{$t}/wp/a", "{$t}/wp/a_real" );
-				rename( "{$t}/lnk", "{$t}/wp/a" );
-				rename( "{$t}/wp/a", "{$t}/lnk" );
-				rename( "{$t}/wp/a_real", "{$t}/wp/a" );
-			}
-			exit( 0 );
-		}
-		$count = array( 'inside' => 0, 'outside' => 0, 'gone' => 0 );
-		$end   = microtime( true ) + 2.5;
-		for ( $n = 0; $n < 3000 && microtime( true ) < $end; $n++ ) { // bounded: the test suite's Patchwork wraps every file call
-			$o = '';
-			( new Stream( static fn() => null, static function ( string $s ) use ( &$o ) { $o .= $s; } ) )->send( array( 'list' => 'files' ), "{$t}/pd", $roots );
-			$count[ str_contains( $o, 'OUTSIDE!' ) ? 'outside' : ( str_contains( $o, 'inside!!' ) ? 'inside' : 'gone' ) ]++;
-		}
-		pcntl_waitpid( $pid, $status );
-		$this->assertSame( 0, $count['outside'], json_encode( $count ) );
-		$this->assertGreaterThan( 0, $count['inside'], 'and the real file is still served when it\'s there: ' . json_encode( $count ) );
+		$out   = (string) shell_exec( implode( ' ', array_map( 'escapeshellarg', array( PHP_BINARY, dirname( __DIR__ ) . '/Support/link-race.php', dirname( __DIR__, 2 ) . '/src', "{$this->tmp}/race", '5' ) ) ) . ' 2>&1' );
+		$count = json_decode( $out, true );
+		$this->assertIsArray( $count, $out );
+		$this->assertSame( 0, $count['outside'], $out );
+		$this->assertGreaterThan( 0, $count['inside'] + $count['gone'], 'it streamed under the race: ' . $out );
+		$this->assertSame( 'inside', $count['steady'], 'and the real file is still served when it\'s there: ' . $out );
 	}
 
 	/** The review's churn: folders made and removed while the walk runs. */
