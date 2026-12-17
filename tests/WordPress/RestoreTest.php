@@ -84,7 +84,7 @@ final class RestoreTest extends \WP_UnitTestCase {
 		}
 		@unlink( ABSPATH . Maintenance::PASS );
 		$base = PrivateDir::path( false );
-		foreach ( '' === $base ? array() : array_merge( glob( "{$base}/release-*" ) ?: array(), glob( "{$base}/pull-*" ) ?: array() ) as $d ) {
+		foreach ( '' === $base ? array() : array_merge( glob( "{$base}/release-*" ) ?: array(), glob( "{$base}/pull-*" ) ?: array(), glob( "{$base}/" . \ManagedWord\Plugin\Restore\HostFiles::KEEP ) ?: array() ) as $d ) {
 			PrivateDir::remove_tree( $d );
 		}
 		exec( 'rm -rf ' . escapeshellarg( self::CAS ) );
@@ -1097,6 +1097,166 @@ final class RestoreTest extends \WP_UnitTestCase {
 		} finally {
 			update_option( 'active_plugins', $was );
 		}
+	}
+
+	/* ------------------------------------------------------------------------------------------ .user.ini */
+
+	/** The site's WordPress folder as the restore works it out, with no trailing slash. */
+	private static function wp(): string {
+		return rtrim( (string) realpath( ABSPATH ), '/' );
+	}
+
+	/** Wordfence's block, as it names the old server's folder. */
+	private static function waf_block( string $named = '/home/olduser/example.org/public/wordfence-waf.php' ): string {
+		return "; Wordfence WAF\nauto_prepend_file = '{$named}'\n; END Wordfence WAF\n";
+	}
+
+	/** The site holds a .user.ini (and the file it names) as the old server's files, then a backup is made of it. */
+	private function backup_with_ini( string $ini, bool $waf = true ): array {
+		$this->made[] = ABSPATH . '.user.ini';
+		$this->made[] = ABSPATH . 'wordfence-waf.php';
+		file_put_contents( ABSPATH . '.user.ini', $ini );
+		chmod( ABSPATH . '.user.ini', 0640 );
+		if ( $waf ) {
+			file_put_contents( ABSPATH . 'wordfence-waf.php', "<?php // waf\n" );
+		}
+		return $this->backup();
+	}
+
+	/** The record's checks, as it keeps them (where what a restore changed in a .user.ini is recorded). */
+	private function recorded( string $id ): array {
+		$env = Env::wordpress();
+		try {
+			return (array) json_decode( (string) ( $env->store()->release( $id )['checks'] ?? '' ), true );
+		} finally {
+			$env->close();
+		}
+	}
+
+	private function assert_restored( array $done ): void {
+		$this->assertSame( array( 'restored', 'restored' ), array( $done['result']['state'], $done['result']['outcome'] ?? null ), wp_json_encode( $done ) );
+		$this->assertTrue( \ManagedWord\Plugin\Contracts::get()->check( 'roles/live/restore.apply.response', $done['result'] )['ok'], 'an answer an older reader takes' );
+	}
+
+	public function test_a_moved_sites_user_ini_naming_the_old_servers_wordfence_file_is_put_in_place_pointing_at_this_servers(): void {
+		$backup = $this->backup_with_ini( self::waf_block() . "open_basedir = /home/olduser/example.org:/tmp\nmemory_limit = 256M\n" );
+		unlink( ABSPATH . '.user.ini' ); // the new install holds none
+		$r        = $this->here();
+		[ $id ]   = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assert_restored( $done );
+
+		$want = self::waf_block( self::wp() . '/wordfence-waf.php' ) . "; Managed Word: the next line named a folder on this site's previous server, so it is left out here.\n; open_basedir = /home/olduser/example.org:/tmp\nmemory_limit = 256M\n";
+		$this->assertSame( $want, file_get_contents( ABSPATH . '.user.ini' ) );
+		$this->assertSame( '0640', sprintf( '%04o', fileperms( ABSPATH . '.user.ini' ) & 0777 ), 'permissions as listed' );
+		$this->assertSame( array(), glob( ABSPATH . '.mw-restore-*' ) ?: array(), 'no working file left behind' );
+		// What was changed is recorded with no absolute path, and kept out of the answer.
+		$this->assertArrayNotHasKey( 'host_settings', $done['result'] );
+		$this->assertSame(
+			array( array( 'root' => 'wordpress', 'path' => '.user.ini', 'setting' => 'auto_prepend_file', 'action' => 'moved' ), array( 'root' => 'wordpress', 'path' => '.user.ini', 'setting' => 'open_basedir', 'action' => 'left_out' ) ),
+			$this->recorded( $id )['host_settings'] ?? null
+		);
+	}
+
+	public function test_a_restore_on_the_same_server_gives_the_user_ini_exactly_the_backups(): void {
+		$ini    = self::waf_block( self::wp() . '/wordfence-waf.php' ) . "open_basedir = " . self::wp() . ":/tmp\r\nmemory_limit = 256M";
+		$backup = $this->backup_with_ini( $ini );
+		file_put_contents( ABSPATH . '.user.ini', "; changed since\n" );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assert_restored( $done );
+		$this->assertSame( $ini, file_get_contents( ABSPATH . '.user.ini' ) );
+		$this->assertSame( '0640', sprintf( '%04o', fileperms( ABSPATH . '.user.ini' ) & 0777 ) );
+		$this->assertArrayNotHasKey( 'host_settings', $this->recorded( $id ) );
+		$base = PrivateDir::path( false );
+		$this->assertFileDoesNotExist( $base . '/' . \ManagedWord\Plugin\Restore\HostFiles::KEEP, 'nothing was adapted, so nothing is kept' );
+	}
+
+	public function test_a_user_ini_is_never_in_place_before_what_it_names_also_when_the_restore_stops_and_resumes_between(): void {
+		$backup = $this->backup_with_ini( self::waf_block() );
+		$there  = "; on the new install already\n";
+		file_put_contents( ABSPATH . '.user.ini', $there );
+		$last   = array_key_last( $backup['lists'] );
+		$seen   = array();
+		$watch  = function ( string $rst, string $role ) use ( &$seen, $last ): void {
+			$seen[ $role ] = array( file_get_contents( ABSPATH . '.user.ini' ), file_exists( ABSPATH . 'wordfence-waf.php' ) );
+			if ( $role === $last ) {
+				throw new \RuntimeException( 'Stopped after the last root, for the test.' );
+			}
+		};
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		add_action( 'mw_restore_root', $watch, 10, 2 );
+		[ , $got ] = $r->apply( $id );
+		remove_action( 'mw_restore_root', $watch, 10 );
+		$this->assertSame( 'applying', $got['result']['state'], wp_json_encode( $got ) );
+		foreach ( $seen as $role => [ $ini, $target ] ) {
+			$this->assertSame( $there, $ini, "the site's own .user.ini is left as it is once {$role} is made" );
+		}
+		$this->assertTrue( $seen['wordpress'][1], 'the file it names is in place by then' );
+		[ , $done ] = $r->apply( $id );
+		$this->assert_restored( $done );
+		$this->assertSame( self::waf_block( self::wp() . '/wordfence-waf.php' ), file_get_contents( ABSPATH . '.user.ini' ) );
+	}
+
+	public function test_a_restore_stopped_after_the_user_ini_was_adapted_still_reports_what_it_changed(): void {
+		$backup = $this->backup_with_ini( self::waf_block() );
+		unlink( ABSPATH . '.user.ini' );
+		$stop   = static function (): void {
+			throw new \RuntimeException( 'Stopped at the checks, for the test.' );
+		};
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		add_action( 'mw_restore_checking', $stop );
+		[ , $got ] = $r->apply( $id );
+		remove_action( 'mw_restore_checking', $stop );
+		$this->assertSame( 'applying', $got['result']['state'], wp_json_encode( $got ) );
+		[ , $done ] = $r->apply( $id );
+		$this->assert_restored( $done );
+		$this->assertSame( self::waf_block( self::wp() . '/wordfence-waf.php' ), file_get_contents( ABSPATH . '.user.ini' ) );
+		$this->assertSame( array( array( 'root' => 'wordpress', 'path' => '.user.ini', 'setting' => 'auto_prepend_file', 'action' => 'moved' ) ), $this->recorded( $id )['host_settings'] ?? null );
+	}
+
+	public function test_a_second_restore_over_an_adapted_user_ini_works_when_its_unit_is_not_pushed_again(): void {
+		$backup = $this->backup_with_ini( self::waf_block() );
+		unlink( ABSPATH . '.user.ini' );
+		$r      = $this->here();
+		[ $first ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $first );
+		$this->assert_restored( $done );
+		$adapted = (string) file_get_contents( ABSPATH . '.user.ini' );
+		$this->assertNotSame( self::waf_block(), $adapted );
+
+		// The move's final copy: the source's file is unchanged since the first, so the pusher doesn't send it.
+		[ $second, $got ] = $r->prepare( $backup, null, false, array( 'wordpress:.user.ini' ) );
+		$this->assertFalse( $got['push']['complete'] ?? true );
+		[ , $done ] = $r->apply( $second );
+		$this->assert_restored( $done );
+		$this->assertSame( $adapted, file_get_contents( ABSPATH . '.user.ini' ) );
+
+		// Without the backup's own bytes kept, it is refused (nothing changed) until the unit is pushed.
+		$this->clean_kept();
+		file_put_contents( ABSPATH . '.user.ini', "; changed since\n" );
+		[ $third ] = $r->prepare( $backup, null, false, array( 'wordpress:.user.ini' ) );
+		[ , $refused ] = $r->apply( $third );
+		$this->assertSame( 'push_incomplete', $refused['refused'] ?? $refused['result']['code'] ?? null, wp_json_encode( $refused ) );
+	}
+
+	public function test_a_prepend_whose_file_is_not_in_the_site_is_commented_out_and_reported_as_left_out(): void {
+		$backup = $this->backup_with_ini( self::waf_block( '/home/olduser/example.org/public/not-in-this-site.php' ), false );
+		unlink( ABSPATH . '.user.ini' );
+		$r      = $this->here();
+		[ $id ] = $r->prepare( $backup );
+		[ , $done ] = $r->apply( $id );
+		$this->assert_restored( $done );
+		$this->assertSame( "; Wordfence WAF\n; Managed Word: the next line named a folder on this site's previous server, so it is left out here.\n; auto_prepend_file = '/home/olduser/example.org/public/not-in-this-site.php'\n; END Wordfence WAF\n", file_get_contents( ABSPATH . '.user.ini' ) );
+		$this->assertSame( array( array( 'root' => 'wordpress', 'path' => '.user.ini', 'setting' => 'auto_prepend_file', 'action' => 'left_out' ) ), $this->recorded( $id )['host_settings'] ?? null );
+	}
+
+	private function clean_kept(): void {
+		$base = PrivateDir::path( false );
+		'' === $base || \ManagedWord\Plugin\Pull\PrivateDir::remove_tree( $base . '/' . \ManagedWord\Plugin\Restore\HostFiles::KEEP );
 	}
 
 	/** A page from the web server, as a visitor asks for it. @return array{0: int, 1: string} */

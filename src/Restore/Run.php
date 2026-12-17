@@ -16,7 +16,9 @@
  *   5. from the swap there's no going back: step swapped, recorded the moment it's done, and maintenance held on until
  *      the restore ends (Maintenance::forever);
  *   6. each root's files made exactly its list (Tree), wordpress, then content, then uploads, each recorded done
- *      (step files:<root>) as it ends; then PHP's compiled code reset;
+ *      (step files:<root>) as it ends, but for the .user.ini files; then those put in place, adapted to this server
+ *      (HostFiles), the step staying the last root's: repeated, from the lists, by a restore taken up again; then PHP's
+ *      compiled code reset;
  *   7. the checks (Checks): the site's home page and wp-login.php, which gate nothing;
  *   8. the change mark raised, the record restored (outcome restored, or checks_failed), ACTIVE let go, the lease given
  *      up, maintenance off, what was pushed removed, and the history told (entity site, action restore).
@@ -200,6 +202,7 @@ final class Run {
 		$items   = Lists::items( $r );
 		$roots   = $this->roots();
 		$link    = false;
+		$keep    = $this->kept_copies( false ); // a .user.ini an earlier restore adapted is held by the backup's own bytes kept here
 		foreach ( $items['lists'] as $role => $l ) {
 			$root  = (string) $roots[ $role ];
 			$n     = Restores::LIST_UNIT[ $role ] + Restores::FILES;
@@ -247,7 +250,7 @@ final class Run {
 					continue;
 				}
 				$look = Files::look( $root, $e['path'], $tick );
-				if ( 'file' !== $look[0] || $look[1] !== $e['size'] || ! hash_equals( $e['sha256'], $look[2] ) ) {
+				if ( ( 'file' !== $look[0] || $look[1] !== $e['size'] || ! hash_equals( $e['sha256'], $look[2] ) ) && ! ( HostFiles::is( $e['path'], $tree['blind'] ) && HostFiles::holds( $keep, $role, $e ) ) ) {
 					$add( 'The file ' . $role . ':' . Tree::name( $e['path'] ) . " (unit {$n}.{$e['f']}) hasn't been pushed, and the site doesn't hold it as the backup does." );
 				}
 			}
@@ -504,8 +507,13 @@ final class Run {
 					do_action( 'mw_restore_root', $this->id, $role );
 				}
 			}
+			if ( false === $done || $done < array_search( 'checking', self::STEPS, true ) ) {
+				$this->host( $items );
+			}
 			Files::opcache();
-			$this->set( array( 'step' => 'checking' ) );
+			if ( 'checking' !== $step ) { // already recorded: an unchanged record would read as another process's
+				$this->set( array( 'step' => 'checking' ) + ( $this->progress ? array( 'progress' => Out::json( $this->progress ) ) : array() ) );
+			}
 			if ( function_exists( 'do_action' ) ) {
 				do_action( 'mw_restore_checking', $this->id ); // the site as the restore left it, before a page of it loads
 			}
@@ -519,7 +527,7 @@ final class Run {
 			$ok = $this->store->set( $this->id, array(
 				'state'      => 'restored',
 				'outcome'    => null === $checks['failed'] ? 'restored' : 'checks_failed',
-				'checks'     => Out::json( array_filter( array( 'checks' => $checks['checks'], 'failed_check' => $checks['failed'], 'passed_over' => $this->progress['passed_over'] ?? null ) ) ),
+				'checks'     => Out::json( array_filter( array( 'checks' => $checks['checks'], 'failed_check' => $checks['failed'], 'passed_over' => $this->progress['passed_over'] ?? null, 'host_settings' => $this->progress['host_settings'] ?? null ) ) ),
 				'step'       => null,
 				'progress'   => null,
 				'finished'   => gmdate( 'Y-m-d H:i:s' ),
@@ -567,6 +575,49 @@ final class Run {
 	private function marked(): ?array {
 		$v = json_decode( (string) $this->env->option( RestorePoint::SWAPPED ), true );
 		return is_array( $v ) && ( $v['restore'] ?? null ) === $this->id ? (array) ( $v['restored'] ?? array() ) : null;
+	}
+
+	/** The most .user.ini settings changed that are recorded. */
+	const HOST_SETTINGS = 100;
+
+	/**
+	 * The private folder's folder where the backup's own bytes of the .user.ini files adapted are kept (HostFiles); '' when
+	 * the site has no private folder yet and $make is false.
+	 */
+	private function kept_copies( bool $make ): string {
+		$base = $this->env->private_dir( $make );
+		return '' === $base ? '' : $base . '/' . HostFiles::KEEP;
+	}
+
+	/**
+	 * After every root's files are made: each listed .user.ini put in place, adapted to this server (HostFiles). What was
+	 * changed is kept in the progress (host_settings), then in the record's checks; never in an answer (an older reader's
+	 * contract refuses a field it doesn't know).
+	 */
+	private function host( array $items ): void {
+		$keep  = $this->kept_copies( true );
+		$bases = array();
+		foreach ( array( array( null, $this->env->abspath ), array( basename( $this->env->content ), $this->env->content ), array( basename( $this->env->uploads() ), $this->env->uploads() ) ) as [ $name, $dir ] ) {
+			$real = realpath( $dir );
+			if ( false !== $real ) {
+				$bases[] = array( $name, $real );
+			}
+		}
+		$changes = array();
+		foreach ( Layout::ROLES as $role ) {
+			if ( ! isset( $items['lists'][ $role ] ) ) {
+				continue;
+			}
+			$k    = $this->kept( $role );
+			$n    = Restores::LIST_UNIT[ $role ] + Restores::FILES;
+			$pass = new HostFiles( $role, $k['root'], "{$this->in}/" . Restores::LIST_UNIT[ $role ], $n, $this->in, new Units( $this->store, $this->id, $n ), $k['kept'], $k['blind'], $keep, $bases, fn() => $this->tick() );
+			$pass->make();
+			$changes = array_merge( $changes, $pass->changes );
+		}
+		unset( $this->progress['host_settings'] );
+		if ( $changes ) {
+			$this->progress['host_settings'] = array_slice( $changes, 0, self::HOST_SETTINGS );
+		}
 	}
 
 	/** The most folders passed over that are named. */

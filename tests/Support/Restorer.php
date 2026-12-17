@@ -97,8 +97,11 @@ final class Restorer {
 		return array( json_encode( $m, JSON_UNESCAPED_SLASHES ), $bytes );
 	}
 
-	/** restore.create, and every unit pushed that's needed; returns [ id, restore.get's last answer, the push token ]. */
-	public function prepare( array $backup, ?string $id = null, bool $all = false ): array {
+	/**
+	 * restore.create, and every unit pushed that's needed; returns [ id, restore.get's last answer, the push token ].
+	 * $skip: files ("root:path") never pushed, as a pusher that sent them before and finds them unchanged leaves them.
+	 */
+	public function prepare( array $backup, ?string $id = null, bool $all = false, array $skip = array() ): array {
 		$id                  = $id ?? \ManagedWord\Plugin\Ids::make( 'rst' );
 		[ $manifest, $lists ] = self::manifest( $backup, $id );
 		[ $status, $made ]   = ( $this->call )( 'restore.create', array( 'restore' => $id, 'summary' => array( 'size' => strlen( $manifest ), 'sha256' => hash( 'sha256', $manifest ) ) ) );
@@ -126,6 +129,9 @@ final class Restorer {
 					continue;
 				}
 				$abs = $backup['roots'][ $role ] . '/' . FileList::bytes( $e[0] );
+				if ( in_array( $role . ':' . FileList::bytes( $e[0] ), $skip, true ) ) {
+					continue;
+				}
 				if ( ! $all && is_file( $abs ) && ! is_link( $abs ) && filesize( $abs ) === $e[1] && hash_file( 'sha256', $abs ) === $e[2] ) {
 					continue;
 				}

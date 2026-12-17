@@ -20,6 +20,10 @@
  * removed, unless the list holds a file at its very path (the link is then replaced by the file). Everything else
  * (.htaccess, drop-ins, mu-plugins, WordPress's own files) is the site's, and made as the backup held it.
  *
+ * A listed .user.ini isn't put in place here: it names paths on the backup's server, and in byte order it comes before
+ * the files it names. One already on the site is left as it is (a folder in its way is removed); HostFiles puts each in
+ * place, adapted, once every root is made.
+ *
  * Errors name the root and the path from it, never an absolute path.
  */
 
@@ -247,7 +251,7 @@ final class Tree {
 			return;
 		}
 		if ( $file ) {
-			$this->put( $p, $this->next, null );
+			$this->later( $p ) || $this->put( $p, $this->next, null );
 			$this->take();
 			return;
 		}
@@ -269,7 +273,7 @@ final class Tree {
 			return;
 		}
 		if ( $file ) {
-			$this->put( $p, $this->next, false === $st ? null : $st );
+			$this->later( $p ) ? $this->clear( $p, $st ) : $this->put( $p, $this->next, false === $st ? null : $st );
 			$this->take();
 			return;
 		}
@@ -356,6 +360,22 @@ final class Tree {
 		$want = octdec( $mode );
 		if ( ( (int) @fileperms( $abs ) & 0777 ) !== $want && ! @chmod( $abs, $want ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
 			throw new Failure( 'write_failed', 'The permissions of ' . $this->where( substr( $abs, strlen( $this->root ) + 1 ) ) . " couldn't be set." );
+		}
+	}
+
+	/** Whether $p is a .user.ini, which HostFiles puts in place last. */
+	private function later( string $p ): bool {
+		return HostFiles::is( $p, $this->blind );
+	}
+
+	/** A folder standing where a .user.ini goes removed (HostFiles writes the file); anything else is left as it is. */
+	private function clear( string $p, $st ): void {
+		if ( false !== $st && 0040000 === ( $st['mode'] & 0170000 ) ) {
+			$this->remove_folder( $p );
+			clearstatcache( true, $this->abs( $p ) );
+			if ( is_dir( $this->abs( $p ) ) ) {
+				throw new Failure( 'write_failed', 'A folder on the site at ' . $this->where( $p ) . ', where the backup has a file, holds something a restore never removes, so a person handles it.' );
+			}
 		}
 	}
 
