@@ -6,7 +6,10 @@
  * applied, and undone by a second release, all over HTTP. Then an update: a test plugin updated from v1 to v2 with
  * update.apply, whose own requests (through maintenance with its pass, its migration as an administrator, its checks)
  * PHP-FPM serves after the update resets its compiled code. Then a restore: a backup made from a pull, the site changed,
- * and the backup put back through restore.php (signed requests, pushes, the apply and its checks), all over HTTP.
+ * and the backup put back through restore.php (signed requests, pushes, the apply and its checks), all over HTTP. Then
+ * a moved site's restore: a backup holding a .user.ini (Wordfence's) that prepends a file by the old server's path, which
+ * PHP-FPM, reading it on every request (bin/check-fpm sets user_ini.cache_ttl to 0), must find pointing at this
+ * server's file afterwards: the site answers, and the prepended file runs.
  * Exits non-zero on the first failure.
  */
 
@@ -246,4 +249,38 @@ $blog === get_option( 'blogname' ) || $fail( 'the restored option is ' . wp_json
 $was === file_get_contents( $readme ) || $fail( 'readme.html is not the backup\'s' );
 is_file( $later ) && $fail( 'a file added since the backup is still there' );
 is_file( ABSPATH . '.maintenance' ) && $fail( 'maintenance was left on' );
-echo "restore.apply under PHP-FPM through restore.php: restored, checks " . wp_json_encode( $done['result']['checks'] ) . ", maintenance off\nOK\n";
+echo "restore.apply under PHP-FPM through restore.php: restored, checks " . wp_json_encode( $done['result']['checks'] ) . ", maintenance off\n";
+
+// A moved site's backup: its .user.ini prepends Wordfence's file by a path of the old server. PHP-FPM reads .user.ini on
+// every request here (user_ini.cache_ttl 0), so a restore that put the old path back would fail every request, the
+// restore's own included; adapted, the prepended file runs on this server.
+$waf = ABSPATH . 'mw-fpm-waf.php';
+$ini = ABSPATH . '.user.ini';
+register_shutdown_function( static function () use ( $waf, $ini ): void {
+	@unlink( $waf );
+	@unlink( $ini );
+} );
+file_put_contents( $waf, "<?php header( 'X-MW-Waf: ran' );\n" );
+$made   = Pull::create( array( 'level' => 'backup' ), $backups['key'], 'backups', false );
+'ready' === $made['state'] || $fail( 'the second backup\'s pull: ' . wp_json_encode( $made ) );
+$backup = \ManagedWord\Tests\Support\Restorer::backup( $made['pull'], '/tmp/mw-fpm-restore' );
+$text   = "; Wordfence WAF\nauto_prepend_file = '/home/olduser/example.org/public/mw-fpm-waf.php'\n; END Wordfence WAF\n";
+$sha    = hash( 'sha256', $text );
+file_put_contents( "/tmp/mw-fpm-restore/{$sha}", $text );
+$backup['lists']['wordpress'][] = array( '.user.ini', strlen( $text ), $sha, '0644' );
+usort( $backup['lists']['wordpress'], static fn( $a, $b ) => strcmp( \ManagedWord\Tests\Support\Restorer::key( $a ), \ManagedWord\Tests\Support\Restorer::key( $b ) ) );
+[ $rst ] = $restorer->prepare( $backup );
+[ $code, $done ] = $restorer->apply( $rst );
+'restored' === ( $done['result']['state'] ?? '' ) && 'restored' === ( $done['result']['outcome'] ?? '' ) || $fail( "the moved site's restore answered {$code}: " . wp_json_encode( $done ) );
+array( 'home' => 200, 'login' => 200 ) === $done['result']['checks'] || $fail( 'the moved site\'s restore checks: ' . wp_json_encode( $done['result']['checks'] ) );
+clearstatcache();
+$adapted = "; Wordfence WAF\nauto_prepend_file = '" . rtrim( (string) realpath( ABSPATH ), '/' ) . "/mw-fpm-waf.php'\n; END Wordfence WAF\n";
+$adapted === file_get_contents( $ini ) || $fail( 'the .user.ini is ' . wp_json_encode( file_get_contents( $ini ) ) );
+$c = curl_init( $base . '/' );
+curl_setopt_array( $c, array( CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_TIMEOUT => 60, CURLOPT_HTTPHEADER => array( 'Host: ' . wp_parse_url( home_url( '/' ), PHP_URL_HOST ) . ( wp_parse_url( home_url( '/' ), PHP_URL_PORT ) ? ':' . wp_parse_url( home_url( '/' ), PHP_URL_PORT ) : '' ) ) ) );
+$page = (string) curl_exec( $c );
+$http = (int) curl_getinfo( $c, CURLINFO_RESPONSE_CODE );
+curl_close( $c );
+200 === $http || $fail( "the site answers {$http} after the moved site's restore" );
+false !== stripos( $page, "X-MW-Waf: ran" ) || $fail( "the prepended file didn't run on this server: PHP-FPM didn't read the adapted .user.ini" );
+echo "moved site's .user.ini under PHP-FPM: its prepend adapted to this server's file, the site answers 200 and the file runs\nOK\n";

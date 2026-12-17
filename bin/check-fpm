@@ -38,8 +38,9 @@ server {
 }
 NGINX
 docker rm -f mw-fpm-php mw-fpm-nginx >/dev/null 2>&1 || true
+# user_ini.cache_ttl 0: a .user.ini is read on every request, so a change to one shows at once (a host's default is up to 300 s).
 # shellcheck disable=SC2086
-docker run -d --name mw-fpm-php --network "$NET" --network-alias mw-fpm-php --volumes-from "$WP" $ENV "$PHP_IMAGE" >/dev/null
+docker run -d --name mw-fpm-php --network "$NET" --network-alias mw-fpm-php --volumes-from "$WP" $ENV "$PHP_IMAGE" php-fpm -d user_ini.cache_ttl=0 >/dev/null
 docker run -d --name mw-fpm-nginx --network "$NET" --network-alias mw-fpm-nginx --volumes-from "$WP" -v "$CONF/default.conf:/etc/nginx/conf.d/default.conf:ro" "$WEB_IMAGE" >/dev/null
 sleep 2
 npx wp-env run cli wp plugin activate managedword >/dev/null
