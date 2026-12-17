@@ -74,6 +74,12 @@ final class HostSettingsTest extends TestCase {
 		$this->assertSame( array( $text, array() ), $this->adapt( $text ) );
 	}
 
+	public function test_a_log_file_not_made_yet_is_kept_when_its_folder_is_here_and_commented_out_when_it_isnt(): void {
+		$ini = "error_log = /home/here/logs/php.log\n";
+		$this->assertSame( array( $ini, array() ), $this->adapt( $ini, array( '/home/here/logs' ) ) );
+		$this->assertSame( 'left_out', $this->adapt( $ini )[1][0]['action'] );
+	}
+
 	public function test_a_commented_out_line_and_a_section_header_are_never_changed(): void {
 		$text = "; open_basedir = /old\n[PATH=/old/site]\n#error_log = /old\n";
 		$this->assertSame( array( $text, array() ), $this->adapt( $text ) );

@@ -3,7 +3,7 @@
  * Plugin Name: Managed Word
  * Plugin URI: https://managedword.com
  * Description: Links this site to Managed Word care, and answers Managed Word's signed requests: copies for its staging site and backups, releases and updates checked there first, the site's history, and recovery when it won't start.
- * Version: 0.1.0
+ * Version: 0.1.1
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * License: GPL-2.0-or-later

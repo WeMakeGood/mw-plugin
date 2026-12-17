@@ -8,7 +8,7 @@
  * holds a path when it, or an element of a ":" list, starts with "/": a URL (scheme://), a regular expression (one with
  * its metacharacters) or anything relative is not one. Windows paths are not read.
  *
- *  - every path named exists here: the line is kept;
+ *  - every path named exists here: the line is kept (error_log's file is made when first written, so its folder is enough);
  *  - a setting naming one file (auto_prepend_file, auto_append_file) whose path isn't here, but whose file is in this
  *    site (locate()): only its path is replaced with this server's;
  *  - any other line with a path that isn't here (open_basedir, error_log, session.save_path, upload_tmp_dir,
@@ -48,7 +48,8 @@ final class HostSettings {
 			$new  = null;
 			if ( null !== $s ) {
 				$paths = self::paths( $s['value'], in_array( strtolower( $s['name'] ), self::SINGLE, true ) );
-				if ( $paths && array_filter( $paths, static fn( $p ) => ! $exists( $p ) ) ) {
+				$log   = 'error_log' === strtolower( $s['name'] );
+				if ( $paths && array_filter( $paths, static fn( $p ) => ! $exists( $p ) && ! ( $log && $exists( dirname( $p ) ) ) ) ) {
 					$to = 1 === count( $paths ) && in_array( strtolower( $s['name'] ), self::SINGLE, true ) ? $find( $paths[0] ) : null;
 					if ( null !== $to && self::writable( $to, $s['quote'] ) ) {
 						$new       = substr( $line, 0, $s['start'] ) . $to . substr( $line, $s['start'] + strlen( $s['value'] ) );
